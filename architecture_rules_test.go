@@ -11,7 +11,6 @@ var architectureViolationAllowlist = map[string]bool{
 	"P3-02-1": true,
 	"P3-03-1": true,
 	"P3-08-1": true,
-	"P3-09-1": true,
 	"P3-14-1": true,
 }
 
@@ -41,7 +40,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	if body := architectureFunction(functions["transaction.go"], "applyTransactionObserved"); strings.Contains(body, `fmt.Errorf("%v; rollback failed: %w", cause, rollbackErr)`) {
 		detected["P3-08-1"] = true
 	}
-	if body := architectureFunction(functions["database.go"], "loadDatabase"); strings.Contains(body, "json.Unmarshal(raw, &legacy)") && strings.Contains(body, "db = emptyDatabase()") && !strings.Contains(body, "legacy == nil") {
+	if body := architectureFunction(functions["database.go"], "loadDatabase"); strings.Contains(body, "json.Unmarshal(raw, &legacy)") && strings.Contains(body, "db = emptyDatabase()") && !strings.Contains(body, `strings.TrimSpace(string(raw)) == "null"`) {
 		detected["P3-09-1"] = true
 	}
 	if body := architectureFunction(functions["repository.go"], "selectRepositoryVersionCached"); strings.Contains(body, "loadRepositoryIndexCached(ch, cache)") && !strings.Contains(body, "sawValidIndex") {

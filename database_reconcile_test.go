@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,7 +33,7 @@ func TestCleanMissingUnreferencedArtifacts(t *testing.T) {
 	}
 }
 
-func TestCharacterizeNullLegacyDatabaseMigration(t *testing.T) {
+func TestRejectNullLegacyDatabaseWithoutOverwriting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "set", "store.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -40,18 +41,23 @@ func TestCharacterizeNullLegacyDatabaseMigration(t *testing.T) {
 	if err := os.WriteFile(path, []byte("null\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := loadDatabase(path)
-	if err != nil {
-		t.Fatalf("current migration behavior rejected null: %v", err)
-	}
-	if len(db.Packages) != 0 || len(db.Artifacts) != 0 {
-		t.Fatalf("null did not become an empty database: %#v", db)
-	}
-	stored, err := os.ReadFile(path)
+	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(stored) == "null\n" {
-		t.Fatal("characterized migration did not persist the empty database")
+	if _, err := loadDatabase(path); err == nil {
+		t.Fatal("expected JSON null legacy database to be rejected")
+	} else {
+		var appErr *applicationError
+		if !errors.As(err, &appErr) || appErr.code != "invalid_database" {
+			t.Fatalf("expected invalid_database error, got %T: %v", err, err)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("invalid database was modified: before %q, after %q", before, after)
 	}
 }

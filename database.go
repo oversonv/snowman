@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"crypto/sha256"
@@ -52,6 +52,9 @@ func loadDatabase(path string) (Database, error) {
 	}
 	if err != nil {
 		return Database{}, appError("io_error", err.Error())
+	}
+	if strings.TrimSpace(string(raw)) == "null" {
+		return Database{}, appError("invalid_database", "legacy database must be a JSON object")
 	}
 	var db Database
 	if err := json.Unmarshal(raw, &db); err == nil && (db.Packages != nil || db.Artifacts != nil || db.ProfileClosures != nil) {
