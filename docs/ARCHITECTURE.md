@@ -1,8 +1,8 @@
-# NixNet source architecture
+# Snowman source architecture
 
 ## Current source boundaries
 
-The executable entry point is `cmd/nixnet/main.go`. It delegates to the reusable root Go package (`package nixnet`). The root package currently contains the application implementation and is intentionally kept together to avoid a risky package-boundary rewrite during the enabled-state repair.
+The executable entry point is `cmd/snowman/main.go`. It delegates to the reusable root Go package (`package snowman`). The root package currently contains the application implementation and is intentionally kept together to avoid a risky package-boundary rewrite during the enabled-state repair.
 
 The root source files are grouped by responsibility, even though they are not yet separate Go import packages:
 
@@ -16,7 +16,7 @@ The root source files are grouped by responsibility, even though they are not ye
 | Store and metadata | `package.go`, `database.go`, `metadata.go`, `jsonutil.go`, `paths.go` | Package extraction, verification, installed database and filesystem paths |
 | Transactions and locking | `transaction.go`, `atomic.go`, `lock.go` | Journaling, commit/rollback, atomic writes and process lock |
 
-Tests remain alongside the root package so they can exercise internal transaction and repository behavior. Runtime state under `$HOME/nix/` is not source code and is not included in the source archive.
+Tests remain alongside the root package so they can exercise internal transaction and repository behavior. Runtime state under `$HOME/snow/` is not source code and is not included in the source archive.
 
 ## State ownership
 
@@ -31,14 +31,14 @@ Tests remain alongside the root package so they can exercise internal transactio
 - every `env` command targets `.current` by default; `--profile NAME` targets another profile without loading it or changing `.current`.
 - `env update <channel>:<package|all>==latest` upgrades only newer versions of selected roots in its target profile. `all` selects roots whose installed source matches the required channel. It skips frozen roots and never switches profiles.
 
-Package and freeze mutations update the target profile, artifact index, profile closure, immutable generation manifest, generation pointer, and command links through one transaction journal. `profiles generations` lists retained manifests; `profiles rollback` verifies Store artifacts and restores one generation without network access. `env remove` physically removes Store artifacts that are no longer referenced by any active profile closure and prunes generations that require those artifacts in the same transaction. Artifacts still required by a dependency or another active profile remain in the Store. Removing a profile atomically removes its spec, generation manifests, database references, default/current markers, and owned command links. Missing Store directories referenced only by stale artifact records are cleaned from the database; records used by active profile closures remain available for repair through `env install`. Startup link reconciliation removes stale NixNet-owned command links created by older releases, without deleting unrelated commands. On Android, current links live in `$PREFIX/bin`; `$HOME/nix/bin` is retained only as a legacy migration source. The CLI refuses to run on Android when `PREFIX` is missing or not absolute, preventing silent publication into a directory outside Termux's standard `PATH`.
+Package and freeze mutations update the target profile, artifact index, profile closure, immutable generation manifest, generation pointer, and command links through one transaction journal. `profiles generations` lists retained manifests; `profiles rollback` verifies Store artifacts and restores one generation without network access. `env remove` physically removes Store artifacts that are no longer referenced by any active profile closure and prunes generations that require those artifacts in the same transaction. Artifacts still required by a dependency or another active profile remain in the Store. Removing a profile atomically removes its spec, generation manifests, database references, default/current markers, and owned command links. Missing Store directories referenced only by stale artifact records are cleaned from the database; records used by active profile closures remain available for repair through `env install`. Startup link reconciliation removes stale Snowman-owned command links created by older releases, without deleting unrelated commands. On Android, current links live in `$PREFIX/bin`; `$HOME/snow/bin` is retained only as a legacy migration source. The CLI refuses to run on Android when `PREFIX` is missing or not absolute, preventing silent publication into a directory outside Termux's standard `PATH`.
 
 ## Dependency direction
 
 The intended dependency direction is:
 
 ```text
-cmd/nixnet -> nixnet CLI -> application operations -> repository / archive / store / transaction
+cmd/snowman -> snowman CLI -> application operations -> repository / archive / store / transaction
 ```
 
 Low-level components should not import the CLI or application orchestration. The current single-library-package layout does not enforce all these boundaries at the Go compiler level; this is recorded as future modularization work, not claimed as completed.
@@ -48,7 +48,7 @@ Low-level components should not import the CLI or application orchestration. The
 A future extraction should be incremental and preserve existing public behavior:
 
 ```text
-cmd/nixnet/
+cmd/snowman/
 internal/
   app/              # use cases: install, remove, synchronize, freeze
   domain/           # package, dependency, version and target models

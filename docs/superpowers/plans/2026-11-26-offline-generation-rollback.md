@@ -31,7 +31,7 @@
 
 **Files:**
 - Modify: `apt_test.go`
-- Modify: `nixnet_test.go`
+- Modify: `snowman_test.go`
 
 **Interfaces:**
 - Consumes: `makeDebFixture`, `newTestRepositoryWithRequestHook`, `runCLI`, `listProfileGenerations`, `verifyStoredPackage`.

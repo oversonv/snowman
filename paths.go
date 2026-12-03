@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"os"
@@ -30,7 +30,7 @@ func pathsForHome(home string) AppPaths {
 }
 
 func pathsForHomeForPlatform(home, goos, prefix string) AppPaths {
-	root := filepath.Join(home, "nix")
+	root := filepath.Join(home, "snow")
 	set := filepath.Join(root, "set")
 	legacyBin := filepath.Join(root, "bin")
 	bin := legacyBin
@@ -53,9 +53,7 @@ func pathsForHomeForPlatform(home, goos, prefix string) AppPaths {
 		Database:       filepath.Join(set, "store.json"),
 		Transaction:    filepath.Join(set, "transaction.json"),
 		Staging:        filepath.Join(root, "staging"),
-		// Keep the historical lock path so old NixFlux and new NixNet
-		// processes still serialize against the same runtime state.
-		Lock:           filepath.Join(set, "nixflux.lock"),
+		Lock:           filepath.Join(set, "snowman.lock"),
 		LegacyChannels: filepath.Join(set, "channels.json"),
 		LegacyBin:      legacyBin,
 	}

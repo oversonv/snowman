@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"fmt"

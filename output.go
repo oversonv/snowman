@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"fmt"
@@ -78,7 +78,7 @@ func uvEmphasis(value string) string {
 
 func uvErrorLabel(value string) string {
 	if uvColorsEnabled() {
-		return "\033[31m" + value + resetColor
+		return "\033[38;2;64;126;214m" + value + resetColor
 	}
 	return value
 }
@@ -96,12 +96,12 @@ func uvStatusLabel(value string) string {
 
 func uvProgressColor(position, width int) string {
 	if width < 2 {
-		return "38;2;124;34;206"
+		return "38;2;64;126;214"
 	}
 	ratio := float64(position) / float64(width-1)
-	red := 124 + int(84*ratio)
-	green := 34 + int(4*ratio)
-	blue := 206 + int(22*ratio)
+	red := 54 + int(20*ratio)
+	green := 108 + int(30*ratio)
+	blue := 198 + int(28*ratio)
 	return fmt.Sprintf("38;2;%d;%d;%d", red, green, blue)
 }
 
@@ -196,7 +196,7 @@ func startOperationProgress(label string) *operationProgress {
 						fmt.Fprintln(os.Stdout)
 					}
 				}
-				if currentCLIContext().Err() == nil {
+				if result.success && currentCLIContext().Err() == nil {
 					message := progressCompletionText(progress.label, result.success)
 					if colorEnabled && !result.success {
 						message = uvErrorLabel(message)

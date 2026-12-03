@@ -1,9 +1,8 @@
 /nix/
-/nixnet
-/nixflux
+/snowman
 /build/*
-!/build/nixnet-android-arm64
 /releases/*
 !/releases/README.md
+!/releases/*.md
 *.test
 coverage.out

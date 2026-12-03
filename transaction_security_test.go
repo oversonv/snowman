@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"os"
@@ -49,7 +49,7 @@ func TestTransactionJournalRejectsSymlinkedProfileLauncherParents(t *testing.T) 
 	}
 	change := transactionFileChange{
 		Path: launcher, Mode: 0o755,
-		Content: []byte("#!/bin/sh\nexec '/nix/store/demo' \"$@\"\n"),
+		Content: []byte("#!/bin/sh\nexec '/snow/store/demo' \"$@\"\n"),
 	}
 	if err := validateTransactionFileChange(paths, change); err == nil {
 		t.Fatal("transaction accepted a launcher path that escapes profiles through a symlink")
@@ -132,5 +132,43 @@ func TestEnsureProfileLaunchersRejectsSymlinkedParent(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(outside, "123abc", "demo")); !os.IsNotExist(err) {
 		t.Fatalf("launcher was written outside the profile tree: %v", err)
+	}
+}
+
+func TestTransactionJournalRejectsNonEntrypointCommandTargets(t *testing.T) {
+	paths := pathsForHomeForPlatform(t.TempDir(), "linux", "")
+	for _, dir := range []string{paths.Store, paths.Staging} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stageRoot, err := os.MkdirTemp(paths.Staging, "txn-target-validation-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packageDir := filepath.Join(paths.Store, "package-id")
+	entrypointDirectory := filepath.Join(packageDir, "payload", "bin", "demo")
+	if err := os.MkdirAll(entrypointDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		target string
+	}{
+		{name: "store root", target: paths.Store},
+		{name: "package directory", target: packageDir},
+		{name: "directory at entrypoint path", target: entrypointDirectory},
+		{name: "different command name", target: filepath.Join(packageDir, "payload", "bin", "other")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			journal := transactionJournal{
+				State: "prepared", StageRoot: stageRoot,
+				Links: []transactionLink{{Name: "demo", NewTarget: tc.target}},
+			}
+			if err := validateTransactionJournal(paths, journal); err == nil {
+				t.Fatalf("transaction accepted invalid command target %q", tc.target)
+			}
+		})
 	}
 }

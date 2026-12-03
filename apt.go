@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"bytes"
@@ -214,9 +214,9 @@ func verifyAPTReleaseSignature(release, signature []byte, channel Channel) error
 		return err
 	}
 	if len(keyrings) == 0 {
-		return fmt.Errorf("no trusted APT keyrings found; install the repository keyring or set NIXNET_KEYRING (NIXFLUX_KEYRING is also supported)")
+		return fmt.Errorf("no trusted APT keyrings found; install the repository keyring or set SNOWMAN_KEYRING (NIXNET_KEYRING and NIXFLUX_KEYRING are also supported)")
 	}
-	tempDir, err := os.MkdirTemp("", "nixnet-apt-verify-")
+	tempDir, err := os.MkdirTemp("", "snowman-apt-verify-")
 	if err != nil {
 		return fmt.Errorf("cannot create signature verification workspace: %w", err)
 	}
@@ -248,7 +248,10 @@ func verifyAPTReleaseSignature(release, signature []byte, channel Channel) error
 
 func aptTrustedKeyrings() ([]string, error) {
 	var patterns []string
-	customKeyring := strings.TrimSpace(os.Getenv("NIXNET_KEYRING"))
+	customKeyring := strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING"))
+	if customKeyring == "" {
+		customKeyring = strings.TrimSpace(os.Getenv("NIXNET_KEYRING"))
+	}
 	if customKeyring == "" {
 		customKeyring = strings.TrimSpace(os.Getenv("NIXFLUX_KEYRING"))
 	}
@@ -380,6 +383,21 @@ func decompressAPTIndex(raw []byte, kind string) ([]byte, error) {
 	return output, nil
 }
 
+func parseAPTDate(value string) (time.Time, error) {
+	for _, layout := range []string{
+		time.RFC1123,
+		time.RFC1123Z,
+		"Mon, 2 Jan 2006 15:04:05 MST",
+		"Mon, 2 Jan 2006 15:04:05 -0700",
+	} {
+		parsed, err := time.Parse(layout, value)
+		if err == nil {
+			return parsed, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported timestamp format")
+}
+
 func parseAPTRelease(raw string) (aptRelease, error) {
 	fields, err := parseControlFieldsStrict(raw)
 	if err != nil {
@@ -395,7 +413,7 @@ func parseAPTRelease(raw string) (aptRelease, error) {
 		if value == "" {
 			continue
 		}
-		parsed, parseErr := time.Parse(time.RFC1123, value)
+		parsed, parseErr := parseAPTDate(value)
 		if parseErr != nil {
 			return aptRelease{}, fmt.Errorf("invalid %s timestamp: %w", fieldName, parseErr)
 		}
