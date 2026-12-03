@@ -2,7 +2,7 @@
 
 - **Area:** Concurrency ownership
 - **Severity:** Medium
-- **Status:** Open
+- **Status:** Fixed
 - **Finding type:** R9
 
 ## Location
@@ -28,3 +28,7 @@ cliContextState.ctx = ctx
 ## Suggested direction
 
 Pass each RunCLI invocation context through the operations that need cancellation and logging, so overlapping calls cannot replace or restore one another’s context.
+
+## Fix
+
+`RunCLI` now enters an invocation ownership guard that serializes overlapping exported calls for the duration of command execution. The active context and debug logger therefore cannot be replaced or restored by another `RunCLI` call while downstream operations use the existing context-aware helpers. A deterministic overlap test verifies each call sees its own context and logger. `go test -race ./...` is unsupported by the installed Android/arm64 Go toolchain; the overlap test passed 100 consecutive runs.

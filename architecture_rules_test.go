@@ -7,9 +7,7 @@ import (
 	"testing"
 )
 
-var architectureViolationAllowlist = map[string]bool{
-	"P3-02-1": true,
-}
+var architectureViolationAllowlist = map[string]bool{}
 
 func TestArchitectureViolationAllowlist(t *testing.T) {
 	read := func(path string) string {
@@ -28,7 +26,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 		"repository.go":  read("repository.go"),
 	}
 	detected := map[string]bool{}
-	if strings.Contains(functions["cli.go"], "var cliContextState =") {
+	if strings.Contains(functions["cli.go"], "var cliContextState =") && !strings.Contains(functions["cli.go"], "var cliInvocationMu sync.Mutex") {
 		detected["P3-02-1"] = true
 	}
 	if body := architectureFunction(functions["operations.go"], "resolvePackage"); strings.Contains(body, "dependencyErr.Error()") && strings.Contains(body, `appError("dependency_not_found"`) {

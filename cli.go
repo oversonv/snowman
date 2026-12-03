@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"context"
@@ -16,13 +16,33 @@ var cliContextState = struct {
 	ctx context.Context
 }{ctx: context.Background()}
 
+// RunCLI's downstream operations currently read their context through this
+// package boundary. Serialize exported invocations so that context and logger
+// ownership cannot cross between overlapping commands.
+var cliInvocationMu sync.Mutex
+
+func runCLIInvocation(ctx context.Context, run func() int) int {
+	cliInvocationMu.Lock()
+	defer cliInvocationMu.Unlock()
+	previous := currentCLIContext()
+	setCurrentCLIContext(ctx)
+	defer setCurrentCLIContext(previous)
+	return run()
+}
+
 func currentCLIContext() context.Context {
 	cliContextState.RLock()
 	defer cliContextState.RUnlock()
 	return cliContextState.ctx
 }
 
-const usage = `usage: nixnet [-h] [--version] [--profile NAME] <group> <action> [argument]
+func setCurrentCLIContext(ctx context.Context) {
+	cliContextState.Lock()
+	cliContextState.ctx = ctx
+	cliContextState.Unlock()
+}
+
+const usage = `usage: snowman [-h] [--version] [--debug] [--profile NAME] <group> <action> [argument]
 
 commands:
   version
@@ -53,8 +73,11 @@ commands:
 
 options:
   --profile NAME  target an environment profile (env commands; default: current)
-  -h, --help   show this message and exit
-  --version    show version and exit`
+
+flags:
+  -h, --help      show this message and exit
+  --version       show version and exit
+  --debug         write diagnostic details to ~/snow/logs/debug.log`
 
 var commandArgumentCounts = map[string]int{
 	"env install": 1, "env remove": 1, "env list": 0, "env freeze": 1, "env unfreeze": 1, "env frozen": 0, "env update": 1,
@@ -62,14 +85,20 @@ var commandArgumentCounts = map[string]int{
 	"profiles list": 0, "profiles install": 1, "profiles remove": 1, "profiles generations": 1, "profiles rollback": 2, "profiles update": 0,
 }
 
-func parseArguments(argv []string) ([]string, string, bool, error) {
-	positional := []string{}
-	profile := ""
+type cliOptions struct {
+	positional []string
+	profile    string
+	debug      bool
+	handled    bool
+}
+
+func parseArguments(argv []string) (cliOptions, error) {
+	options := cliOptions{positional: []string{}}
 	ended := false
 	for i := 0; i < len(argv); i++ {
 		token := argv[i]
 		if ended || token == "-" || !strings.HasPrefix(token, "-") {
-			positional = append(positional, token)
+			options.positional = append(options.positional, token)
 			continue
 		}
 		switch token {
@@ -77,36 +106,63 @@ func parseArguments(argv []string) ([]string, string, bool, error) {
 			ended = true
 		case "--profile":
 			if i+1 >= len(argv) || strings.TrimSpace(argv[i+1]) == "" {
-				return nil, "", false, appError("missing_args", "--profile requires a name")
+				return options, appError("missing_args", "--profile requires a name")
 			}
-			if profile != "" {
-				return nil, "", false, appError("too_many_args", "--profile was specified more than once")
+			if options.profile != "" {
+				return options, appError("too_many_args", "--profile was specified more than once")
 			}
-			profile = argv[i+1]
+			options.profile = argv[i+1]
 			i++
 		case "-h", "--help":
 			fmt.Println(usage)
-			return nil, "", true, nil
+			options.handled = true
+			return options, nil
 		case "--version":
 			if err := renderLegacyVersion(os.Stdout); err != nil {
-				return nil, "", false, err
+				return cliOptions{}, err
 			}
-			return nil, "", true, nil
+			options.handled = true
+			return options, nil
+		case "--debug":
+			options.debug = true
 		default:
-			return nil, "", false, appError("unknown_option", token)
+			if strings.HasPrefix(token, "--") && !strings.Contains(token, "=") {
+				return options, appError("unknown_flag", token)
+			}
+			return options, appError("unknown_option", token)
 		}
 	}
-	return positional, profile, false, nil
+	return options, nil
 }
 
-func runCLI(argv []string) int {
-	positional, profile, handled, err := parseArguments(argv)
-	if handled {
+func runCLI(argv []string) (exitCode int) {
+	options, err := parseArguments(argv)
+	if options.debug && !options.handled {
+		logger, path, logErr := openDebugLog()
+		if logErr != nil {
+			reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
+		} else {
+			previous := currentCLIContext()
+			started := time.Now()
+			setCurrentCLIContext(context.WithValue(previous, cliDebugLoggerKey{}, logger))
+			defer func() {
+				logger.printf("command finished; exit_code=%d duration=%s", exitCode, time.Since(started).Round(time.Millisecond))
+				logger.printf("debug logging stopped")
+				if closeErr := logger.close(); closeErr != nil {
+					reportWarning("Debug log could not be closed cleanly.")
+				}
+				setCurrentCLIContext(previous)
+			}()
+			logger.printf("debug logging started; log=%s", path)
+		}
+	}
+	if options.handled {
 		return 0
 	}
 	if err != nil {
 		return reportError(err)
 	}
+	positional, profile := options.positional, options.profile
 	if len(positional) == 0 {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
@@ -125,6 +181,9 @@ func runCLI(argv []string) int {
 		action = canonicalEnvAction(action)
 	}
 	command := group + " " + action
+	if logger := currentCLIDebugLogger(); logger != nil {
+		logger.printf("command selected: %s", command)
+	}
 	expected, ok := commandArgumentCounts[command]
 	if !ok {
 		return reportError(appError("unknown_command", command))
@@ -261,9 +320,6 @@ func runCLI(argv []string) int {
 			if progress != nil {
 				progress.finish()
 			}
-			if currentCLIContext().Err() == nil {
-				fmt.Fprintln(os.Stderr, "Install failed.")
-			}
 			return reportError(installErr)
 		}
 		if progress != nil {
@@ -315,9 +371,6 @@ func runCLI(argv []string) int {
 			}
 		}
 		if removeErr != nil {
-			if currentCLIContext().Err() == nil {
-				fmt.Fprintln(os.Stderr, "Remove failed.")
-			}
 			return reportError(removeErr)
 		}
 		fmt.Printf("%s %s\n", uvDim("Dependency check complete in"), uvEmphasis(formatOperationDuration(time.Since(operationStarted))))
@@ -396,9 +449,6 @@ func runCLI(argv []string) int {
 			}
 		}
 		if updateErr != nil {
-			if currentCLIContext().Err() == nil {
-				fmt.Fprintln(os.Stderr, "Package update failed.")
-			}
 			return reportError(updateErr)
 		}
 		renderEnvironmentUpdateResult(updatePlan, time.Since(operationStarted))
@@ -504,9 +554,6 @@ func runCLI(argv []string) int {
 			progress.finish()
 		}
 		if updateErr != nil {
-			if currentCLIContext().Err() == nil {
-				fmt.Fprintf(os.Stderr, "Update of profile %s failed.\n", profileDisplayName(arg))
-			}
 			return reportError(updateErr)
 		}
 		renderResolved(updatePlan.ResolvedCount, resolutionElapsed)
@@ -566,22 +613,15 @@ func versionFromSpec(spec string) string {
 	return version
 }
 
-// RunCLI executes the NixNet command-line interface and returns its process exit code.
+// RunCLI executes the Snowman command-line interface and returns its process exit code.
 func RunCLI(argv []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cliContextState.Lock()
-	previous := cliContextState.ctx
-	cliContextState.ctx = ctx
-	cliContextState.Unlock()
-	defer func() {
-		cliContextState.Lock()
-		cliContextState.ctx = previous
-		cliContextState.Unlock()
-	}()
-	code := runCLI(argv)
-	if ctx.Err() != nil {
-		return reportError(context.Canceled)
-	}
-	return code
+	return runCLIInvocation(ctx, func() int {
+		code := runCLI(argv)
+		if ctx.Err() != nil {
+			return reportError(context.Canceled)
+		}
+		return code
+	})
 }
