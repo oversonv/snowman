@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"bytes"
@@ -179,12 +179,12 @@ func TestRuntimePathsStayUnderHomeNix(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "user-home")
 	paths := pathsForHome(home)
 	for _, path := range []string{paths.Store, paths.Settings, paths.Database, paths.Transaction} {
-		rel, err := filepath.Rel(filepath.Join(home, "nix"), path)
+		rel, err := filepath.Rel(filepath.Join(home, "snow"), path)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			t.Fatalf("runtime path escaped ~/nix: %s", path)
+			t.Fatalf("runtime path escaped ~/snow: %s", path)
 		}
 	}
-	if strings.Contains(paths.Store, "nixnet-go") {
+	if strings.Contains(paths.Store, "snowman-go") {
 		t.Fatalf("store must not be inside source project: %s", paths.Store)
 	}
 }
@@ -372,14 +372,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "nixnet" || metadata.Version != "1.0.0-beta" || metadata.Status != "beta" || metadata.Data != "2026-11-27" {
+	if metadata.Name != "snowman" || metadata.Version != "1.0.0-beta" || metadata.Status != "beta" || metadata.Data != "2026-11-27" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: nixnet\nversion: 1.0.0-beta\nstatus: beta\ndata: 2026-11-27\n"
+	want := "name: snowman\nversion: 1.0.0-beta\nstatus: beta\ndata: 2026-11-27\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
@@ -418,7 +418,7 @@ func makeTestPackage(t *testing.T, name, version string, dependencies []string, 
 		}
 		depends = append(depends, strings.Join(parts, " | "))
 	}
-	control := "Package: " + name + "\nVersion: " + version + "\nArchitecture: all\nDescription: NixNet integration fixture\n"
+	control := "Package: " + name + "\nVersion: " + version + "\nArchitecture: all\nDescription: Snowman integration fixture\n"
 	if len(depends) > 0 {
 		control += "Depends: " + strings.Join(depends, ", ") + "\n"
 	}
@@ -470,7 +470,7 @@ func newTestRepositoryWithRequestHook(t *testing.T, artifacts map[string][]byte,
 	compressed := gzipBytes(t, packagesRaw)
 	sum := sha256.Sum256(compressed)
 	architecture := runtimeDebianArchitecture()
-	release := fmt.Sprintf("Origin: NixNet test repository\nSuite: stable\nCodename: stable\nDate: %s\nArchitectures: %s\nComponents: main\nSHA256:\n %s %d main/binary-%s/Packages.gz\n", time.Now().UTC().Format(time.RFC1123), architecture, hex.EncodeToString(sum[:]), len(compressed), architecture)
+	release := fmt.Sprintf("Origin: Snowman test repository\nSuite: stable\nCodename: stable\nDate: %s\nArchitectures: %s\nComponents: main\nSHA256:\n %s %d main/binary-%s/Packages.gz\n", time.Now().UTC().Format(time.RFC1123), architecture, hex.EncodeToString(sum[:]), len(compressed), architecture)
 	signature := signAPTTestRelease(t, []byte(release))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requestHook != nil && requestHook(w, r) {
@@ -853,9 +853,9 @@ func TestEnvUpdateAliasIsRegistered(t *testing.T) {
 	if commandArgumentCounts["env update"] != 1 || commandArgumentCounts["set update"] != 0 {
 		t.Fatal("env update must require a channel and selector, with no implicit all-channel update")
 	}
-	args, profile, handled, err := parseArguments([]string{"env", "update", "termux:all==latest", "--profile", "work"})
-	if err != nil || handled || profile != "work" || !sameStrings(args, []string{"env", "update", "termux:all==latest"}) {
-		t.Fatalf("profile selector was not parsed independently from the env command: args=%#v profile=%q handled=%v err=%v", args, profile, handled, err)
+	options, err := parseArguments([]string{"env", "update", "termux:all==latest", "--profile", "work"})
+	if err != nil || options.handled || options.debug || options.profile != "work" || !sameStrings(options.positional, []string{"env", "update", "termux:all==latest"}) {
+		t.Fatalf("profile selector was not parsed independently from the env command: args=%#v profile=%q handled=%v err=%v", options.positional, options.profile, options.handled, err)
 	}
 	aliases := map[string]string{"i": "install", "r": "remove", "u": "update", "l": "list", "f": "freeze", "uf": "unfreeze", "lf": "frozen"}
 	for short, full := range aliases {
