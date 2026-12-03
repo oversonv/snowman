@@ -5,5 +5,5 @@
 | [CLIContextOwnership](report_CLIContextOwnership_Open.md) | Medium | R9 | Open |
 | [DependencyErrorCauseLost](report_DependencyErrorCauseLost_Open.md) | Medium | R8 | Open |
 | [NullDatabaseMigration](report_NullDatabaseMigration_Fixed.md) | Medium | R8 | Fixed |
-| [RepositoryFailureMisclassified](report_RepositoryFailureMisclassified_Open.md) | Medium | R8 | Open |
+| [RepositoryFailureMisclassified](report_RepositoryFailureMisclassified_Fixed.md) | Medium | R8 | Fixed |
 | [RollbackCauseLost](report_RollbackCauseLost_Open.md) | Medium | R8 | Open |

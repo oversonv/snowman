@@ -140,15 +140,21 @@ func TestAPTRepositoryIndexUsesReleaseAndCompressedPackages(t *testing.T) {
 	}
 }
 
-func TestCharacterizeAllRepositoryFailuresAsDependencyMissing(t *testing.T) {
+func TestRepositorySelectionDistinguishesFailureFromAbsence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "repository unavailable", http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	settings := Settings{Channels: []Channel{{Name: "offline", URL: server.URL}}}
+	channel := Channel{Name: "offline", URL: server.URL}
+	settings := Settings{Channels: []Channel{channel}}
 	_, _, _, _, err := selectRepositoryVersion(settings, "missing", ">=1.0.0", "")
+	if !isApplicationError(err, "http_error") {
+		t.Fatalf("all-index failure should retain repository error, got %v", err)
+	}
+	cache := map[string]RepositoryIndex{repositoryIndexCacheKey(channel): {Packages: map[string]map[string]RepositoryVersion{}}}
+	_, _, _, _, err = selectRepositoryVersionCached(settings, "missing", ">=1.0.0", "", cache)
 	if !isApplicationError(err, "dependency_not_found") {
-		t.Fatalf("current selector behavior was not dependency_not_found: %v", err)
+		t.Fatalf("valid index without package should report absence, got %v", err)
 	}
 }
 

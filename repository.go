@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"archive/zip"
@@ -67,7 +67,7 @@ func fetchBytesLimited(rawURL string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, appError("request_error", err.Error())
 	}
-	req.Header.Set("User-Agent", "NixNet/0.2 (+Debian APT repository client)")
+	req.Header.Set("User-Agent", "Snowman/0.2 (+Debian APT repository client)")
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -239,12 +239,14 @@ func findRepositoryVersion(settings Settings, requestedName, version, preferred 
 func findRepositoryVersionCached(settings Settings, requestedName, version, preferred string, cache map[string]RepositoryIndex) (string, Channel, string, RepositoryVersion, error) {
 	ordered := orderedChannels(settings, preferred)
 	var lastErr error
+	sawValidIndex := false
 	for _, ch := range ordered {
 		index, err := loadRepositoryIndexCached(ch, cache)
 		if err != nil {
 			lastErr = err
 			continue
 		}
+		sawValidIndex = true
 		versions := index.Packages[normalizePackageName(requestedName)]
 		var entry RepositoryVersion
 		var candidate string
@@ -258,8 +260,12 @@ func findRepositoryVersionCached(settings Settings, requestedName, version, pref
 			return ch.Name, ch, candidate, entry, nil
 		}
 	}
-	if lastErr != nil {
-		return "", Channel{}, "", RepositoryVersion{}, appError("version_not_found", requestedName+" "+version+"; last repository error: "+lastErr.Error())
+	if lastErr != nil && !sawValidIndex {
+		var repositoryErr *applicationError
+		if errors.As(lastErr, &repositoryErr) {
+			return "", Channel{}, "", RepositoryVersion{}, appError(repositoryErr.code, "")
+		}
+		return "", Channel{}, "", RepositoryVersion{}, appError("invalid_repository", "")
 	}
 	return "", Channel{}, "", RepositoryVersion{}, appError("version_not_found", requestedName+" "+version)
 }
@@ -332,11 +338,15 @@ func selectRepositoryVersionCached(settings Settings, name, constraint, preferre
 		entry   RepositoryVersion
 	}
 	var stable, prerelease []candidate
+	var lastErr error
+	sawValidIndex := false
 	for _, ch := range orderedChannels(settings, preferred) {
 		index, err := loadRepositoryIndexCached(ch, cache)
 		if err != nil {
+			lastErr = err
 			continue
 		}
+		sawValidIndex = true
 		versions := index.Packages[normalizePackageName(name)]
 		versionNames := make([]string, 0, len(versions))
 		for version := range versions {
@@ -363,6 +373,9 @@ func selectRepositoryVersionCached(settings Settings, name, constraint, preferre
 		candidates = prerelease
 	}
 	if len(candidates) == 0 {
+		if lastErr != nil && !sawValidIndex {
+			return "", Channel{}, "", RepositoryVersion{}, lastErr
+		}
 		return "", Channel{}, "", RepositoryVersion{}, appError("dependency_not_found", name+constraint)
 	}
 	selected := candidates[0]
