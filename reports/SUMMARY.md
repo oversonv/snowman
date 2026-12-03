@@ -20,5 +20,5 @@
 - P4 verification: 5 confirmed, 0 rejected.
 - P5 synthesis: complete; see `.audit/themes.md`.
 - P5b reporting: 5/5 verified findings reported.
-- P7 fixes: 2/5 fixed; 3 open.
-- Current phase: P7 remediation, batch 3 complete.
+- P7 fixes: 3/5 fixed; 2 open.
+- Current phase: P7 remediation, batch 4 complete.

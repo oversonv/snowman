@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"bytes"
@@ -298,16 +298,19 @@ func validateTransactionJournal(paths AppPaths, journal transactionJournal) erro
 			return fmt.Errorf("transaction contains duplicate command link mutations")
 		}
 		linkNames[link.Name] = true
-		for _, target := range []string{link.OldTarget, link.NewTarget} {
-			if target != "" && (!filepath.IsAbs(target) || !managedCommandTarget(paths, target)) {
+		for _, target := range []struct {
+			path    string
+			command string
+		}{{link.OldTarget, ""}, {link.NewTarget, link.Name}} {
+			if target.path != "" && (!filepath.IsAbs(target.path) || !managedCommandTarget(paths, target.command, target.path)) {
 				return fmt.Errorf("invalid entrypoint target in transaction")
 			}
-			if target != "" {
+			if target.path != "" {
 				root := paths.Store
-				if !pathWithin(paths.Store, target) {
+				if !pathWithin(paths.Store, target.path) {
 					root = paths.Profiles
 				}
-				if err := validateNoSymlinkParents(root, target); err != nil {
+				if err := validateNoSymlinkParents(root, target.path); err != nil {
 					return fmt.Errorf("unsafe entrypoint target: %w", err)
 				}
 			}
@@ -516,7 +519,7 @@ func applyTransactionObserved(paths AppPaths, journal transactionJournal, db Dat
 	fail := func(cause error) error {
 		rollbackErr := rollbackTransaction(paths, journal)
 		if rollbackErr != nil {
-			return fmt.Errorf("%v; rollback failed: %w", cause, rollbackErr)
+			return fmt.Errorf("%w; rollback failed: %w", cause, rollbackErr)
 		}
 		return cause
 	}
@@ -803,7 +806,7 @@ func buildLinkChanges(paths AppPaths, oldDB, newDB Database, oldSettings, newSet
 	for name := range newLinks {
 		all[name] = true
 	}
-	// Include stale links created by older NixNet versions, which published
+	// Include stale links created by older Snowman versions, which published
 	// every installed package regardless of settings.enabled.
 	entries, readDirErr := os.ReadDir(paths.Bin)
 	if readDirErr != nil && !os.IsNotExist(readDirErr) {
@@ -822,7 +825,7 @@ func buildLinkChanges(paths AppPaths, oldDB, newDB Database, oldSettings, newSet
 		if linkErr != nil {
 			return nil, linkErr
 		}
-		if filepath.IsAbs(target) && managedCommandTarget(paths, target) {
+		if filepath.IsAbs(target) && managedCommandTarget(paths, "", target) {
 			all[entry.Name()] = true
 		}
 	}
@@ -836,7 +839,7 @@ func buildLinkChanges(paths AppPaths, oldDB, newDB Database, oldSettings, newSet
 			return nil, readErr
 		}
 		if current != "" && current != oldExpected {
-			owned := filepath.IsAbs(current) && managedCommandTarget(paths, current)
+			owned := filepath.IsAbs(current) && managedCommandTarget(paths, "", current)
 			if !owned {
 				if newTarget != "" {
 					return nil, appError("binary_conflict", name)
@@ -888,7 +891,7 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 			if linkErr != nil {
 				return linkErr
 			}
-			if !filepath.IsAbs(oldTarget) || !managedCommandTarget(paths, oldTarget) {
+			if !filepath.IsAbs(oldTarget) || !managedCommandTarget(paths, "", oldTarget) {
 				continue
 			}
 			if target := desired[entry.Name()]; target != "" {
@@ -900,7 +903,7 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 					return readErr
 				}
 				if current != "" && current != target {
-					owned := filepath.IsAbs(current) && managedCommandTarget(paths, current)
+					owned := filepath.IsAbs(current) && managedCommandTarget(paths, "", current)
 					if !owned {
 						return appError("binary_conflict", entry.Name())
 					}
@@ -959,7 +962,7 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 		if linkErr != nil {
 			return linkErr
 		}
-		if !filepath.IsAbs(current) || !managedCommandTarget(paths, current) {
+		if !filepath.IsAbs(current) || !managedCommandTarget(paths, "", current) {
 			if wanted != "" {
 				return appError("binary_conflict", entry.Name())
 			}
@@ -1026,8 +1029,24 @@ func packageLinkMap(paths AppPaths, db Database, settings Settings) (map[string]
 	return result, nil
 }
 
-func managedCommandTarget(paths AppPaths, target string) bool {
+func managedCommandTarget(paths AppPaths, command, target string) bool {
+	if command != "" && (filepath.Base(command) != command || strings.ContainsAny(command, `/\\`) || command == "." || command == "..") {
+		return false
+	}
 	if pathWithin(paths.Store, target) {
+		rel, err := filepath.Rel(paths.Store, target)
+		if err != nil {
+			return false
+		}
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if len(parts) < 4 || !safeStoreDirectoryName(parts[0]) || parts[1] != "payload" || parts[2] != "bin" || (command != "" && parts[len(parts)-1] != command) || !safeArchivePath(filepath.ToSlash(filepath.Join(parts[1:]...))) {
+			return false
+		}
+		if info, statErr := os.Lstat(target); statErr == nil {
+			return !info.IsDir()
+		} else if !os.IsNotExist(statErr) {
+			return false
+		}
 		return true
 	}
 	rel, err := filepath.Rel(paths.Profiles, target)
@@ -1035,7 +1054,7 @@ func managedCommandTarget(paths AppPaths, target string) bool {
 		return false
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) != 4 || parts[1] != "launchers" {
+	if len(parts) != 4 || parts[1] != "launchers" || (command != "" && parts[3] != command) {
 		return false
 	}
 	returnTarget, pathErr := profileLauncherPath(paths, parts[0]+".toml", parts[2], parts[3])

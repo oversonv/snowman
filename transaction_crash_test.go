@@ -72,7 +72,7 @@ func TestRecoveryKeepsJournalWhenRollbackSyncFails(t *testing.T) {
 	assertCrashState(t, paths, journal, oldDB, newDB, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock, oldLink, newLink, false)
 }
 
-func TestCharacterizeTransactionRollbackErrorDropsOriginalCause(t *testing.T) {
+func TestTransactionRollbackErrorRetainsBothCauses(t *testing.T) {
 	paths, journal, _, newDB, _, _, _, _, _, _, _, _, _, _ := newTransactionCrashFixture(t)
 	secondMoveSource := journal.Moves[1].Source
 	firstMoveSource := journal.Moves[0].Source
@@ -91,8 +91,14 @@ func TestCharacterizeTransactionRollbackErrorDropsOriginalCause(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rollback failed") {
 		t.Fatalf("expected mutation and rollback failures, got %v", err)
 	}
-	if errors.Is(err, os.ErrNotExist) {
-		t.Fatal("current error chain unexpectedly retains the initiating missing-source failure")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("error chain lost the initiating missing-source failure")
+	}
+	if !strings.Contains(err.Error(), "rollback failed") {
+		t.Fatal("error does not retain rollback failure context")
+	}
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatal("error chain lost the rollback destination-exists failure")
 	}
 }
 

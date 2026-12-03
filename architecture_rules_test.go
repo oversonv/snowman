@@ -10,7 +10,6 @@ import (
 var architectureViolationAllowlist = map[string]bool{
 	"P3-02-1": true,
 	"P3-03-1": true,
-	"P3-08-1": true,
 }
 
 func TestArchitectureViolationAllowlist(t *testing.T) {

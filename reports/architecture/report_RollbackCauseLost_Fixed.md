@@ -2,7 +2,7 @@
 
 - **Area:** Error architecture
 - **Severity:** Medium
-- **Status:** Open
+- **Status:** Fixed
 - **Finding type:** R8
 
 ## Location
@@ -26,3 +26,7 @@ The most important diagnostic case—an operation that failed and then could not
 ## Suggested direction
 
 Retain both the initiating mutation failure and rollback failure in the returned error chain, for example with a multi-error wrapper.
+
+## Fix
+
+Transaction failure assembly now wraps both the initiating cause and rollback failure with `%w`, so callers can inspect both with `errors.Is` and `errors.As`. The regression test verifies the missing-source and rollback `os.ErrExist` causes remain discoverable.
