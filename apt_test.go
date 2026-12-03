@@ -348,7 +348,7 @@ func TestSystemPackageStatusSatisfiesDebianDependencies(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(status), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PREFIX", prefix)
+	t.Setenv("SNOWMAN_DPKG_STATUS", statusPath)
 	if version, ok := systemPackageVersion("bash"); !ok || version != "5.2.37-1" {
 		t.Fatalf("installed system package was not found: %q %v", version, ok)
 	}

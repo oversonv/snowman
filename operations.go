@@ -353,7 +353,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 		if needsExtract {
 			if _, statErr := os.Lstat(final); statErr == nil {
-				backup := filepath.Join(stageRoot, "old", "corrupt-"+dir)
+				backup := filepath.Join(stageRoot, "old", dir)
 				moves = append(moves, transactionMove{Kind: "remove", Source: final, Destination: backup})
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
@@ -378,7 +378,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	removedDirs := make(map[string]InstalledPackage)
 	for _, requested := range plan.RemoveArtifacts {
 		for dir, artifact := range newDB.Artifacts {
-			if normalizePackageName(artifact.Name) != normalizePackageName(requested.Name) || artifactReferencedByClosure(newDB.ProfileClosures, dir) {
+			if dir != requested.Dir || normalizePackageName(artifact.Name) != normalizePackageName(requested.Name) || artifactReferencedByClosure(newDB.ProfileClosures, dir) {
 				continue
 			}
 			if _, err := os.Lstat(filepath.Join(paths.Store, dir)); err == nil {
@@ -595,18 +595,20 @@ func dependencyGroupSatisfiedInDatabase(db Database, alternatives [][2]string) b
 }
 
 func systemPackageVersion(name string) (string, bool) {
-	var statusPath string
-	switch runtimeGOOS {
-	case "android":
-		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
-		if prefix == "" {
-			prefix = "/data/data/com.termux/files/usr"
+	statusPath := strings.TrimSpace(os.Getenv("SNOWMAN_DPKG_STATUS"))
+	if statusPath == "" {
+		switch runtimeGOOS {
+		case "android":
+			prefix := strings.TrimSpace(os.Getenv("PREFIX"))
+			if prefix == "" {
+				prefix = "/data/data/com.termux/files/usr"
+			}
+			statusPath = filepath.Join(prefix, "var", "lib", "dpkg", "status")
+		case "linux":
+			statusPath = "/var/lib/dpkg/status"
+		default:
+			return "", false
 		}
-		statusPath = filepath.Join(prefix, "var", "lib", "dpkg", "status")
-	case "linux":
-		statusPath = "/var/lib/dpkg/status"
-	default:
-		return "", false
 	}
 	raw, err := os.ReadFile(statusPath)
 	if err != nil {

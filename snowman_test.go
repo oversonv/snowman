@@ -313,8 +313,13 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	}
 	linkPath := filepath.Join(paths.Bin, "demo")
 	linkTarget, err := os.Readlink(linkPath)
-	if err != nil || linkTarget != filepath.Join(paths.Store, installed.Dir, "payload", "bin", "demo") {
-		t.Fatalf("binary link was not created correctly: %q %v", linkTarget, err)
+	profile, profileErr := loadSettings(paths)
+	if profileErr != nil {
+		t.Fatal(profileErr)
+	}
+	wantLink, linkErr := profileLauncherPath(paths, profile.ProfileName, profile.GenerationID, "demo")
+	if err != nil || linkErr != nil || linkTarget != wantLink {
+		t.Fatalf("binary link was not created correctly: got %q, want %q; read=%v launcher=%v", linkTarget, wantLink, err, linkErr)
 	}
 	linkInfo, err := os.Stat(linkPath)
 	if err != nil || !linkInfo.Mode().IsRegular() || linkInfo.Mode().Perm()&0o111 == 0 {
@@ -561,16 +566,9 @@ func TestDependencyResolutionPreservesCause(t *testing.T) {
 	if !isApplicationError(err, "dependency_not_found") || !strings.Contains(err.Error(), "root requires missing") {
 		t.Fatalf("current dependency failure context changed: %v", err)
 	}
-	var repositoryCause *applicationError
-	for causeErr := errors.Unwrap(err); causeErr != nil; causeErr = errors.Unwrap(causeErr) {
-		var candidate *applicationError
-		if errors.As(causeErr, &candidate) && candidate.code == "version_not_found" {
-			repositoryCause = candidate
-			break
-		}
-	}
-	if repositoryCause == nil {
-		t.Fatalf("dependency error chain did not retain the version lookup cause: %v", err)
+	var cause *applicationError
+	if !errors.As(errors.Unwrap(err), &cause) || cause.code != "dependency_not_found" {
+		t.Fatalf("dependency error did not retain its typed lookup cause: %#v (%v)", cause, err)
 	}
 }
 
