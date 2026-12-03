@@ -114,7 +114,7 @@ Short aliases are available: `i` install, `r` remove, `u` update, `l` list, `f` 
 
 Repository settings live in `$HOME/snow/set/channels.json`. Snowman supports Debian APT repositories: it verifies each signed `Release` file using the repository's configured trusted key, then validates the selected `Packages` index against its signed size and SHA-256. Downloaded package archives are checked against the index hash before extraction.
 
-Snowman reads the system package database only to detect dependencies already installed by Termux or Linux. It never changes that database or replaces `pkg`/APT.
+Snowman reads the Termux or Debian-based Linux package database only to detect dependencies already installed by the host. It never changes that database or replaces `pkg`/APT.
 
 ## Package compatibility
 
@@ -128,7 +128,6 @@ Maintainer scripts, triggers, conffile semantics, `Provides`, conflict/replaceme
 $HOME/snow/
 ├── store/          verified package payloads
 ├── staging/        transaction staging and recovery data
-├── bin/            managed command links on Linux
 ├── set/
 │   ├── channels.json
 │   ├── store.json
@@ -140,7 +139,9 @@ $HOME/snow/
     └── <name>/generations/
 ```
 
-On Termux, managed command links are published in `$PREFIX/bin`. Snowman reconciles only links it owns; unrelated commands and links are left alone.
+On Linux, Snowman publishes enabled command links in `$HOME/.local/bin`, alongside the `snowman` executable. Existing owned links in `$HOME/snow/bin` are migrated there. On Termux, command links are published in `$PREFIX/bin`.
+
+Snowman reconciles only links it owns; unrelated commands and links are left alone.
 
 ## Commands
 

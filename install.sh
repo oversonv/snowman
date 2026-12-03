@@ -10,9 +10,10 @@ fail() {
 	exit 1
 }
 
-case "$(uname -s)" in
+SYSTEM_NAME=$(uname -s)
+case "$SYSTEM_NAME" in
 	Linux) ;;
-	*) fail "unsupported operating system: $(uname -s)" ;;
+	*) fail "unsupported operating system: $SYSTEM_NAME" ;;
 esac
 
 case "$(uname -m)" in
@@ -20,7 +21,12 @@ case "$(uname -m)" in
 	*) fail "unsupported architecture: $(uname -m); this installer supports ARM64 only" ;;
 esac
 
-if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX" ]; then
+IS_ANDROID=false
+if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX" ] && { [ -x /system/bin/getprop ] || [ "$(uname -o 2>/dev/null || true)" = Android ]; }; then
+	IS_ANDROID=true
+fi
+
+if [ "$IS_ANDROID" = true ]; then
 	TARGET=snowman-android-arm64
 	INSTALL_DIR=${SNOWMAN_INSTALL_DIR:-${NIXNET_INSTALL_DIR:-${NIXFLUX_INSTALL_DIR:-$PREFIX/bin}}}
 else

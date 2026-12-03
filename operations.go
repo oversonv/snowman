@@ -595,14 +595,19 @@ func dependencyGroupSatisfiedInDatabase(db Database, alternatives [][2]string) b
 }
 
 func systemPackageVersion(name string) (string, bool) {
-	prefix := strings.TrimSpace(os.Getenv("PREFIX"))
-	if prefix == "" && runtimeGOOS == "android" {
-		prefix = "/data/data/com.termux/files/usr"
-	}
-	if prefix == "" {
+	var statusPath string
+	switch runtimeGOOS {
+	case "android":
+		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
+		if prefix == "" {
+			prefix = "/data/data/com.termux/files/usr"
+		}
+		statusPath = filepath.Join(prefix, "var", "lib", "dpkg", "status")
+	case "linux":
+		statusPath = "/var/lib/dpkg/status"
+	default:
 		return "", false
 	}
-	statusPath := filepath.Join(prefix, "var", "lib", "dpkg", "status")
 	raw, err := os.ReadFile(statusPath)
 	if err != nil {
 		return "", false

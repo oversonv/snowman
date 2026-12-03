@@ -33,7 +33,7 @@ func pathsForHomeForPlatform(home, goos, prefix string) AppPaths {
 	root := filepath.Join(home, "snow")
 	set := filepath.Join(root, "set")
 	legacyBin := filepath.Join(root, "bin")
-	bin := legacyBin
+	bin := filepath.Join(home, ".local", "bin")
 	if goos == "android" {
 		bin = ""
 		if filepath.IsAbs(prefix) {
