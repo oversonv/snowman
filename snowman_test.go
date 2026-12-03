@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -539,6 +540,20 @@ func TestCompatibleReleaseSpecifier(t *testing.T) {
 	got, err = versionSatisfies("1.5.0", "~=1.4.5")
 	if err != nil || got {
 		t.Fatalf("compatible release upper bound failed: %v %v", got, err)
+	}
+}
+
+func TestCharacterizeDependencyResolutionFlattensCause(t *testing.T) {
+	root := makeTestPackage(t, "root", "1.0.0", []string{"missing"}, []byte("payload"))
+	server := newTestRepository(t, map[string][]byte{"root": root})
+	defer server.Close()
+	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}}
+	err := resolvePackage(pathsForHome(t.TempDir()), settings, emptyDatabase(), newPackagePlan(), "main", "root", "1.0.0", false)
+	if !isApplicationError(err, "dependency_not_found") || !strings.Contains(err.Error(), "root requires missing") {
+		t.Fatalf("current dependency failure context changed: %v", err)
+	}
+	if errors.Unwrap(err) != nil {
+		t.Fatalf("current flattened dependency error unexpectedly has a cause: %v", err)
 	}
 }
 

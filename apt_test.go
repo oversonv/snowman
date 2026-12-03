@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"bytes"
@@ -42,7 +42,7 @@ func signAPTTestRelease(t *testing.T, release []byte) []byte {
 	}
 	_ = gpgv
 	home := t.TempDir()
-	generate := exec.Command(gpg, "--batch", "--homedir", home, "--passphrase", "", "--quick-generate-key", "NixNet APT Test <nixnet-test@example.invalid>", "ed25519", "sign", "0")
+	generate := exec.Command(gpg, "--batch", "--homedir", home, "--passphrase", "", "--quick-generate-key", "Snowman APT Test <snowman-test@example.invalid>", "ed25519", "sign", "0")
 	if output, err := generate.CombinedOutput(); err != nil {
 		t.Fatalf("generate ephemeral APT signing key: %v: %s", err, output)
 	}
@@ -54,7 +54,7 @@ func signAPTTestRelease(t *testing.T, release []byte) []byte {
 	if err := os.WriteFile(keyring, publicKey, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NIXNET_KEYRING", keyring)
+	t.Setenv("SNOWMAN_KEYRING", keyring)
 	releasePath := filepath.Join(home, "Release")
 	signaturePath := filepath.Join(home, "Release.gpg")
 	if err := os.WriteFile(releasePath, release, 0o600); err != nil {
@@ -137,6 +137,18 @@ func TestAPTRepositoryIndexUsesReleaseAndCompressedPackages(t *testing.T) {
 	}
 	if entry, version, ok := latestRepositoryVersion(index.Packages["neofetch"]); !ok || version != "7.1.0-1" || entry.Architecture != "all" {
 		t.Fatalf("Architecture: all package was not indexed: %#v %q %v", entry, version, ok)
+	}
+}
+
+func TestCharacterizeAllRepositoryFailuresAsDependencyMissing(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "repository unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	settings := Settings{Channels: []Channel{{Name: "offline", URL: server.URL}}}
+	_, _, _, _, err := selectRepositoryVersion(settings, "missing", ">=1.0.0", "")
+	if !isApplicationError(err, "dependency_not_found") {
+		t.Fatalf("current selector behavior was not dependency_not_found: %v", err)
 	}
 }
 
@@ -363,7 +375,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 	architecture := runtimeDebianArchitecture()
 	deb := makeDebFixture(t,
 		"Package: neofetch\nVersion: 7.1.0-1\nArchitecture: all\nDepends: bash\nDescription: integration test package\n",
-		[]debFixtureEntry{{Name: "./data/data/com.termux/files/usr/bin/neofetch", Data: []byte("#!/bin/sh\nprintf 'NixNet APT integration\\n'\n"), Mode: 0o755}},
+		[]debFixtureEntry{{Name: "./data/data/com.termux/files/usr/bin/neofetch", Data: []byte("#!/bin/sh\nprintf 'Snowman APT integration\\n'\n"), Mode: 0o755}},
 		"",
 	)
 	packageSum := sha256.Sum256(deb)
@@ -439,7 +451,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installed entrypoint did not execute: %v: %s", err, output)
 	}
-	if !strings.Contains(string(output), "NixNet APT integration") {
+	if !strings.Contains(string(output), "Snowman APT integration") {
 		t.Fatalf("unexpected entrypoint output: %q", output)
 	}
 }

@@ -1,9 +1,11 @@
-package nixnet
+package snowman
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,6 +70,30 @@ func TestRecoveryKeepsJournalWhenRollbackSyncFails(t *testing.T) {
 		t.Fatalf("retrying recovery failed: %v", err)
 	}
 	assertCrashState(t, paths, journal, oldDB, newDB, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock, oldLink, newLink, false)
+}
+
+func TestCharacterizeTransactionRollbackErrorDropsOriginalCause(t *testing.T) {
+	paths, journal, _, newDB, _, _, _, _, _, _, _, _, _, _ := newTransactionCrashFixture(t)
+	secondMoveSource := journal.Moves[1].Source
+	firstMoveSource := journal.Moves[0].Source
+	err := applyTransactionObserved(paths, journal, newDB, func(name string) error {
+		if name != "move:0" {
+			return nil
+		}
+		if err := os.RemoveAll(secondMoveSource); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(firstMoveSource, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(firstMoveSource, "blocker"), []byte("occupied"), 0o600)
+	})
+	if err == nil || !strings.Contains(err.Error(), "rollback failed") {
+		t.Fatalf("expected mutation and rollback failures, got %v", err)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		t.Fatal("current error chain unexpectedly retains the initiating missing-source failure")
+	}
 }
 
 func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Database, Database, []byte, []byte, []byte, []byte, []byte, []byte, []byte, []byte, string, string) {
