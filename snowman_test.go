@@ -543,7 +543,7 @@ func TestCompatibleReleaseSpecifier(t *testing.T) {
 	}
 }
 
-func TestCharacterizeDependencyResolutionFlattensCause(t *testing.T) {
+func TestDependencyResolutionPreservesCause(t *testing.T) {
 	root := makeTestPackage(t, "root", "1.0.0", []string{"missing"}, []byte("payload"))
 	server := newTestRepository(t, map[string][]byte{"root": root})
 	defer server.Close()
@@ -552,8 +552,12 @@ func TestCharacterizeDependencyResolutionFlattensCause(t *testing.T) {
 	if !isApplicationError(err, "dependency_not_found") || !strings.Contains(err.Error(), "root requires missing") {
 		t.Fatalf("current dependency failure context changed: %v", err)
 	}
-	if errors.Unwrap(err) != nil {
-		t.Fatalf("current flattened dependency error unexpectedly has a cause: %v", err)
+	var cause *applicationError
+	if !errors.As(errors.Unwrap(err), &cause) {
+		t.Fatalf("dependency error did not retain the typed underlying cause: %v", err)
+	}
+	if cause.code != "version_not_found" {
+		t.Fatalf("underlying repository failure classification changed: got %q", cause.code)
 	}
 }
 

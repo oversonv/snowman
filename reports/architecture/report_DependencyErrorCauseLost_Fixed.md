@@ -2,7 +2,7 @@
 
 - **Area:** Error architecture
 - **Severity:** Medium
-- **Status:** Open
+- **Status:** Fixed
 - **Finding type:** R8
 
 ## Location
@@ -28,3 +28,7 @@ Dependency failures lose their typed root cause at the resolution boundary, limi
 ## Suggested direction
 
 Wrap the underlying dependency error while adding package and dependency context, preserving its type for errors.Is/errors.As and debug-chain reporting.
+
+## Fix
+
+Dependency resolution now uses `wrapAppError` to retain `dependency_not_found` as the public classification while preserving the underlying typed repository/dependency error for `errors.Is` and `errors.As`. Regression coverage checks both the context and underlying `version_not_found` cause.

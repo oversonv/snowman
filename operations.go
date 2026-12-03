@@ -1,4 +1,4 @@
-package nixnet
+package snowman
 
 import (
 	"fmt"
@@ -161,7 +161,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 	for _, dependency := range dependencies {
 		if dependencyErr := resolveDependencyGroup(paths, settings, db, plan, dependency, repo, allowDowngrade); dependencyErr != nil {
 			delete(plan.Resolving, key)
-			return appError("dependency_not_found", name+" requires "+dependency+": "+dependencyErr.Error())
+			return wrapAppError("dependency_not_found", name+" requires "+dependency, dependencyErr)
 		}
 	}
 	delete(plan.Resolving, key)
