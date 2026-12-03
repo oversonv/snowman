@@ -442,7 +442,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	installed, ok := db.Packages["neofetch"]
+	installed, ok := currentProfileDatabase(t, paths, db).Packages["neofetch"]
 	if !ok || installed.Version != "7.1.0-1" || installed.Source != "termux" {
 		t.Fatalf("installed package record is incorrect: %#v", installed)
 	}

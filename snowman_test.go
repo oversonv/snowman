@@ -17,6 +17,15 @@ import (
 	"time"
 )
 
+func currentProfileDatabase(t *testing.T, paths AppPaths, db Database) Database {
+	t.Helper()
+	settings, err := loadSettings(paths)
+	if err != nil {
+		t.Fatalf("load current profile: %v", err)
+	}
+	return databaseForProfile(db, settings)
+}
+
 func TestPEP440Ordering(t *testing.T) {
 	pairs := [][2]string{
 		{"1.9.0", "1.10.0"},
@@ -251,10 +260,10 @@ func TestDependencyAlternativeFailureDoesNotLeakPartialPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := db.Packages["goodalt"]; !exists {
+	if _, exists := currentProfileDatabase(t, paths, db).Packages["goodalt"]; !exists {
 		t.Fatal("second dependency alternative was not installed")
 	}
-	if _, exists := db.Packages["badalt"]; exists {
+	if _, exists := currentProfileDatabase(t, paths, db).Packages["badalt"]; exists {
 		t.Fatal("failed first dependency alternative leaked into committed install plan")
 	}
 }
@@ -279,7 +288,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	installed := db.Packages["demo"]
+	installed := currentProfileDatabase(t, paths, db).Packages["demo"]
 	if installed.Version != "2.0.0" || installed.Source != "main" || len(installed.Files) < 3 {
 		t.Fatalf("unexpected installed record: %#v", installed)
 	}
@@ -328,7 +337,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !db.Packages["demo"].Frozen {
+	if !currentProfileDatabase(t, paths, db).Packages["demo"].Frozen {
 		t.Fatal("repairing the same version must preserve freeze state")
 	}
 	if err := setFreeze(paths, "demo==2.0.0", false); err != nil {
@@ -360,7 +369,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := db.Packages["demo"].Version; got != "1.0.0" {
+	if got := currentProfileDatabase(t, paths, db).Packages["demo"].Version; got != "1.0.0" {
 		t.Fatalf("set update did not perform manifest downgrade: got %s", got)
 	}
 	if err := envRemove(paths, "demo==1.0.0"); err == nil {
@@ -552,12 +561,16 @@ func TestDependencyResolutionPreservesCause(t *testing.T) {
 	if !isApplicationError(err, "dependency_not_found") || !strings.Contains(err.Error(), "root requires missing") {
 		t.Fatalf("current dependency failure context changed: %v", err)
 	}
-	var cause *applicationError
-	if !errors.As(errors.Unwrap(err), &cause) {
-		t.Fatalf("dependency error did not retain the typed underlying cause: %v", err)
+	var repositoryCause *applicationError
+	for causeErr := errors.Unwrap(err); causeErr != nil; causeErr = errors.Unwrap(causeErr) {
+		var candidate *applicationError
+		if errors.As(causeErr, &candidate) && candidate.code == "version_not_found" {
+			repositoryCause = candidate
+			break
+		}
 	}
-	if cause.code != "version_not_found" {
-		t.Fatalf("underlying repository failure classification changed: got %q", cause.code)
+	if repositoryCause == nil {
+		t.Fatalf("dependency error chain did not retain the version lookup cause: %v", err)
 	}
 }
 
@@ -1252,11 +1265,11 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoint := filepath.Join(paths.Store, db.Packages["neofetch"].Dir, "payload", "bin", "neofetch")
+	entrypoint := filepath.Join(paths.Store, currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir, "payload", "bin", "neofetch")
 	if err := os.Chmod(entrypoint, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyStoredPackage(paths, db.Packages["neofetch"]); err == nil {
+	if err := verifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err == nil {
 		t.Fatal("store verification accepted changed executable permissions")
 	}
 	if err := reconcileCommandLinks(paths, db, settings); err != nil {
@@ -1271,8 +1284,8 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoint = filepath.Join(paths.Store, db.Packages["neofetch"].Dir, "payload", "bin", "neofetch")
-	if err := verifyStoredPackage(paths, db.Packages["neofetch"]); err != nil {
+	entrypoint = filepath.Join(paths.Store, currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir, "payload", "bin", "neofetch")
+	if err := verifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err != nil {
 		t.Fatalf("set update did not restore valid package permissions: %v", err)
 	}
 
@@ -1289,7 +1302,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	}
 	assertEnabled(false)
 	assertLink(false)
-	if _, err := os.Stat(filepath.Join(paths.Store, db.Packages["neofetch"].Dir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(paths.Store, currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir)); !os.IsNotExist(err) {
 		t.Fatalf("removed package still exists in Store: %v", err)
 	}
 	// Reinstalling the exact same version must restore the target state and
@@ -1391,7 +1404,7 @@ func TestDependencyPackagesDoNotPublishCommandsUnlessEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := db.Packages["child"]; !ok {
+	if _, ok := currentProfileDatabase(t, paths, db).Packages["child"]; !ok {
 		t.Fatal("dependency package should still be installed in the store")
 	}
 }
@@ -1420,11 +1433,7 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := db.Packages["leaf"]
-	delete(db.Packages, "leaf")
-	if err := saveDatabase(paths.Database, db); err != nil {
-		t.Fatal(err)
-	}
+	leaf := currentProfileDatabase(t, paths, db).Packages["leaf"]
 	if err := os.RemoveAll(filepath.Join(paths.Store, leaf.Dir)); err != nil {
 		t.Fatal(err)
 	}
@@ -1435,10 +1444,10 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := db.Packages["leaf"]; !ok {
+	if _, ok := currentProfileDatabase(t, paths, db).Packages["leaf"]; !ok {
 		t.Fatal("set update did not reinstall the missing transitive dependency")
 	}
-	if err := verifyStoredPackage(paths, db.Packages["leaf"]); err != nil {
+	if err := verifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["leaf"]); err != nil {
 		t.Fatalf("reinstalled transitive dependency failed store verification: %v", err)
 	}
 	if len(settings.Enabled) != 1 || settings.Enabled[0] != "app==1.0.0" {
@@ -1515,7 +1524,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	installed := db.Packages["tool"]
+	installed := currentProfileDatabase(t, paths, db).Packages["tool"]
 	if installed.Source != "second" {
 		t.Fatalf("explicit repository source was not recorded: %q", installed.Source)
 	}
@@ -1530,7 +1539,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated := db.Packages["tool"]
+	updated := currentProfileDatabase(t, paths, db).Packages["tool"]
 	content, err := os.ReadFile(filepath.Join(paths.Store, updated.Dir, "payload", "bin", "tool"))
 	if err != nil {
 		t.Fatal(err)

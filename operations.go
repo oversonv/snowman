@@ -947,6 +947,10 @@ func envRemoveManyForProfileWithProgress(paths AppPaths, specs []string, profile
 }
 
 func closureFromEnabled(paths AppPaths, settings Settings, available map[string]InstalledPackage) (map[string]InstalledPackage, error) {
+	return closureFromEnabledWithPlanned(paths, settings, available, nil)
+}
+
+func closureFromEnabledWithPlanned(paths AppPaths, settings Settings, available, planned map[string]InstalledPackage) (map[string]InstalledPackage, error) {
 	closure := map[string]InstalledPackage{}
 	visiting := map[string]bool{}
 	var include func(string, string) error
@@ -959,7 +963,13 @@ func closureFromEnabled(paths AppPaths, settings Settings, available map[string]
 			return appError("dependency_conflict", name+" has incompatible profile versions")
 		}
 		pkg, ok := available[key]
-		if !ok || !versionsEqual(pkg.Version, version) || verifyStoredPackage(paths, pkg) != nil {
+		plannedPackage := false
+		if candidate, exists := planned[key]; exists && versionsEqual(candidate.Version, version) {
+			pkg = candidate
+			ok = true
+			plannedPackage = true
+		}
+		if !ok || !versionsEqual(pkg.Version, version) || !plannedPackage && verifyStoredPackage(paths, pkg) != nil {
 			return appError("package_not_installed", name+"=="+version+"; run profiles update to repair the profile closure")
 		}
 		if visiting[key] {
@@ -1195,7 +1205,7 @@ func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, o
 	for key, pkg := range plan.Resolved {
 		available[key] = pkg
 	}
-	closure, err := closureFromEnabled(paths, newSettings, available)
+	closure, err := closureFromEnabledWithPlanned(paths, newSettings, available, plan.Resolved)
 	if err != nil {
 		return err
 	}
