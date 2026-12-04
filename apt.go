@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -202,6 +203,13 @@ func loadAPTRepositoryIndex(channel Channel) (RepositoryIndex, error) {
 }
 
 func verifyAPTReleaseSignature(release, signature []byte, channel Channel) error {
+	return verifyAPTReleaseSignatureWithContext(currentCLIContext(), release, signature, channel)
+}
+
+func verifyAPTReleaseSignatureWithContext(parent context.Context, release, signature []byte, channel Channel) error {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if len(release) == 0 || len(signature) == 0 {
 		return fmt.Errorf("Release metadata or detached signature is empty")
 	}
@@ -214,7 +222,7 @@ func verifyAPTReleaseSignature(release, signature []byte, channel Channel) error
 		return err
 	}
 	if len(keyrings) == 0 {
-		return fmt.Errorf("no trusted APT keyrings found; install the repository keyring or set SNOWMAN_KEYRING (NIXNET_KEYRING and NIXFLUX_KEYRING are also supported)")
+		return fmt.Errorf("no trusted APT keyrings found; install the repository keyring or set SNOWMAN_KEYRING")
 	}
 	tempDir, err := os.MkdirTemp("", "snowman-apt-verify-")
 	if err != nil {
@@ -234,7 +242,9 @@ func verifyAPTReleaseSignature(release, signature []byte, channel Channel) error
 		args = append(args, "--keyring", keyring)
 	}
 	args = append(args, signaturePath, releasePath)
-	cmd := exec.Command(gpgv, args...)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gpgv, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(output))
@@ -248,14 +258,7 @@ func verifyAPTReleaseSignature(release, signature []byte, channel Channel) error
 
 func aptTrustedKeyrings() ([]string, error) {
 	var patterns []string
-	customKeyring := strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING"))
-	if customKeyring == "" {
-		customKeyring = strings.TrimSpace(os.Getenv("NIXNET_KEYRING"))
-	}
-	if customKeyring == "" {
-		customKeyring = strings.TrimSpace(os.Getenv("NIXFLUX_KEYRING"))
-	}
-	if custom := customKeyring; custom != "" {
+	if custom := strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING")); custom != "" {
 		patterns = append(patterns, custom)
 	} else {
 		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
@@ -283,7 +286,11 @@ func aptTrustedKeyrings() ([]string, error) {
 		matches := []string{}
 		info, statErr := os.Stat(candidate)
 		if statErr == nil && info.IsDir() {
-			matches, _ = filepath.Glob(filepath.Join(candidate, "*.gpg"))
+			var globErr error
+			matches, globErr = filepath.Glob(filepath.Join(candidate, "*.gpg"))
+			if globErr != nil {
+				return nil, fmt.Errorf("invalid keyring directory %q: %w", candidate, globErr)
+			}
 		} else if statErr == nil && info.Mode().IsRegular() {
 			matches = []string{candidate}
 		} else {

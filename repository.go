@@ -38,19 +38,9 @@ const (
 	maxPackagePayloadSize    = int64(512 << 20)
 )
 
-func fetchBytes(rawURL string) ([]byte, error) {
-	return fetchBytesLimited(rawURL, maxRepositoryPackageSize)
-}
-
-func fetchBytesLimited(rawURL string, maxBytes int64) ([]byte, error) {
-	if maxBytes <= 0 {
-		return nil, appError("request_error", "invalid response size limit")
-	}
-	origin, err := url.Parse(rawURL)
-	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
-		return nil, appError("request_error", "invalid HTTP(S) URL")
-	}
-	client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+var repositoryHTTPClient = &http.Client{
+	Timeout: 60 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return fmt.Errorf("stopped after 10 redirects")
 		}
@@ -62,13 +52,30 @@ func fetchBytesLimited(rawURL string, maxBytes int64) ([]byte, error) {
 			return fmt.Errorf("HTTPS downgrade redirect was rejected")
 		}
 		return nil
-	}}
-	req, err := http.NewRequestWithContext(currentCLIContext(), http.MethodGet, rawURL, nil)
+	},
+}
+
+func fetchBytesLimited(rawURL string, maxBytes int64) ([]byte, error) {
+	return fetchBytesLimitedWithContext(currentCLIContext(), rawURL, maxBytes)
+}
+
+func fetchBytesLimitedWithContext(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxBytes <= 0 {
+		return nil, appError("request_error", "invalid response size limit")
+	}
+	origin, err := url.Parse(rawURL)
+	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
+		return nil, appError("request_error", "invalid HTTP(S) URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, appError("request_error", err.Error())
 	}
 	req.Header.Set("User-Agent", "Snowman/0.2 (+Debian APT repository client)")
-	resp, err := client.Do(req)
+	resp, err := repositoryHTTPClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil, context.Canceled
@@ -230,10 +237,6 @@ func loadRepositoryIndexCached(channel Channel, cache map[string]RepositoryIndex
 		return index, nil
 	}
 	return loadRepositoryIndex(channel)
-}
-
-func findRepositoryVersion(settings Settings, requestedName, version, preferred string) (string, Channel, string, RepositoryVersion, error) {
-	return findRepositoryVersionCached(settings, requestedName, version, preferred, nil)
 }
 
 func findRepositoryVersionCached(settings Settings, requestedName, version, preferred string, cache map[string]RepositoryIndex) (string, Channel, string, RepositoryVersion, error) {
@@ -495,7 +498,11 @@ func versionSatisfies(version, constraints string) (bool, error) {
 				return false, fmt.Errorf("~= requires at least two release components")
 			}
 			if cmp >= 0 {
-				pass, _ = versionMatchesReleasePrefix(version, wantedVersion, len(wantedVersion.release)-1)
+				var err error
+				pass, err = versionMatchesReleasePrefix(version, wantedVersion, len(wantedVersion.release)-1)
+				if err != nil {
+					return false, err
+				}
 			}
 		}
 		if !pass {

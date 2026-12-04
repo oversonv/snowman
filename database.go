@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -85,13 +86,13 @@ func loadDatabase(path string) (Database, error) {
 			}
 		}
 		storePath := filepath.Join(filepath.Dir(filepath.Dir(path)), "store")
+		if err := validateDatabase(db, storePath); err != nil {
+			return Database{}, appError("invalid_database", err.Error())
+		}
 		if cleanMissingUnreferencedArtifacts(storePath, &db) {
 			if err := saveDatabase(path, db); err != nil {
 				return Database{}, err
 			}
-		}
-		if err := validateDatabase(db, storePath); err != nil {
-			return Database{}, appError("invalid_database", err.Error())
 		}
 		return db, nil
 	}
@@ -415,31 +416,6 @@ func sameArtifactReferences(a, b map[string]string) bool {
 	return true
 }
 
-func legacyPackageCandidates(db Database, name string) []InstalledPackage {
-	key := normalizePackageName(name)
-	candidates := []InstalledPackage{}
-	if pkg, exists := db.Packages[key]; exists {
-		candidates = append(candidates, pkg)
-	}
-	for _, pkg := range db.LegacyPackages {
-		if normalizePackageName(pkg.Name) == key {
-			candidates = append(candidates, pkg)
-		}
-	}
-	for _, pkg := range db.Artifacts {
-		if normalizePackageName(pkg.Name) == key {
-			candidates = append(candidates, pkg)
-		}
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if cmp, err := compareVersions(candidates[i].Version, candidates[j].Version); err == nil && cmp != 0 {
-			return cmp > 0
-		}
-		return candidates[i].Dir < candidates[j].Dir
-	})
-	return candidates
-}
-
 func setProfileClosure(db *Database, profile string, packages map[string]InstalledPackage) {
 	if db.Artifacts == nil {
 		db.Artifacts = map[string]InstalledPackage{}
@@ -611,6 +587,19 @@ func validateDatabase(db Database, storePath string) error {
 	return nil
 }
 
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func verifyStoredPackage(paths AppPaths, p InstalledPackage) error {
 	root := filepath.Join(paths.Store, p.Dir)
 	info, err := os.Lstat(root)
@@ -653,6 +642,14 @@ func verifyStoredPackage(paths AppPaths, p InstalledPackage) error {
 			return fmt.Errorf("stored checksum manifest checksum mismatch")
 		}
 	}
+	checked, err := verifyStoredChecksums(root, p, checksums)
+	if err != nil {
+		return err
+	}
+	return verifyStoredDirectoryTree(root, p, checked)
+}
+
+func verifyStoredChecksums(root string, p InstalledPackage, checksums []byte) (map[string]bool, error) {
 	checked := map[string]bool{}
 	for _, line := range strings.Split(string(checksums), "\n") {
 		line = strings.TrimSpace(line)
@@ -661,58 +658,62 @@ func verifyStoredPackage(paths AppPaths, p InstalledPackage) error {
 		}
 		parts := strings.Fields(line)
 		if len(parts) != 2 {
-			return fmt.Errorf("invalid stored checksum record")
+			return nil, fmt.Errorf("invalid stored checksum record")
 		}
 		digest := strings.TrimPrefix(parts[0], "*")
 		name := strings.TrimPrefix(parts[1], "*")
 		if !strings.HasPrefix(name, "payload/") || !safeArchivePath(name) || len(digest) != 64 {
-			return fmt.Errorf("invalid stored checksum path or digest")
+			return nil, fmt.Errorf("invalid stored checksum path or digest")
 		}
 		if _, err := hex.DecodeString(digest); err != nil {
-			return fmt.Errorf("invalid stored checksum digest")
+			return nil, fmt.Errorf("invalid stored checksum digest")
 		}
 		name = filepath.ToSlash(name)
 		if checked[name] {
-			return fmt.Errorf("duplicate stored checksum path: %s", name)
+			return nil, fmt.Errorf("duplicate stored checksum path: %s", name)
 		}
 		filePath := filepath.Join(root, filepath.FromSlash(name))
 		fileInfo, err := os.Lstat(filePath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if expectedMode, hasMode := p.Modes[name]; hasMode {
 			if expectedMode&uint32(os.ModeSymlink) != 0 {
 				if fileInfo.Mode()&os.ModeSymlink == 0 {
-					return fmt.Errorf("stored file type does not match package metadata: %s", name)
+					return nil, fmt.Errorf("stored file type does not match package metadata: %s", name)
 				}
 			} else if !fileInfo.Mode().IsRegular() || uint32(fileInfo.Mode().Perm()) != expectedMode {
-				return fmt.Errorf("stored file permissions do not match package metadata: %s", name)
+				return nil, fmt.Errorf("stored file permissions do not match package metadata: %s", name)
 			}
 		}
-		var content []byte
+		var actualDigest string
 		if fileInfo.Mode()&os.ModeSymlink != 0 {
 			target, readErr := os.Readlink(filePath)
 			if readErr != nil {
-				return readErr
+				return nil, readErr
 			}
 			if !safeSymlinkTarget(name, target) {
-				return fmt.Errorf("stored payload contains an unsafe symlink: %s", name)
+				return nil, fmt.Errorf("stored payload contains an unsafe symlink: %s", name)
 			}
-			content = []byte(target)
+			sum := sha256.Sum256([]byte(target))
+			actualDigest = hex.EncodeToString(sum[:])
 		} else if fileInfo.Mode().IsRegular() {
-			content, err = os.ReadFile(filePath)
+			actualDigest, err = hashFileSHA256(filePath)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		} else {
-			return fmt.Errorf("stored payload contains an unsupported file type: %s", name)
+			return nil, fmt.Errorf("stored payload contains an unsupported file type: %s", name)
 		}
-		sum := sha256.Sum256(content)
-		if hex.EncodeToString(sum[:]) != strings.ToLower(digest) {
-			return fmt.Errorf("stored file checksum mismatch: %s", name)
+		if actualDigest != strings.ToLower(digest) {
+			return nil, fmt.Errorf("stored file checksum mismatch: %s", name)
 		}
 		checked[name] = true
 	}
+	return checked, nil
+}
+
+func verifyStoredDirectoryTree(root string, p InstalledPackage, checked map[string]bool) error {
 	actual := map[string]bool{}
 	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {

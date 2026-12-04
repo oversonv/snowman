@@ -381,39 +381,6 @@ func validateTransactionJournal(paths AppPaths, journal transactionJournal) erro
 	return nil
 }
 
-func validateNoSymlinkParents(root, target string) error {
-	if !filepath.IsAbs(root) || !filepath.IsAbs(target) || filepath.Clean(root) != root || filepath.Clean(target) != target || !pathWithin(root, target) {
-		return fmt.Errorf("path is outside its managed root")
-	}
-	rootInfo, err := os.Lstat(root)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("managed root must be a real directory: %s", root)
-	}
-	relative, _ := filepath.Rel(root, target)
-	parts := strings.Split(relative, string(os.PathSeparator))
-	current := root
-	for _, part := range parts[:len(parts)-1] {
-		current = filepath.Join(current, part)
-		info, statErr := os.Lstat(current)
-		if os.IsNotExist(statErr) {
-			return nil
-		}
-		if statErr != nil {
-			return statErr
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("managed path contains a non-directory or symbolic link: %s", current)
-		}
-	}
-	return nil
-}
-
 func validateMoveDirectory(path string) error {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
@@ -626,155 +593,173 @@ func rollbackTransaction(paths AppPaths, journal transactionJournal) error {
 
 func rollbackTransactionWithSync(paths AppPaths, journal transactionJournal, syncDir func(string) error) error {
 	var first error
-	recordSyncError := func(path string) {
-		if err := syncDir(path); err != nil && first == nil {
+	recordErr := func(err error) {
+		if err != nil && first == nil {
 			first = err
 		}
 	}
-	for i := len(journal.Files) - 1; i >= 0; i-- {
-		change := journal.Files[i]
-		if change.Existed {
-			if err := atomicWriteFile(change.Path, change.Backup, os.FileMode(change.Mode)); err != nil && first == nil {
-				first = err
-			}
-		} else {
-			if err := os.Remove(change.Path); err != nil && !os.IsNotExist(err) {
-				if first == nil {
-					first = err
-				}
-			} else {
-				recordSyncError(filepath.Dir(change.Path))
-			}
-		}
-	}
-	for i := len(journal.Links) - 1; i >= 0; i-- {
-		link := journal.Links[i]
-		path := filepath.Join(paths.Bin, link.Name)
-		if link.OldTarget == "" {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				if first == nil {
-					first = err
-				}
-			} else {
-				recordSyncError(paths.Bin)
-			}
-		} else if err := atomicSymlink(link.OldTarget, path); err != nil && first == nil {
-			first = err
-		}
-	}
-	for i := len(journal.Moves) - 1; i >= 0; i-- {
-		move := journal.Moves[i]
-		switch move.Kind {
-		case "install":
-			// If an existing directory was moved aside first, its backup proves
-			// that this destination can only contain the newly installed package.
-			if _, sourceErr := os.Lstat(move.Source); os.IsNotExist(sourceErr) {
-				shouldRemove := true
-				for _, previous := range journal.Moves {
-					if previous.Kind == "remove" && previous.Source == move.Destination {
-						if _, backupErr := os.Lstat(previous.Destination); os.IsNotExist(backupErr) {
-							shouldRemove = false
-						} else if backupErr != nil {
-							first = backupErr
-							shouldRemove = false
-						}
-						break
-					}
-				}
-				if shouldRemove {
-					if err := os.RemoveAll(move.Destination); err != nil {
-						if first == nil {
-							first = err
-						}
-					} else {
-						recordSyncError(filepath.Dir(move.Destination))
-					}
-				}
-			} else if sourceErr != nil && first == nil {
-				first = sourceErr
-			}
-		case "remove":
-			if _, err := os.Lstat(move.Destination); err == nil {
-				if e := ensureDirectory(filepath.Dir(move.Source), 0o755); e != nil {
-					if first == nil {
-						first = e
-					}
-				} else if e := os.Rename(move.Destination, move.Source); e != nil {
-					if first == nil {
-						first = e
-					}
-				} else {
-					recordSyncError(filepath.Dir(move.Destination))
-					recordSyncError(filepath.Dir(move.Source))
-				}
-			} else if os.IsNotExist(err) {
-				if _, sourceErr := os.Lstat(move.Source); os.IsNotExist(sourceErr) && first == nil {
-					first = fmt.Errorf("cannot restore removed package; both source and backup are missing: %s", move.Source)
-				} else if sourceErr != nil && first == nil {
-					first = sourceErr
-				}
-			} else if first == nil {
-				first = err
-			}
-		}
-	}
-	if journal.DatabaseExisted {
-		if err := atomicWriteFile(paths.Database, journal.DatabaseBackup, 0o644); err != nil && first == nil {
-			first = err
-		}
-	} else if err := removeFileAndSync(paths.Database, syncDir); err != nil {
-		if first == nil {
-			first = err
-		}
-	}
-	if journal.SettingsChanged {
-		if journal.SettingsExisted {
-			if err := atomicWriteFile(paths.Settings, journal.SettingsBackup, 0o644); err != nil && first == nil {
-				first = err
-			}
-		} else if err := removeFileAndSync(paths.Settings, syncDir); err != nil {
-			if first == nil {
-				first = err
-			}
-		}
-	}
-	if journal.ProfileChanged {
-		path, pathErr := profilePath(paths, journal.ProfileName)
-		if pathErr != nil && first == nil {
-			first = pathErr
-		} else if pathErr == nil {
-			if journal.ProfileExisted {
-				if err := atomicWriteFile(path, journal.ProfileBackup, 0o644); err != nil && first == nil {
-					first = err
-				}
-			} else if err := removeFileAndSync(path, syncDir); err != nil {
-				if first == nil {
-					first = err
-				}
-			}
-		}
-	}
-	if journal.CurrentProfileChanged {
-		if journal.CurrentProfileExisted {
-			if err := atomicWriteFile(paths.CurrentProfile, journal.CurrentProfileBackup, 0o600); err != nil && first == nil {
-				first = err
-			}
-		} else if err := removeFileAndSync(paths.CurrentProfile, syncDir); err != nil {
-			if first == nil {
-				first = err
-			}
-		}
-	}
+	recordErr(rollbackJournalFiles(journal.Files, syncDir))
+	recordErr(rollbackJournalLinks(paths, journal.Links, syncDir))
+	recordErr(rollbackJournalMoves(journal.Moves, syncDir))
+	recordErr(rollbackJournalMetadata(paths, journal, syncDir))
 	if first == nil {
 		if err := os.RemoveAll(journal.StageRoot); err != nil {
 			first = err
 		} else {
-			recordSyncError(paths.Staging)
+			recordErr(syncDir(paths.Staging))
 		}
 	}
 	if first == nil {
-		if err := removeFileAndSync(paths.Transaction, syncDir); err != nil {
+		recordErr(removeFileAndSync(paths.Transaction, syncDir))
+	}
+	return first
+}
+
+func rollbackJournalFiles(files []transactionFileChange, syncDir func(string) error) error {
+	var first error
+	recordErr := func(err error) {
+		if err != nil && first == nil {
 			first = err
+		}
+	}
+	for i := len(files) - 1; i >= 0; i-- {
+		change := files[i]
+		if change.Existed {
+			recordErr(atomicWriteFile(change.Path, change.Backup, os.FileMode(change.Mode)))
+			continue
+		}
+		if err := os.Remove(change.Path); err != nil && !os.IsNotExist(err) {
+			recordErr(err)
+		} else {
+			recordErr(syncDir(filepath.Dir(change.Path)))
+		}
+	}
+	return first
+}
+
+func rollbackJournalLinks(paths AppPaths, links []transactionLink, syncDir func(string) error) error {
+	var first error
+	recordErr := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	for i := len(links) - 1; i >= 0; i-- {
+		link := links[i]
+		path := filepath.Join(paths.Bin, link.Name)
+		if link.OldTarget == "" {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				recordErr(err)
+			} else {
+				recordErr(syncDir(paths.Bin))
+			}
+			continue
+		}
+		recordErr(atomicSymlink(link.OldTarget, path))
+	}
+	return first
+}
+
+func rollbackJournalMoves(moves []transactionMove, syncDir func(string) error) error {
+	var first error
+	recordErr := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	for i := len(moves) - 1; i >= 0; i-- {
+		move := moves[i]
+		switch move.Kind {
+		case "install":
+			_, sourceErr := os.Lstat(move.Source)
+			if !os.IsNotExist(sourceErr) {
+				recordErr(sourceErr)
+				continue
+			}
+			shouldRemove, checkErr := canSafelyRemoveInstalledMove(moves, move.Destination)
+			recordErr(checkErr)
+			if !shouldRemove {
+				continue
+			}
+			if err := os.RemoveAll(move.Destination); err != nil {
+				recordErr(err)
+			} else {
+				recordErr(syncDir(filepath.Dir(move.Destination)))
+			}
+		case "remove":
+			if _, err := os.Lstat(move.Destination); err == nil {
+				if e := ensureDirectory(filepath.Dir(move.Source), 0o755); e != nil {
+					recordErr(e)
+				} else if e := os.Rename(move.Destination, move.Source); e != nil {
+					recordErr(e)
+				} else {
+					recordErr(syncDir(filepath.Dir(move.Destination)))
+					recordErr(syncDir(filepath.Dir(move.Source)))
+				}
+			} else if os.IsNotExist(err) {
+				if _, sourceErr := os.Lstat(move.Source); os.IsNotExist(sourceErr) {
+					recordErr(fmt.Errorf("cannot restore removed package; both source and backup are missing: %s", move.Source))
+				} else {
+					recordErr(sourceErr)
+				}
+			} else {
+				recordErr(err)
+			}
+		}
+	}
+	return first
+}
+
+func canSafelyRemoveInstalledMove(moves []transactionMove, destination string) (bool, error) {
+	for _, previous := range moves {
+		if previous.Kind == "remove" && previous.Source == destination {
+			_, backupErr := os.Lstat(previous.Destination)
+			if os.IsNotExist(backupErr) {
+				return false, nil
+			}
+			if backupErr != nil {
+				return false, backupErr
+			}
+			return true, nil
+		}
+	}
+	return true, nil
+}
+
+func rollbackJournalMetadata(paths AppPaths, journal transactionJournal, syncDir func(string) error) error {
+	var first error
+	recordErr := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	if journal.DatabaseExisted {
+		recordErr(atomicWriteFile(paths.Database, journal.DatabaseBackup, 0o644))
+	} else {
+		recordErr(removeFileAndSync(paths.Database, syncDir))
+	}
+	if journal.SettingsChanged {
+		if journal.SettingsExisted {
+			recordErr(atomicWriteFile(paths.Settings, journal.SettingsBackup, 0o644))
+		} else {
+			recordErr(removeFileAndSync(paths.Settings, syncDir))
+		}
+	}
+	if journal.ProfileChanged {
+		path, pathErr := profilePath(paths, journal.ProfileName)
+		if pathErr != nil {
+			recordErr(pathErr)
+		} else if journal.ProfileExisted {
+			recordErr(atomicWriteFile(path, journal.ProfileBackup, 0o644))
+		} else {
+			recordErr(removeFileAndSync(path, syncDir))
+		}
+	}
+	if journal.CurrentProfileChanged {
+		if journal.CurrentProfileExisted {
+			recordErr(atomicWriteFile(paths.CurrentProfile, journal.CurrentProfileBackup, 0o600))
+		} else {
+			recordErr(removeFileAndSync(paths.CurrentProfile, syncDir))
 		}
 	}
 	return first

@@ -2,7 +2,11 @@ package snowman
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -76,5 +80,51 @@ func checkArchitectureAllowlist(detected, allowlist map[string]bool) error {
 func TestArchitectureAllowlistRejectsUnlistedViolation(t *testing.T) {
 	if err := checkArchitectureAllowlist(map[string]bool{"new-violation": true}, map[string]bool{}); err == nil {
 		t.Fatal("an unallow-listed architecture violation was accepted")
+	}
+}
+
+func TestArchitectureASTInvariants(t *testing.T) {
+	entries, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, path := range entries {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, parseErr := parser.ParseFile(fset, path, nil, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", path, parseErr)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				pkg, ok := sel.X.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				if pkg.Name == "regexp" && (sel.Sel.Name == "MustCompile" || sel.Sel.Name == "Compile") {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: regexp.%s must be precompiled at package level", path, pos.Line, sel.Sel.Name)
+				}
+				if pkg.Name == "exec" && sel.Sel.Name == "Command" {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: exec.Command must use exec.CommandContext", path, pos.Line)
+				}
+				return true
+			})
+		}
 	}
 }

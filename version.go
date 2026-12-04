@@ -6,7 +6,10 @@ import (
 	"strings"
 )
 
-var pep440Pattern = regexp.MustCompile(`(?i)^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:(?:[-_.]?)(a|b|c|rc|alpha|beta|pre|preview)(?:[-_.]?(\d+))?)?(?:(?:-(\d+))|(?:[-_.]?(post|rev|r)(?:[-_.]?(\d+))?))?(?:[-_.]?(dev)(?:[-_.]?(\d+))?)?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$`)
+var (
+	pep440Pattern           = regexp.MustCompile(`(?i)^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:(?:[-_.]?)(a|b|c|rc|alpha|beta|pre|preview)(?:[-_.]?(\d+))?)?(?:(?:-(\d+))|(?:[-_.]?(post|rev|r)(?:[-_.]?(\d+))?))?(?:[-_.]?(dev)(?:[-_.]?(\d+))?)?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$`)
+	pep440LocalSplitPattern = regexp.MustCompile(`[-_.]`)
+)
 
 type pepVersion struct {
 	epoch   string
@@ -64,7 +67,7 @@ func parsePEP440(value string) pepVersion {
 		v.dev = &dev
 	}
 	if m[10] != "" {
-		for _, part := range regexp.MustCompile(`[-_.]`).Split(strings.ToLower(m[10]), -1) {
+		for _, part := range pep440LocalSplitPattern.Split(strings.ToLower(m[10]), -1) {
 			v.local = append(v.local, part)
 		}
 	}
@@ -78,6 +81,18 @@ func isValidVersion(version string) bool {
 		}
 	}
 	return parsePEP440(version).valid || parseDebianVersion(version).valid
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func compareNumericStrings(a, b string) int {
@@ -160,8 +175,8 @@ func compareParsedPEP440(va, vb pepVersion) int {
 	}
 	for i := 0; i < len(va.local) && i < len(vb.local); i++ {
 		x, y := va.local[i], vb.local[i]
-		xNumeric := regexp.MustCompile(`^[0-9]+$`).MatchString(x)
-		yNumeric := regexp.MustCompile(`^[0-9]+$`).MatchString(y)
+		xNumeric := isASCIIDigits(x)
+		yNumeric := isASCIIDigits(y)
 		var c int
 		if xNumeric && yNumeric {
 			c = compareNumericStrings(x, y)

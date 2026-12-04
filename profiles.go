@@ -153,10 +153,6 @@ func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, s
 	return generations, current, nil
 }
 
-func rollbackProfile(paths AppPaths, name, id string) error {
-	return rollbackProfileWithPlan(paths, name, id, nil)
-}
-
 func rollbackProfileWithPlan(paths AppPaths, name, id string, onPlan func([]PackageTransactionItem)) error {
 	if err := ensureConfiguration(paths); err != nil {
 		return err
@@ -227,9 +223,9 @@ func renderProfileGenerations(paths AppPaths, name string) error {
 	for _, generation := range generations {
 		marker := ""
 		if generation.ID == current {
-			marker = " " + uvEmphasis("(current)")
+			marker = " " + "(current)"
 		}
-		fmt.Printf("%s  %s  %s %s%s\n", uvEmphasis(generation.ID), uvDim(generation.CreatedAt.UTC().Format("2006-01-02T15:04:05Z")), uvEmphasis(fmt.Sprintf("%d", len(generation.Enabled))), uvDim("roots"), marker)
+		fmt.Printf("%s  %s  %s %s%s\n", generation.ID, uvDim(generation.CreatedAt.UTC().Format("2006-01-02T15:04:05Z")), fmt.Sprintf("%d", len(generation.Enabled)), uvDim("roots"), marker)
 	}
 	return nil
 }
@@ -429,9 +425,9 @@ func renderProfiles(paths AppPaths) error {
 	for _, filename := range profiles {
 		name := strings.TrimSuffix(filename, ".toml")
 		if filename == defaultProfile {
-			fmt.Printf("%s %s\n", uvEmphasis(name), uvEmphasis("(default)"))
+			fmt.Printf("%s %s\n", name, "(default)")
 		} else {
-			fmt.Println(uvEmphasis(name))
+			fmt.Println(name)
 		}
 	}
 	return nil

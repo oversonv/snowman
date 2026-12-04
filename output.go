@@ -1,11 +1,14 @@
 package snowman
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,7 +41,7 @@ func uvDim(value string) string {
 }
 
 func uvPackageRef(name, version string) string {
-	return fmt.Sprintf("%s==%s", uvEmphasis(name), uvDim(version))
+	return fmt.Sprintf("%s==%s", name, uvDim(version))
 }
 
 func uvPackageChange(action string, pkg InstalledPackage) string {
@@ -72,18 +75,10 @@ func packageCountLabel(count int) string {
 	return fmt.Sprintf("%d packages", count)
 }
 
-func uvEmphasis(value string) string {
-	return value
-}
-
 func uvErrorLabel(value string) string {
 	if uvColorsEnabled() {
 		return "\033[38;2;64;126;214m" + value + resetColor
 	}
-	return value
-}
-
-func uvAction(value string) string {
 	return value
 }
 
@@ -94,22 +89,12 @@ func uvStatusLabel(value string) string {
 	return value
 }
 
-func uvProgressColor(position, width int) string {
-	if width < 2 {
-		return "38;2;64;126;214"
-	}
-	ratio := float64(position) / float64(width-1)
-	red := 54 + int(20*ratio)
-	green := 108 + int(30*ratio)
-	blue := 198 + int(28*ratio)
-	return fmt.Sprintf("38;2;%d;%d;%d", red, green, blue)
-}
-
 type operationProgress struct {
-	label   string
-	started time.Time
-	stop    chan progressResult
-	done    chan struct{}
+	label    string
+	started  time.Time
+	stop     chan progressResult
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 type progressResult struct {
@@ -186,9 +171,6 @@ func startOperationProgress(label string) *operationProgress {
 			render(frame)
 			select {
 			case result := <-progress.stop:
-				if remaining := progressTickInterval - time.Since(progress.started); remaining > 0 {
-					time.Sleep(remaining)
-				}
 				fmt.Fprint(os.Stdout, "\r\033[K")
 				if result.output != "" {
 					fmt.Fprint(os.Stdout, result.output)
@@ -227,7 +209,9 @@ func (progress *operationProgress) stopWithResult(result progressResult) {
 	if progress == nil {
 		return
 	}
-	progress.stop <- result
+	progress.stopOnce.Do(func() {
+		progress.stop <- result
+	})
 	<-progress.done
 }
 
@@ -247,7 +231,7 @@ func renderResolvedTo(writer io.Writer, count int, elapsed time.Duration) {
 		fmt.Fprintln(writer, uvDim("No packages to resolve."))
 		return
 	}
-	fmt.Fprintf(writer, "%s %s %s %s\n", uvAction("Resolved"), uvEmphasis(packageCountLabel(count)), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
+	fmt.Fprintf(writer, "%s %s %s %s\n", "Resolved", packageCountLabel(count), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
 }
 
 func renderPackageChanges(packages []PackageTransactionItem, elapsed time.Duration) {
@@ -272,7 +256,7 @@ func renderPackageChangesTo(writer io.Writer, packages []PackageTransactionItem,
 			break
 		}
 	}
-	fmt.Fprintf(writer, "%s %s %s %s\n", uvAction(verb), uvEmphasis(packageCountLabel(len(ordered))), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
+	fmt.Fprintf(writer, "%s %s %s %s\n", verb, packageCountLabel(len(ordered)), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
 	for _, item := range ordered {
 		fmt.Fprintln(writer, uvPackageChange(item.Action, item.Package))
 	}
@@ -287,9 +271,9 @@ func renderInstallNoopTo(writer io.Writer, plan packageInstallPlan) {
 		for _, root := range plan.Roots {
 			switch {
 			case root.HadPrevious && root.Root.Dir == root.Previous.Dir && !root.ExplicitlyAdded:
-				fmt.Fprintf(writer, "%s %s\n", uvAction("Already up to date:"), uvPackageRef(root.Root.Name, root.Root.Version))
+				fmt.Fprintf(writer, "%s %s\n", "Already up to date:", uvPackageRef(root.Root.Name, root.Root.Version))
 			case root.HadPrevious && root.Root.Dir == root.Previous.Dir:
-				fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvAction("Added"), uvPackageRef(root.Root.Name, root.Root.Version))
+				fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", "Added", uvPackageRef(root.Root.Name, root.Root.Version))
 			default:
 				fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(root.Root.Name, root.Root.Version))
 			}
@@ -297,11 +281,11 @@ func renderInstallNoopTo(writer io.Writer, plan packageInstallPlan) {
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir && !plan.ExplicitlyAdded {
-		fmt.Fprintf(writer, "%s %s\n", uvAction("Already up to date:"), uvPackageRef(plan.Root.Name, plan.Root.Version))
+		fmt.Fprintf(writer, "%s %s\n", "Already up to date:", uvPackageRef(plan.Root.Name, plan.Root.Version))
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir {
-		fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvAction("Added"), uvPackageRef(plan.Root.Name, plan.Root.Version))
+		fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", "Added", uvPackageRef(plan.Root.Name, plan.Root.Version))
 		return
 	}
 	fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(plan.Root.Name, plan.Root.Version))
@@ -325,7 +309,7 @@ func renderEnvironmentUpdateResult(plan envUpdatePlan, elapsed time.Duration) {
 		profileLabel = "profile " + plan.Profile
 	}
 	if plan.TargetCount == 0 {
-		fmt.Printf("%s %s in %s.\n", uvDim("No enabled packages from channel"), uvEmphasis(plan.Channel), profileLabel)
+		fmt.Printf("%s %s in %s.\n", uvDim("No enabled packages from channel"), plan.Channel, profileLabel)
 	} else if len(plan.Changes) > 0 {
 		renderPackageChanges(plan.Changes, elapsed)
 	} else if len(plan.Frozen) > 0 || len(plan.Unavailable) > 0 {
@@ -342,19 +326,19 @@ func renderEnvironmentUpdateResult(plan envUpdatePlan, elapsed time.Duration) {
 }
 
 func renderSimpleSuccess(action, name, version string) {
-	item := uvEmphasis(name)
+	item := name
 	if version != "" {
 		item = uvPackageRef(name, version)
 	}
-	fmt.Printf("%s %s\n", uvAction(action), item)
+	fmt.Printf("%s %s\n", action, item)
 }
 
 func renderActionSuccess(action, subject, detail string) {
 	if detail == "" {
-		fmt.Printf("%s %s\n", uvAction(action), uvEmphasis(subject))
+		fmt.Printf("%s %s\n", action, subject)
 		return
 	}
-	fmt.Printf("%s %s %s\n", uvAction(action), uvEmphasis(subject), uvDim(detail))
+	fmt.Printf("%s %s %s\n", action, subject, uvDim(detail))
 }
 
 func renderPackageListing(lines []string) {
@@ -370,7 +354,7 @@ func renderPackageListing(lines []string) {
 			fmt.Println(uvPackageRef(name, parts[1]))
 			continue
 		}
-		fmt.Printf("%s==%s", uvEmphasis(name), uvDim(rest[0]))
+		fmt.Printf("%s==%s", name, uvDim(rest[0]))
 		if len(rest) > 1 {
 			fmt.Printf(" %s", uvDim(strings.Join(rest[1:], " ")))
 		}
@@ -383,7 +367,7 @@ func renderChannelFetch(entry Channel, status ChannelStatus) {
 	if finalURL == "" {
 		finalURL = entry.URL
 	}
-	fmt.Printf("%s %s\n", uvDim("Channel"), uvEmphasis(entry.Name))
+	fmt.Printf("%s %s\n", uvDim("Channel"), entry.Name)
 	fmt.Printf("%s %s\n", uvDim("URL"), entry.URL)
 	statusCode := fmt.Sprintf("%d", status.Status)
 	if status.Status >= 200 && status.Status < 400 {
@@ -393,9 +377,41 @@ func renderChannelFetch(entry Channel, status ChannelStatus) {
 	}
 	fmt.Printf("%s %s %s\n", uvDim("Status"), statusCode, status.Reason)
 	fmt.Printf("%s %s\n", uvDim("Type"), status.ContentType)
-	fmt.Printf("%s %s\n", uvDim("Packages"), uvEmphasis(fmt.Sprintf("%d", status.PackageCount)))
+	fmt.Printf("%s %s\n", uvDim("Packages"), fmt.Sprintf("%d", status.PackageCount))
 	fmt.Printf("%s %s\n", uvDim("Fetched in"), formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond))
 	if finalURL != entry.URL {
 		fmt.Printf("%s %s\n", uvDim("Final URL"), finalURL)
 	}
+}
+
+func reportWarning(message string) {
+	if terminalColorsEnabled(os.Stderr) {
+		fmt.Fprintf(os.Stderr, "\033[33mwarning\033[0m: %s\n", message)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "warning: %s\n", message)
+}
+
+func reportError(err error) int {
+	if err == nil {
+		return 0
+	}
+	logDebugError(currentCLIDebugLogger(), err)
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "Interrupted.")
+		return 130
+	}
+	var appErr *applicationError
+	if !errors.As(err, &appErr) {
+		appErr = &applicationError{code: "internal_error"}
+	}
+	if terminalColorsEnabled(os.Stderr) {
+		fmt.Fprintf(os.Stderr, "\033[38;2;64;126;214merror\033[0m: %s\n", appErr.userMessage())
+	} else {
+		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.userMessage())
+	}
+	if usageErrorCodes[appErr.code] {
+		return 2
+	}
+	return 1
 }

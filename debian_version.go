@@ -162,10 +162,6 @@ func compareVersions(a, b string) (int, error) {
 	return compareDebianVersions(a, b)
 }
 
-func isValidPackageVersion(value string) bool {
-	return parsePEP440(value).valid || parseDebianVersion(value).valid
-}
-
 func compareVersionConstraint(candidate, wanted, op string) (bool, error) {
 	cmp, err := compareVersions(candidate, wanted)
 	if err != nil {

@@ -17,10 +17,11 @@ type packagePlan struct {
 	Indexes            map[string]RepositoryIndex
 	DownloadSizes      map[string]int64
 	RemoveArtifacts    []InstalledPackage
+	VerifiedDirs       map[string]error
 }
 
 func newPackagePlan() *packagePlan {
-	return &packagePlan{Artifacts: map[string]PackageArtifact{}, Resolved: map[string]InstalledPackage{}, Resolving: map[string]bool{}, Replace: map[string]bool{}, Indexes: map[string]RepositoryIndex{}, DownloadSizes: map[string]int64{}}
+	return &packagePlan{Artifacts: map[string]PackageArtifact{}, Resolved: map[string]InstalledPackage{}, Resolving: map[string]bool{}, Replace: map[string]bool{}, Indexes: map[string]RepositoryIndex{}, DownloadSizes: map[string]int64{}, VerifiedDirs: map[string]error{}}
 }
 
 func clonePackagePlan(source *packagePlan) *packagePlan {
@@ -61,6 +62,20 @@ func commitResolvedPlan(destination, source *packagePlan) {
 	destination.Resolving = source.Resolving
 	destination.Replace = source.Replace
 	destination.Indexes = source.Indexes
+	destination.RemoveArtifacts = source.RemoveArtifacts
+	destination.VerifiedDirs = source.VerifiedDirs
+}
+
+func verifyStoredPackageCached(paths AppPaths, plan *packagePlan, p InstalledPackage) error {
+	if plan != nil && plan.VerifiedDirs != nil && p.Dir != "" {
+		if cachedErr, ok := plan.VerifiedDirs[p.Dir]; ok {
+			return cachedErr
+		}
+		err := verifyStoredPackage(paths, p)
+		plan.VerifiedDirs[p.Dir] = err
+		return err
+	}
+	return verifyStoredPackage(paths, p)
 }
 
 func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packagePlan, repo, name, version string, allowDowngrade bool) error {
@@ -100,7 +115,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 	useInstalled := false
 	if installedExists {
 		if versionsEqual(installed.Version, version) {
-			if verifyStoredPackage(paths, installed) == nil {
+			if verifyStoredPackageCached(paths, plan, installed) == nil {
 				useInstalled = true
 			} else {
 				plan.Replace[key] = true
@@ -129,7 +144,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 			if normalizePackageName(candidate.Name) != key || !versionsEqual(candidate.Version, version) || !strings.EqualFold(candidate.Hash, entry.SHA256) {
 				continue
 			}
-			if verifyStoredPackage(paths, candidate) == nil {
+			if verifyStoredPackageCached(paths, plan, candidate) == nil {
 				manifestRaw, readErr := os.ReadFile(filepath.Join(paths.Store, candidate.Dir, "package.toml"))
 				manifest, parseErr := parsePackageTOML(manifestRaw)
 				if readErr != nil || parseErr != nil || entry.Architecture != "" && !strings.EqualFold(goArchitectureForDebian(entry.Architecture), manifest.Architecture) {
@@ -201,9 +216,13 @@ func resolveDependencyGroup(paths AppPaths, settings Settings, db Database, plan
 			if satisfied, checkErr := versionSatisfies(planned.Manifest.Version, constraint); checkErr == nil && satisfied {
 				return nil
 			}
+		} else if resolved, exists := plan.Resolved[key]; exists {
+			if satisfied, checkErr := versionSatisfies(resolved.Version, constraint); checkErr == nil && satisfied {
+				return nil
+			}
 		}
 		if installed, exists := db.Packages[key]; exists {
-			if satisfied, checkErr := versionSatisfies(installed.Version, constraint); checkErr == nil && satisfied && verifyStoredPackage(paths, installed) == nil {
+			if satisfied, checkErr := versionSatisfies(installed.Version, constraint); checkErr == nil && satisfied && verifyStoredPackageCached(paths, plan, installed) == nil {
 				candidatePlan := clonePackagePlan(plan)
 				if closureErr := ensureInstalledDependencies(paths, settings, db, candidatePlan, installed, installed.Source, allowDowngrade); closureErr == nil {
 					// Keep reused dependencies in the resulting profile closure. Merely
@@ -327,6 +346,12 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if err != nil {
 		return appError("io_error", err.Error())
 	}
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(stageRoot)
+		}
+	}()
 	oldDB := db
 	newDB := cloneDatabase(db)
 	keys := make([]string, 0, len(plan.Artifacts))
@@ -342,13 +367,12 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		needsExtract := plan.Replace[key]
 		if _, statErr := os.Lstat(final); statErr == nil {
 			checkRecord := InstalledPackage{Name: a.Manifest.Name, Version: a.Manifest.Version, Dir: dir, Files: a.Files, Dependencies: a.Manifest.Dependencies, Entrypoints: a.Manifest.Entrypoints, Modes: a.Modes}
-			if verifyStoredPackage(paths, checkRecord) != nil {
+			if verifyStoredPackageCached(paths, plan, checkRecord) != nil {
 				needsExtract = true
 			}
 		} else if os.IsNotExist(statErr) {
 			needsExtract = true
 		} else {
-			_ = os.RemoveAll(stageRoot)
 			return appError("io_error", statErr.Error())
 		}
 		if needsExtract {
@@ -358,7 +382,6 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
 			if _, err := extractPackageArchive(a.Raw, stage, a.Manifest); err != nil {
-				_ = os.RemoveAll(stageRoot)
 				return appError("invalid_package", err.Error())
 			}
 			moves = append(moves, transactionMove{Kind: "install", Source: stage, Destination: final})
@@ -384,7 +407,6 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 			if _, err := os.Lstat(filepath.Join(paths.Store, dir)); err == nil {
 				removedDirs[dir] = artifact
 			} else if !os.IsNotExist(err) {
-				_ = os.RemoveAll(stageRoot)
 				return wrapAppError("io_error", "inspect package Store artifact", err)
 			}
 		}
@@ -405,13 +427,11 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	}
 	profileDB := Database{Packages: packagesForProfile(newDB, newSettings.ProfileName)}
 	if err := validateInstalledDependencies(profileDB); err != nil {
-		_ = os.RemoveAll(stageRoot)
 		return err
 	}
 	fileChanges := []transactionFileChange{}
 	prunedGenerations, pruneErr := obsoleteGenerationChanges(paths, removedDirs)
 	if pruneErr != nil {
-		_ = os.RemoveAll(stageRoot)
 		return pruneErr
 	}
 	fileChanges = append(fileChanges, prunedGenerations...)
@@ -422,14 +442,12 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 		pointerChange, changeErr := generationPointerChange(paths, newSettings.ProfileName, plan.ActivateGeneration)
 		if changeErr != nil {
-			_ = os.RemoveAll(stageRoot)
 			return changeErr
 		}
 		fileChanges = append(fileChanges, pointerChange)
 	} else if newSettings.ProfileName != "" && (profileChanged || closureChanged || frozenChanged) {
 		generation, generationErr := newProfileGeneration(newSettings.ProfileName, newSettings, newDB)
 		if generationErr != nil {
-			_ = os.RemoveAll(stageRoot)
 			return generationErr
 		}
 		newSettings.GenerationID = generation.ID
@@ -438,37 +456,31 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 		manifestChange, changeErr := generationManifestChange(paths, generation)
 		if changeErr != nil {
-			_ = os.RemoveAll(stageRoot)
 			return changeErr
 		}
 		pointerChange, changeErr := generationPointerChange(paths, newSettings.ProfileName, generation.ID)
 		if changeErr != nil {
-			_ = os.RemoveAll(stageRoot)
 			return changeErr
 		}
 		fileChanges = append(fileChanges, manifestChange, pointerChange)
 	}
 	launcherChanges, launcherErr := profileLauncherChanges(paths, newDB, newSettings)
 	if launcherErr != nil {
-		_ = os.RemoveAll(stageRoot)
 		return launcherErr
 	}
 	fileChanges = append(fileChanges, launcherChanges...)
 	links, err := buildLinkChanges(paths, oldDB, newDB, oldActive, newActive)
 	if err != nil {
-		_ = os.RemoveAll(stageRoot)
 		return err
 	}
 	exists, backup, err := databaseBackup(paths.Database)
 	if err != nil {
-		_ = os.RemoveAll(stageRoot)
 		return appError("io_error", err.Error())
 	}
 	journal := transactionJournal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Moves: moves, Links: links, Files: fileChanges}
 	if profileChanged {
 		profileExisted, profileBackup, profileErr := databaseBackup(newSettings.ProfilePath)
 		if profileErr != nil {
-			_ = os.RemoveAll(stageRoot)
 			return appError("io_error", profileErr.Error())
 		}
 		journal.ProfileChanged = true
@@ -480,7 +492,6 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if loadedChanged {
 		currentExisted, currentBackup, currentErr := databaseBackup(paths.CurrentProfile)
 		if currentErr != nil {
-			_ = os.RemoveAll(stageRoot)
 			return appError("io_error", currentErr.Error())
 		}
 		journal.CurrentProfileChanged = true
@@ -489,9 +500,9 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		journal.CurrentProfileContent = []byte(newActive.ProfileName + "\n")
 	}
 	if err := currentCLIContext().Err(); err != nil {
-		_ = os.RemoveAll(stageRoot)
 		return err
 	}
+	cleanupStage = false
 	if err := applyTransaction(paths, journal, newDB); err != nil {
 		return appError("transaction_failed", err.Error())
 	}
@@ -550,31 +561,6 @@ func validateInstalledDependencies(db Database) error {
 		}
 	}
 	return nil
-}
-
-func dependencySatisfied(paths AppPaths, db Database, plan *packagePlan, alternatives [][2]string) bool {
-	for _, alternative := range alternatives {
-		name, constraint := alternative[0], alternative[1]
-		key := normalizePackageName(name)
-		if planned, ok := plan.Artifacts[key]; ok {
-			if satisfies, err := versionSatisfies(planned.Manifest.Version, constraint); err == nil && satisfies {
-				return true
-			}
-		}
-		if installed, ok := db.Packages[key]; ok {
-			if satisfies, err := versionSatisfies(installed.Version, constraint); err == nil && satisfies {
-				if verifyStoredPackage(paths, installed) == nil {
-					return true
-				}
-			}
-		}
-		if version, ok := systemPackageVersion(name); ok {
-			if satisfies, err := versionSatisfies(version, constraint); err == nil && satisfies {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func dependencyGroupSatisfiedInDatabase(db Database, alternatives [][2]string) bool {
@@ -927,7 +913,9 @@ func envRemoveManyForProfileWithProgress(paths AppPaths, specs []string, profile
 	}
 	newSettings := cloneSettings(settings)
 	for _, installed := range targets {
-		removeEnabledPackage(&newSettings, installed.Name, installed.Version)
+		if err := removeEnabledPackage(&newSettings, installed.Name, installed.Version); err != nil {
+			return err
+		}
 	}
 	closure, err := closureFromEnabled(paths, newSettings, available)
 	if err != nil {
@@ -1349,9 +1337,9 @@ func setEnabledPackage(settings *Settings, name, version string) error {
 	return normalizeSettings(settings)
 }
 
-func removeEnabledPackage(settings *Settings, name, _ string) {
+func removeEnabledPackage(settings *Settings, name, _ string) error {
 	if settings == nil {
-		return
+		return nil
 	}
 	key := normalizePackageName(name)
 	updated := make([]string, 0, len(settings.Enabled))
@@ -1363,7 +1351,7 @@ func removeEnabledPackage(settings *Settings, name, _ string) {
 		updated = append(updated, spec)
 	}
 	settings.Enabled = updated
-	_ = normalizeSettings(settings)
+	return normalizeSettings(settings)
 }
 
 func cloneFileModes(modes map[string]uint32) map[string]uint32 {

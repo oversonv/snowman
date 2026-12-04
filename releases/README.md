@@ -1,6 +1,6 @@
 # Release assets
 
-`v1.0.0-beta.1` publishes these ARM64 binaries:
+`v1.0.0-beta.2` publishes these ARM64 binaries:
 
 | Asset | Target |
 |---|---|
@@ -16,4 +16,4 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o r
 sha256sum releases/snowman-linux-arm64 releases/snowman-android-arm64 > releases/SHA256SUMS
 ```
 
-Upload these assets to the GitHub release tagged `v1.0.0-beta.1`. The CI release workflow builds, checksums, and uploads these assets. Generated binaries and checksum files stay out of Git history.
+Upload these assets to the GitHub release tagged `v1.0.0-beta.2`. The CI release workflow builds, checksums, and uploads these assets. Generated binaries and checksum files stay out of Git history.

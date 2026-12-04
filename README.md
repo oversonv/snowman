@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.0.0--beta.1-7c3aed?style=for-the-badge" alt="Snowman 1.0.0 beta.1">
+  <img src="https://img.shields.io/badge/Snowman-1.0.0--beta.2-7c3aed?style=for-the-badge" alt="Snowman 1.0.0 beta.2">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
 </p>
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.0-beta.1">Release</a> ·
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.0-beta.2">Release</a> ·
   <a href="https://github.com/oversonv/snowman/blob/main/LICENSE">License</a> ·
   <a href="https://github.com/oversonv/snowman/issues">Issues</a>
 </p>
@@ -45,7 +45,7 @@ The release includes prebuilt ARM64 binaries for Linux and Android/Termux. Insta
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh \
-  | SNOWMAN_VERSION=v1.0.0-beta.1 sh
+  | SNOWMAN_VERSION=v1.0.0-beta.2 sh
 ```
 
 The installer places the binary in `$PREFIX/bin` on Termux or `$HOME/.local/bin` on Linux. On Linux, add `$HOME/.local/bin` to `PATH` if needed. The installer can also use `wget` when `curl` is unavailable.

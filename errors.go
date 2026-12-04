@@ -1,10 +1,7 @@
 package snowman
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"os"
 )
 
 type applicationError struct {
@@ -24,14 +21,6 @@ var errorMessages = map[string]string{
 var usageErrorCodes = map[string]bool{"missing_args": true, "too_many_args": true, "unknown_option": true, "unknown_flag": true, "unknown_command": true, "invalid_env_install_format": true, "invalid_env_update_format": true, "invalid_env_remove_format": true, "invalid_package_name": true, "invalid_version": true}
 
 func appError(code, detail string) error { return &applicationError{code: code, detail: detail} }
-
-func reportWarning(message string) {
-	if terminalColorsEnabled(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "\033[33mwarning\033[0m: %s\n", message)
-		return
-	}
-	fmt.Fprintf(os.Stderr, "warning: %s\n", message)
-}
 
 // wrapAppError adds an operation boundary while retaining the underlying
 // cause for callers that need to classify or inspect it.
@@ -65,28 +54,4 @@ func (e *applicationError) userMessage() string {
 		return message
 	}
 	return errorMessages["internal_error"]
-}
-
-func reportError(err error) int {
-	if err == nil {
-		return 0
-	}
-	logDebugError(currentCLIDebugLogger(), err)
-	if errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, "Interrupted.")
-		return 130
-	}
-	var appErr *applicationError
-	if !errors.As(err, &appErr) {
-		appErr = &applicationError{code: "internal_error"}
-	}
-	if terminalColorsEnabled(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "\033[38;2;64;126;214merror\033[0m: %s\n", appErr.userMessage())
-	} else {
-		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.userMessage())
-	}
-	if usageErrorCodes[appErr.code] {
-		return 2
-	}
-	return 1
 }

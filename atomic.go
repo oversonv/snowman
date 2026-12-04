@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 func ensureDirectory(path string, mode os.FileMode) error {
@@ -186,4 +187,37 @@ func syncDirectory(path string) error {
 		return err
 	}
 	return dir.Close()
+}
+
+func validateNoSymlinkParents(root, target string) error {
+	if !filepath.IsAbs(root) || !filepath.IsAbs(target) || filepath.Clean(root) != root || filepath.Clean(target) != target || !pathWithin(root, target) {
+		return fmt.Errorf("path is outside its managed root")
+	}
+	rootInfo, err := os.Lstat(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("managed root must be a real directory: %s", root)
+	}
+	relative, _ := filepath.Rel(root, target)
+	parts := strings.Split(relative, string(os.PathSeparator))
+	current := root
+	for _, part := range parts[:len(parts)-1] {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if os.IsNotExist(statErr) {
+			return nil
+		}
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("managed path contains a non-directory or symbolic link: %s", current)
+		}
+	}
+	return nil
 }

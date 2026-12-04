@@ -36,6 +36,9 @@ func packageRuntimeLibraries(paths AppPaths, packages map[string]InstalledPackag
 				continue
 			}
 			dir := filepath.Join(paths.Store, pkg.Dir, filepath.Dir(filepath.FromSlash(clean)))
+			if strings.ContainsRune(dir, ':') {
+				continue
+			}
 			set[dir] = true
 		}
 	}

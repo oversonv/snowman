@@ -12,7 +12,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
+
+var sha256HexPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
 
 type PackageManifest struct {
 	Name         string
@@ -35,89 +39,41 @@ type PackageArtifact struct {
 	InstalledSize int64
 }
 
+type packageTOMLDocument struct {
+	Package *struct {
+		Name         *string   `toml:"name"`
+		Version      *string   `toml:"version"`
+		Platform     *string   `toml:"platform"`
+		Architecture *string   `toml:"architecture"`
+		Dependencies *[]string `toml:"dependencies"`
+		Entrypoints  *[]string `toml:"entrypoints"`
+	} `toml:"package"`
+}
+
 func parsePackageTOML(raw []byte) (PackageManifest, error) {
 	m := PackageManifest{Platform: "all", Architecture: "all", Dependencies: []string{}, Entrypoints: []string{}}
-	lines := strings.Split(string(raw), "\n")
-	section := ""
-	sectionSeen := false
-	fieldsSeen := map[string]bool{}
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimSpace(stripTOMLComment(lines[i]))
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			newSection := strings.TrimSpace(line[1 : len(line)-1])
-			if newSection != "package" || sectionSeen {
-				return m, fmt.Errorf("package.toml supports exactly one [package] section")
-			}
-			section, sectionSeen = newSection, true
-			continue
-		}
-		if section != "package" {
-			return m, fmt.Errorf("package.toml fields must be inside [package]")
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			return m, fmt.Errorf("invalid package.toml assignment")
-		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if fieldsSeen[key] {
-			return m, fmt.Errorf("duplicate package.toml field %q", key)
-		}
-		fieldsSeen[key] = true
-		for tomlValueNeedsMore(value) {
-			i++
-			if i >= len(lines) {
-				return m, fmt.Errorf("unterminated value for package.toml field %q", key)
-			}
-			next := strings.TrimSpace(stripTOMLComment(lines[i]))
-			if next == "" {
-				continue
-			}
-			value += "\n" + next
-		}
-		switch key {
-		case "name", "version", "platform", "architecture":
-			v, err := parseTOMLString(value)
-			if err != nil {
-				return m, err
-			}
-			switch key {
-			case "name":
-				m.Name = v
-			case "version":
-				m.Version = v
-			case "platform":
-				m.Platform = v
-			case "architecture":
-				m.Architecture = v
-			}
-		case "dependencies", "entrypoints":
-			items, err := splitTOMLArray(value)
-			if err != nil {
-				return m, err
-			}
-			values := []string{}
-			for _, item := range items {
-				v, e := parseTOMLString(item)
-				if e != nil {
-					return m, e
-				}
-				values = append(values, v)
-			}
-			if key == "dependencies" {
-				m.Dependencies = values
-			} else {
-				m.Entrypoints = values
-			}
-		default:
-			return m, fmt.Errorf("unknown package field %q", key)
-		}
+	var doc packageTOMLDocument
+	dec := toml.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return m, err
 	}
-	if !sectionSeen || !fieldsSeen["name"] || !fieldsSeen["version"] {
+	if doc.Package == nil || doc.Package.Name == nil || doc.Package.Version == nil {
 		return m, fmt.Errorf("package.toml requires [package], name and version")
+	}
+	m.Name = *doc.Package.Name
+	m.Version = *doc.Package.Version
+	if doc.Package.Platform != nil {
+		m.Platform = *doc.Package.Platform
+	}
+	if doc.Package.Architecture != nil {
+		m.Architecture = *doc.Package.Architecture
+	}
+	if doc.Package.Dependencies != nil {
+		m.Dependencies = append([]string{}, (*doc.Package.Dependencies)...)
+	}
+	if doc.Package.Entrypoints != nil {
+		m.Entrypoints = append([]string{}, (*doc.Package.Entrypoints)...)
 	}
 	if !isValidPackageName(m.Name) || !isValidVersion(m.Version) {
 		return m, fmt.Errorf("package.toml requires a valid package name and Debian or PEP 440 version")
@@ -207,7 +163,7 @@ func inspectPackageArchive(raw []byte) (PackageManifest, []string, error) {
 		}
 		digest := strings.TrimPrefix(parts[0], "*")
 		name := strings.TrimPrefix(parts[1], "*")
-		if !regexp.MustCompile(`^[a-fA-F0-9]{64}$`).MatchString(digest) || !strings.HasPrefix(name, "payload/") || !safeArchivePath(name) {
+		if !sha256HexPattern.MatchString(digest) || !strings.HasPrefix(name, "payload/") || !safeArchivePath(name) {
 			return manifest, nil, fmt.Errorf("invalid checksum record")
 		}
 		if _, exists := expected[filepath.ToSlash(name)]; exists {
@@ -225,19 +181,40 @@ func inspectPackageArchive(raw []byte) (PackageManifest, []string, error) {
 		if !ok {
 			return manifest, nil, fmt.Errorf("missing checksum for %s", name)
 		}
-		content, e := readZipFileLimit(f, maxPackagePayloadSize)
+		rc, e := f.Open()
 		if e != nil {
 			return manifest, nil, e
 		}
-		if int64(len(content)) > maxPackagePayloadSize-payloadSize {
-			return manifest, nil, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
+		hasher := sha256.New()
+		remainingLimit := maxPackagePayloadSize - payloadSize
+		var written int64
+		if f.Mode()&os.ModeSymlink != 0 {
+			content, readErr := io.ReadAll(io.LimitReader(rc, remainingLimit+1))
+			_ = rc.Close()
+			if readErr != nil {
+				return manifest, nil, readErr
+			}
+			written = int64(len(content))
+			if written > remainingLimit {
+				return manifest, nil, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
+			}
+			if !safeSymlinkTarget(name, string(content)) {
+				return manifest, nil, fmt.Errorf("unsafe package symlink %q -> %q", name, string(content))
+			}
+			_, _ = hasher.Write(content)
+		} else {
+			copied, copyErr := io.Copy(hasher, io.LimitReader(rc, remainingLimit+1))
+			_ = rc.Close()
+			if copyErr != nil {
+				return manifest, nil, copyErr
+			}
+			written = copied
+			if written > remainingLimit {
+				return manifest, nil, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
+			}
 		}
-		payloadSize += int64(len(content))
-		if f.Mode()&os.ModeSymlink != 0 && !safeSymlinkTarget(name, string(content)) {
-			return manifest, nil, fmt.Errorf("unsafe package symlink %q -> %q", name, string(content))
-		}
-		sum := sha256.Sum256(content)
-		if hex.EncodeToString(sum[:]) != digest {
+		payloadSize += written
+		if hex.EncodeToString(hasher.Sum(nil)) != digest {
 			return manifest, nil, fmt.Errorf("checksum mismatch for %s", name)
 		}
 		fileNames = append(fileNames, "payload/"+rel)
@@ -313,16 +290,14 @@ func extractPackageArchive(raw []byte, destination string, manifest PackageManif
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return nil, err
 		}
-		content, err := readZipFileLimit(f, maxPackagePayloadSize)
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(content)) > maxPackagePayloadSize-payloadSize {
-			return nil, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
-		}
-		payloadSize += int64(len(content))
 		mode := f.Mode()
+		remainingLimit := maxPackagePayloadSize - payloadSize
 		if mode&os.ModeSymlink != 0 {
+			content, err := readZipFileLimit(f, remainingLimit)
+			if err != nil {
+				return nil, err
+			}
+			payloadSize += int64(len(content))
 			linkTarget := string(content)
 			if !safeSymlinkTarget(name, linkTarget) {
 				return nil, fmt.Errorf("unsafe package symlink %q -> %q", name, linkTarget)
@@ -340,9 +315,11 @@ func extractPackageArchive(raw []byte, destination string, manifest PackageManif
 					permissions |= 0o111
 				}
 			}
-			if err := atomicWriteFile(target, content, permissions); err != nil {
+			written, err := extractZipFileStreaming(f, target, permissions, remainingLimit)
+			if err != nil {
 				return nil, err
 			}
+			payloadSize += written
 		}
 		files = append(files, filepath.ToSlash(name))
 	}
@@ -379,6 +356,47 @@ func packageFileModes(raw []byte, manifest PackageManifest) (map[string]uint32, 
 		modes[name] = uint32(permissions)
 	}
 	return modes, nil
+}
+
+func extractZipFileStreaming(f *zip.File, target string, permissions os.FileMode, limit int64) (int64, error) {
+	if limit < 0 {
+		return 0, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".extract-*")
+	if err != nil {
+		return 0, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	written, err := io.Copy(tmp, io.LimitReader(rc, limit+1))
+	if err != nil {
+		return 0, err
+	}
+	if written > limit {
+		return 0, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
+	}
+	if err := tmp.Chmod(permissions); err != nil {
+		return 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		return 0, err
+	}
+	cleanup = false
+	return written, nil
 }
 
 func readZipFile(f *zip.File) ([]byte, error) {

@@ -120,15 +120,18 @@ func (l *debugLog) close() error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var closeErr error
 	if l.lockFile != nil {
 		if err := syscall.Flock(int(l.lockFile.Fd()), syscall.LOCK_EX); err != nil {
-			return err
+			closeErr = err
+		} else {
+			defer syscall.Flock(int(l.lockFile.Fd()), syscall.LOCK_UN)
 		}
-		defer syscall.Flock(int(l.lockFile.Fd()), syscall.LOCK_UN)
 	}
-	var closeErr error
 	if l.file != nil {
-		closeErr = l.file.Close()
+		if err := l.file.Close(); closeErr == nil {
+			closeErr = err
+		}
 		l.file = nil
 	}
 	if l.lockFile != nil {

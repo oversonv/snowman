@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -18,6 +19,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -140,7 +144,26 @@ func debToZip(raw []byte) ([]byte, error) {
 		platform = "android"
 	}
 	goArch := goArchitectureForDebian(arch)
-	manifest := fmt.Sprintf("[package]\nname = %q\nversion = %q\nplatform = %q\narchitecture = %q\ndependencies = %s\nentrypoints = %s\n", name, version, platform, goArch, tomlArray(deps), tomlArray(entrypoints))
+	manifestDoc := struct {
+		Package struct {
+			Name         string   `toml:"name"`
+			Version      string   `toml:"version"`
+			Platform     string   `toml:"platform"`
+			Architecture string   `toml:"architecture"`
+			Dependencies []string `toml:"dependencies"`
+			Entrypoints  []string `toml:"entrypoints"`
+		} `toml:"package"`
+	}{}
+	manifestDoc.Package.Name = name
+	manifestDoc.Package.Version = version
+	manifestDoc.Package.Platform = platform
+	manifestDoc.Package.Architecture = goArch
+	manifestDoc.Package.Dependencies = deps
+	manifestDoc.Package.Entrypoints = entrypoints
+	manifest, err := toml.Marshal(manifestDoc)
+	if err != nil {
+		return nil, err
+	}
 	checksums := strings.Builder{}
 	for _, name := range paths {
 		if files[name].isDir {
@@ -161,15 +184,17 @@ func debToZip(raw []byte) ([]byte, error) {
 		_, err = w.Write(content)
 		return err
 	}
-	if err := write("package.toml", []byte(manifest), 0o644); err != nil {
+	if err := write("package.toml", manifest, 0o644); err != nil {
 		return nil, err
 	}
 	if err := write("checksums.sha256", []byte(checksums.String()), 0o644); err != nil {
 		return nil, err
 	}
 	for _, name := range paths {
-		mode := uint32(files[name].mode)
-		if files[name].isDir {
+		entry := files[name]
+		delete(files, name)
+		mode := uint32(entry.mode)
+		if entry.isDir {
 			header := &zip.FileHeader{Name: strings.TrimSuffix(name, "/") + "/", Method: zip.Store}
 			header.SetMode(os.ModeDir | os.FileMode(mode))
 			if _, err := zw.CreateHeader(header); err != nil {
@@ -180,10 +205,11 @@ func debToZip(raw []byte) ([]byte, error) {
 		if strings.HasPrefix(name, "payload/bin/") && mode&0o111 == 0 {
 			mode |= 0o111
 		}
-		if err := write(name, files[name].data, mode); err != nil {
+		if err := write(name, entry.data, mode); err != nil {
 			return nil, err
 		}
 	}
+	files = nil
 	if err := zw.Close(); err != nil {
 		return nil, err
 	}
@@ -319,6 +345,13 @@ func (w *limitedOutput) Write(data []byte) (int, error) {
 }
 
 func runXZDecompress(raw []byte, limit int64) ([]byte, error) {
+	return runXZDecompressWithContext(currentCLIContext(), raw, limit)
+}
+
+func runXZDecompressWithContext(parent context.Context, raw []byte, limit int64) ([]byte, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if limit <= 0 {
 		return nil, fmt.Errorf("invalid decompressed output limit")
 	}
@@ -326,7 +359,9 @@ func runXZDecompress(raw []byte, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("xz is required to read xz-compressed Debian archives")
 	}
-	cmd := exec.Command(tool, "-dc", "--")
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tool, "-dc", "--")
 	cmd.Stdin = bytes.NewReader(raw)
 	output := &limitedOutput{limit: limit}
 	var stderr limitedOutput
@@ -744,12 +779,4 @@ func parseDebDependencyAlternative(raw string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid Debian dependency package name %q", name)
 	}
 	return name, constraint, nil
-}
-
-func tomlArray(values []string) string {
-	parts := make([]string, len(values))
-	for i, value := range values {
-		parts[i] = strconv.Quote(value)
-	}
-	return "[" + strings.Join(parts, ", ") + "]"
 }

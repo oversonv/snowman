@@ -137,7 +137,7 @@ func parseArguments(argv []string) (cliOptions, error) {
 
 func runCLI(argv []string) (exitCode int) {
 	options, err := parseArguments(argv)
-	if options.debug && !options.handled {
+	if options.debug {
 		logger, path, logErr := openDebugLog()
 		if logErr != nil {
 			reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
@@ -373,12 +373,12 @@ func runCLI(argv []string) (exitCode int) {
 		if removeErr != nil {
 			return reportError(removeErr)
 		}
-		fmt.Printf("%s %s\n", uvDim("Dependency check complete in"), uvEmphasis(formatOperationDuration(time.Since(operationStarted))))
+		fmt.Printf("%s %s\n", uvDim("Dependency check complete in"), formatOperationDuration(time.Since(operationStarted)))
 		if len(packages) == 0 {
 			if len(args) == 1 {
-				fmt.Printf("%s %s from explicit profile requests; files remain required by another package.\n", uvAction("Removed"), uvPackageRef(name, version))
+				fmt.Printf("%s %s from explicit profile requests; files remain required by another package.\n", "Removed", uvPackageRef(name, version))
 			} else {
-				fmt.Printf("%s %d package requests; package files remain required by another package.\n", uvAction("Removed"), len(args))
+				fmt.Printf("%s %d package requests; package files remain required by another package.\n", "Removed", len(args))
 			}
 		} else {
 			renderPackageChanges(packages, time.Since(resolvedAt))
@@ -452,6 +452,23 @@ func runCLI(argv []string) (exitCode int) {
 			return reportError(updateErr)
 		}
 		renderEnvironmentUpdateResult(updatePlan, time.Since(operationStarted))
+	default:
+		switch group {
+		case "channel":
+			return dispatchChannelCommand(command, args, settings, paths)
+		case "profiles":
+			return dispatchProfileCommand(command, args, paths)
+		}
+	}
+	return 0
+}
+
+func dispatchChannelCommand(command string, args []string, settings Settings, paths AppPaths) int {
+	arg := ""
+	if len(args) > 0 {
+		arg = args[0]
+	}
+	switch command {
 	case "channel install":
 		if err := channelInstallMany(paths, args); err != nil {
 			return reportError(err)
@@ -471,7 +488,7 @@ func runCLI(argv []string) (exitCode int) {
 			fmt.Println(uvDim("No package channels are configured."))
 		}
 		for _, entry := range settings.Channels {
-			fmt.Printf("%s  %s\n", uvEmphasis(entry.Name), uvDim(entry.URL))
+			fmt.Printf("%s  %s\n", entry.Name, uvDim(entry.URL))
 		}
 	case "channel fetch":
 		channel, ok := repositoryChannel(settings, arg)
@@ -489,6 +506,16 @@ func runCLI(argv []string) (exitCode int) {
 			return reportError(err)
 		}
 		renderChannelFetch(channel, status)
+	}
+	return 0
+}
+
+func dispatchProfileCommand(command string, args []string, paths AppPaths) int {
+	arg := ""
+	if len(args) > 0 {
+		arg = args[0]
+	}
+	switch command {
 	case "profiles list":
 		if err := renderProfiles(paths); err != nil {
 			return reportError(err)
@@ -558,6 +585,7 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		renderResolved(updatePlan.ResolvedCount, resolutionElapsed)
 		var updatedSettings Settings
+		var err error
 		if arg == "" {
 			updatedSettings, err = loadDefaultSettings(paths)
 		} else {
@@ -567,7 +595,7 @@ func runCLI(argv []string) (exitCode int) {
 			return reportError(err)
 		}
 		if len(updatedSettings.Enabled) == 0 {
-			fmt.Printf("%s %s %s\n", uvDim("Profile"), uvEmphasis(profileDisplayName(arg)), uvDim("has no enabled packages to update."))
+			fmt.Printf("%s %s %s\n", uvDim("Profile"), profileDisplayName(arg), uvDim("has no enabled packages to update."))
 		} else {
 			renderUpdateResult(updatePlan, time.Since(resolvedAt))
 		}
@@ -596,21 +624,11 @@ func canonicalEnvAction(action string) string {
 	}
 }
 
-func packageNameFromSpec(spec string) string {
-	_, name, _, _ := parseRepoPackageSpec(spec)
-	return name
-}
-
 func profileDisplayName(name string) string {
 	if name == "" {
 		return "default"
 	}
 	return name
-}
-
-func versionFromSpec(spec string) string {
-	_, _, version, _ := parseRepoPackageSpec(spec)
-	return version
 }
 
 // RunCLI executes the Snowman command-line interface and returns its process exit code.
