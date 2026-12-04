@@ -810,7 +810,7 @@ func buildLinkChanges(paths AppPaths, oldDB, newDB Database, oldSettings, newSet
 		if linkErr != nil {
 			return nil, linkErr
 		}
-		if filepath.IsAbs(target) && managedCommandTarget(paths, "", target) {
+		if filepath.IsAbs(target) && managedCommandTargetWithLegacy(paths, "", target) {
 			all[entry.Name()] = true
 		}
 	}
@@ -824,7 +824,7 @@ func buildLinkChanges(paths AppPaths, oldDB, newDB Database, oldSettings, newSet
 			return nil, readErr
 		}
 		if current != "" && current != oldExpected {
-			owned := filepath.IsAbs(current) && managedCommandTarget(paths, "", current)
+			owned := filepath.IsAbs(current) && managedCommandTargetWithLegacy(paths, "", current)
 			if !owned {
 				if newTarget != "" {
 					return nil, appError("binary_conflict", name)
@@ -853,15 +853,35 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(paths.Bin) != filepath.Clean(paths.LegacyBin) && paths.LegacyBin != "" {
-		entries, readErr := os.ReadDir(paths.LegacyBin)
+	type legacyBinSource struct {
+		dir   string
+		paths AppPaths
+	}
+	oldPaths := paths
+	if paths.LegacyRoot != "" {
+		oldPaths.Root = paths.LegacyRoot
+		oldPaths.Store = filepath.Join(paths.LegacyRoot, "store")
+		oldPaths.Profiles = filepath.Join(paths.LegacyRoot, "profiles")
+	}
+	sources := []legacyBinSource{{dir: paths.LegacyBin, paths: oldPaths}}
+	if paths.LegacyLocalBin != "" {
+		sources = append(sources, legacyBinSource{dir: paths.LegacyLocalBin, paths: oldPaths})
+	}
+	seen := map[string]bool{}
+	for _, source := range sources {
+		if source.dir == "" || filepath.Clean(source.dir) == filepath.Clean(paths.Bin) || seen[filepath.Clean(source.dir)] {
+			continue
+		}
+		seen[filepath.Clean(source.dir)] = true
+		entries, readErr := os.ReadDir(source.dir)
 		if os.IsNotExist(readErr) {
-			entries = nil
-		} else if readErr != nil {
+			continue
+		}
+		if readErr != nil {
 			return readErr
 		}
 		for _, entry := range entries {
-			oldPath := filepath.Join(paths.LegacyBin, entry.Name())
+			oldPath := filepath.Join(source.dir, entry.Name())
 			info, statErr := os.Lstat(oldPath)
 			if os.IsNotExist(statErr) {
 				continue
@@ -876,7 +896,7 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 			if linkErr != nil {
 				return linkErr
 			}
-			if !filepath.IsAbs(oldTarget) || !managedCommandTarget(paths, "", oldTarget) {
+			if !filepath.IsAbs(oldTarget) || !managedCommandTargetWithLegacy(paths, "", oldTarget) {
 				continue
 			}
 			if target := desired[entry.Name()]; target != "" {
@@ -887,11 +907,8 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 				if readErr != nil {
 					return readErr
 				}
-				if current != "" && current != target {
-					owned := filepath.IsAbs(current) && managedCommandTarget(paths, "", current)
-					if !owned {
-						return appError("binary_conflict", entry.Name())
-					}
+				if current != "" && current != target && !managedCommandTargetWithLegacy(paths, "", current) {
+					return appError("binary_conflict", entry.Name())
 				}
 				if current != target {
 					if err := atomicSymlink(target, filepath.Join(paths.Bin, entry.Name())); err != nil {
@@ -902,7 +919,7 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 			if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			if err := syncDirectory(paths.LegacyBin); err != nil {
+			if err := syncDirectory(source.dir); err != nil {
 				return err
 			}
 		}
@@ -947,7 +964,7 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 		if linkErr != nil {
 			return linkErr
 		}
-		if !filepath.IsAbs(current) || !managedCommandTarget(paths, "", current) {
+		if !filepath.IsAbs(current) || !managedCommandTargetWithLegacy(paths, "", current) {
 			if wanted != "" {
 				return appError("binary_conflict", entry.Name())
 			}
@@ -1044,6 +1061,20 @@ func managedCommandTarget(paths AppPaths, command, target string) bool {
 	}
 	returnTarget, pathErr := profileLauncherPath(paths, parts[0]+".toml", parts[2], parts[3])
 	return pathErr == nil && returnTarget == target
+}
+
+func managedCommandTargetWithLegacy(paths AppPaths, command, target string) bool {
+	if managedCommandTarget(paths, command, target) {
+		return true
+	}
+	if paths.LegacyRoot == "" {
+		return false
+	}
+	legacyPaths := paths
+	legacyPaths.Root = paths.LegacyRoot
+	legacyPaths.Store = filepath.Join(paths.LegacyRoot, "store")
+	legacyPaths.Profiles = filepath.Join(paths.LegacyRoot, "profiles")
+	return managedCommandTarget(legacyPaths, command, target)
 }
 
 func applyTransactionFileChange(change transactionFileChange) error {

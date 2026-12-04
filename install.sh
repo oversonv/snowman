@@ -2,12 +2,23 @@
 
 set -eu
 
-VERSION=${SNOWMAN_VERSION:-${NIXNET_VERSION:-${NIXFLUX_VERSION:-v1.0.0-beta.2}}}
-REPOSITORY=${SNOWMAN_REPOSITORY:-${NIXNET_REPOSITORY:-${NIXFLUX_REPOSITORY:-oversonv/snowman}}}
+VERSION=${SNOWMAN_VERSION:-v1.0.0-beta.3}
+REPOSITORY=${SNOWMAN_REPOSITORY:-oversonv/snowman}
+HOME_DIR=${HOME:-/root}
 
 fail() {
 	printf 'snowman installer: %s\n' "$*" >&2
 	exit 1
+}
+
+can_write_to() {
+	directory=$1
+	probe=$directory/.snowman-write-test-$$
+	if (set -C; : > "$probe") 2>/dev/null; then
+		rm -f "$probe"
+		return 0
+	fi
+	return 1
 }
 
 SYSTEM_NAME=$(uname -s)
@@ -16,32 +27,59 @@ case "$SYSTEM_NAME" in
 	*) fail "unsupported operating system: $SYSTEM_NAME" ;;
 esac
 
-case "$(uname -m)" in
-	aarch64|arm64) ;;
-	*) fail "unsupported architecture: $(uname -m); this installer supports ARM64 only" ;;
-esac
-
 IS_ANDROID=false
 if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX" ] && { [ -x /system/bin/getprop ] || [ "$(uname -o 2>/dev/null || true)" = Android ]; }; then
 	IS_ANDROID=true
 fi
 
+MACHINE=$(uname -m)
 if [ "$IS_ANDROID" = true ]; then
-	TARGET=snowman-android-arm64
-	INSTALL_DIR=${SNOWMAN_INSTALL_DIR:-${NIXNET_INSTALL_DIR:-${NIXFLUX_INSTALL_DIR:-$PREFIX/bin}}}
+	case "$MACHINE" in
+		aarch64|arm64) TARGET=snowman-android-arm64 ;;
+		*) fail "unsupported Android architecture: $MACHINE; Android builds support ARM64 only" ;;
+	esac
+	DEFAULT_INSTALL_DIR=$PREFIX/bin
 else
-	TARGET=snowman-linux-arm64
-	INSTALL_DIR=${SNOWMAN_INSTALL_DIR:-${NIXNET_INSTALL_DIR:-${NIXFLUX_INSTALL_DIR:-$HOME/.local/bin}}}
+	case "$MACHINE" in
+		aarch64|arm64) TARGET=snowman-linux-arm64 ;;
+		x86_64|amd64) TARGET=snowman-linux-amd64 ;;
+		*) fail "unsupported Linux architecture: $MACHINE; supported architectures are ARM64 and x86_64" ;;
+	esac
+	if [ "$(id -u)" -eq 0 ] && can_write_to / && can_write_to /bin; then
+		DEFAULT_INSTALL_DIR=/bin
+	else
+		DEFAULT_INSTALL_DIR=$HOME_DIR/.local/bin
+	fi
 fi
 
-BASE_URL=${SNOWMAN_RELEASE_BASE_URL:-${NIXNET_RELEASE_BASE_URL:-${NIXFLUX_RELEASE_BASE_URL:-https://github.com/$REPOSITORY/releases/download/$VERSION}}}
+INSTALL_DIR=${SNOWMAN_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}
+BASE_URL=${SNOWMAN_RELEASE_BASE_URL:-https://github.com/$REPOSITORY/releases/download/$VERSION}
 URL=$BASE_URL/$TARGET
 
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
 	fail "curl or wget is required to download the binary"
 fi
 
-mkdir -p "$INSTALL_DIR" || fail "cannot create install directory: $INSTALL_DIR"
+if ! mkdir -p "$INSTALL_DIR"; then
+	if [ "$IS_ANDROID" = false ] && [ "$(id -u)" -eq 0 ] && [ -z "${SNOWMAN_INSTALL_DIR:-}" ]; then
+		INSTALL_DIR=$HOME_DIR/.local/bin
+		mkdir -p "$INSTALL_DIR" || fail "cannot create install directory: $INSTALL_DIR"
+	else
+		fail "cannot create install directory: $INSTALL_DIR"
+	fi
+fi
+WRITE_TEST=$INSTALL_DIR/.snowman-write-test-$$
+if ! (set -C; : > "$WRITE_TEST") 2>/dev/null; then
+	if [ "$IS_ANDROID" = false ] && [ "$(id -u)" -eq 0 ] && [ -z "${SNOWMAN_INSTALL_DIR:-}" ] && [ "$INSTALL_DIR" = /bin ]; then
+		INSTALL_DIR=$HOME_DIR/.local/bin
+		mkdir -p "$INSTALL_DIR" || fail "cannot create install directory: $INSTALL_DIR"
+	else
+		fail "cannot write to install directory: $INSTALL_DIR"
+	fi
+else
+	rm -f "$WRITE_TEST"
+fi
+
 umask 077
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/snowman-install.XXXXXXXX") || fail "cannot create a private temporary directory"
 TMP=$TMP_DIR/$TARGET
@@ -85,6 +123,18 @@ fi
 [ -s "$TMP" ] || fail "downloaded file is empty"
 chmod 755 "$TMP" || fail "cannot make downloaded binary executable"
 mv -f "$TMP" "$INSTALL_DIR/snowman" || fail "cannot install binary to $INSTALL_DIR"
+
+if [ "$IS_ANDROID" = false ] && [ "$(id -u)" -eq 0 ]; then
+	OLD_BINARY=$HOME_DIR/.local/bin/snowman
+	if [ "$OLD_BINARY" != "$INSTALL_DIR/snowman" ] && [ -x "$OLD_BINARY" ]; then
+		if OLD_VERSION=$("$OLD_BINARY" --version 2>/dev/null); then
+			case "$OLD_VERSION" in
+				snowman\ *) rm -f "$OLD_BINARY" ;;
+			esac
+		fi
+	fi
+fi
+
 printf 'Installed to %s/snowman\n' "$INSTALL_DIR"
 case ":${PATH:-}:" in
 	*":$INSTALL_DIR:"*) ;;

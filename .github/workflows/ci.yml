@@ -26,6 +26,9 @@ jobs:
       matrix:
         include:
           - goos: linux
+            goarch: amd64
+            name: snowman-linux-amd64
+          - goos: linux
             goarch: arm64
             name: snowman-linux-arm64
           - goos: android

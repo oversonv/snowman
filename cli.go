@@ -266,11 +266,11 @@ func runCLI(argv []string) (exitCode int) {
 	if err != nil {
 		return reportError(appError("io_error", err.Error()))
 	}
-	paths := pathsForHome(home)
+	paths := prepareWritablePaths(pathsForHome(home))
 	if paths.Bin == "" {
 		return reportError(appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
 	}
-	unlock, err := acquireLock(paths.Lock)
+	unlock, err := acquirePathsLock(paths)
 	if err != nil {
 		return reportError(appError("io_error", err.Error()))
 	}
@@ -285,6 +285,11 @@ func runCLI(argv []string) (exitCode int) {
 	settings, err := loadSettings(paths)
 	if err != nil {
 		return reportError(err)
+	}
+	if paths.SystemRoot {
+		if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
+			return reportError(err)
+		}
 	}
 	if strings.HasPrefix(command, "env ") && profile == "" && command != "env install" {
 		if err := ensureProfileClosure(paths, &db, settings); err != nil {

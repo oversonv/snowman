@@ -29,6 +29,93 @@ func TestAndroidPathRequiresAbsoluteTermuxPrefix(t *testing.T) {
 	}
 }
 
+func TestLinuxRootUsesSystemPathsAndFallsBackWhenUnavailable(t *testing.T) {
+	home := t.TempDir()
+	rootPaths := pathsForHomeForPlatformAsRoot(home, "linux", "", true)
+	if rootPaths.Root != "/snow" || rootPaths.Bin != systemBinDirectory() || rootPaths.LegacyRoot != filepath.Join(home, "snow") {
+		t.Fatalf("root Linux paths are incorrect: %#v", rootPaths)
+	}
+	if got := prepareWritablePathsWithAccess(rootPaths, false, false); got.Root != filepath.Join(home, "snow") || got.Bin != filepath.Join(home, ".local", "bin") {
+		t.Fatalf("read-only root filesystem should use home paths: %#v", got)
+	}
+	if got := prepareWritablePathsWithAccess(rootPaths, true, false); got.Root != "/snow" || got.Bin != filepath.Join(home, ".local", "bin") {
+		t.Fatalf("read-only system bin should use the user's bin directory: %#v", got)
+	}
+	userPaths := pathsForHomeForPlatformAsRoot(home, "linux", "", false)
+	if userPaths.Root != filepath.Join(home, "snow") || userPaths.Bin != filepath.Join(home, ".local", "bin") {
+		t.Fatalf("unprivileged Linux paths are incorrect: %#v", userPaths)
+	}
+	termuxPaths := pathsForHomeForPlatformAsRoot(home, "android", "/data/data/com.termux/files/usr", true)
+	if termuxPaths.Root != filepath.Join(home, "snow") || termuxPaths.Bin != "/data/data/com.termux/files/usr/bin" {
+		t.Fatalf("root identity must not change Termux paths: %#v", termuxPaths)
+	}
+}
+
+func TestRootDataAndCommandLinksMigrateFromHome(t *testing.T) {
+	home := t.TempDir()
+	paths := pathsForHomeForPlatformAsRoot(home, "linux", "", true)
+	paths.Root = filepath.Join(t.TempDir(), "system-snow")
+	paths.Store = filepath.Join(paths.Root, "store")
+	paths.Set = filepath.Join(paths.Root, "set")
+	paths.Settings = filepath.Join(paths.Set, "settings.toml")
+	paths.Channels = filepath.Join(paths.Set, "channels.json")
+	paths.Profiles = filepath.Join(paths.Root, "profiles")
+	paths.ProfilesLock = filepath.Join(paths.Profiles, "profiles.lock")
+	paths.CurrentProfile = filepath.Join(paths.Profiles, ".current")
+	paths.Database = filepath.Join(paths.Set, "store.json")
+	paths.Transaction = filepath.Join(paths.Set, "transaction.json")
+	paths.Staging = filepath.Join(paths.Root, "staging")
+	paths.Lock = filepath.Join(paths.Set, "snowman.lock")
+	paths.LegacyRoot = filepath.Join(home, "snow")
+	paths.LegacyBin = filepath.Join(paths.Root, "bin")
+	paths.LegacyLocalBin = filepath.Join(home, ".local", "bin")
+	paths.Bin = filepath.Join(t.TempDir(), "bin")
+
+	dir := "demo-build-1.0"
+	oldEntrypoint := filepath.Join(paths.LegacyRoot, "store", dir, "payload", "bin", "demo")
+	if err := os.MkdirAll(filepath.Dir(oldEntrypoint), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(paths.LegacyRoot, "set"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldEntrypoint, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.LegacyLocalBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(oldEntrypoint, filepath.Join(paths.LegacyLocalBin, "demo")); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, err := acquirePathsLock(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	newEntrypoint := filepath.Join(paths.Store, dir, "payload", "bin", "demo")
+	if _, err := os.Stat(newEntrypoint); err != nil {
+		t.Fatalf("old Snowman data was not moved: %v", err)
+	}
+	pkg := InstalledPackage{Name: "demo", Version: "1.0", Dir: dir, Entrypoints: []string{"payload/bin/demo"}}
+	db := emptyDatabase()
+	db.Packages["demo"] = pkg
+	db.Artifacts[dir] = pkg
+	db.ProfileClosures["default.toml"] = map[string]string{"demo": dir}
+	settings := Settings{ProfileName: "default.toml", Enabled: []string{"demo==1.0"}}
+	if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(paths.Bin, "demo")
+	if target, err := os.Readlink(link); err != nil || target != newEntrypoint {
+		t.Fatalf("command link did not move to the system data root: target=%q err=%v", target, err)
+	}
+	if _, err := os.Lstat(filepath.Join(paths.LegacyLocalBin, "demo")); !os.IsNotExist(err) {
+		t.Fatalf("old user bin link was not removed: %v", err)
+	}
+}
+
 func TestLegacyNixBinLinksMigrateIntoTermuxPathAndRunByName(t *testing.T) {
 	home := t.TempDir()
 	prefix := filepath.Join(t.TempDir(), "termux-prefix")

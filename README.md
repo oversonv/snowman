@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.0.0--beta.2-7c3aed?style=for-the-badge" alt="Snowman 1.0.0 beta.2">
+  <img src="https://img.shields.io/badge/Snowman-1.0.0--beta.3-7c3aed?style=for-the-badge" alt="Snowman 1.0.0 beta.3">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
 </p>
 
@@ -19,17 +19,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.0-beta.2">Release</a> ·
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.0-beta.3">Release</a> ·
   <a href="https://github.com/oversonv/snowman/blob/main/LICENSE">License</a> ·
   <a href="https://github.com/oversonv/snowman/issues">Issues</a>
 </p>
 
 > [!WARNING]
-> **1.0.0-beta** is an early release. It supports ARM64 Linux and Android/Termux. Read the [package compatibility notes](#package-compatibility) before using packages that rely on maintainer scripts.
+> **1.0.0-beta** is an early release. It supports x86_64 and ARM64 Linux, plus ARM64 Android/Termux. Read the [package compatibility notes](#package-compatibility) before using packages that rely on maintainer scripts.
 
 ## Why Snowman?
 
-System package managers own the system. Snowman keeps its package payloads under `$HOME/snow/store` and publishes only the selected profile's commands. It does not install packages into or modify Termux's `dpkg` database.
+System package managers own the system. Snowman keeps package payloads under `/snow/store` for root on Linux and `$HOME/snow/store` for non-root Linux and Termux. It publishes only the selected profile's commands and never modifies Termux's `dpkg` database.
 
 | Capability | What it means |
 |---|---|
@@ -41,14 +41,14 @@ System package managers own the system. Snowman keeps its package payloads under
 
 ## Install
 
-The release includes prebuilt ARM64 binaries for Linux and Android/Termux. Install the beta with:
+The release includes Linux x86_64 and ARM64 binaries, plus an Android/Termux ARM64 binary. Install the beta with:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh \
-  | SNOWMAN_VERSION=v1.0.0-beta.2 sh
+  | SNOWMAN_VERSION=v1.0.0-beta.3 sh
 ```
 
-The installer places the binary in `$PREFIX/bin` on Termux or `$HOME/.local/bin` on Linux. On Linux, add `$HOME/.local/bin` to `PATH` if needed. The installer can also use `wget` when `curl` is unavailable.
+On Termux, the installer places the binary in `$PREFIX/bin` and Snowman data in `$HOME/snow`. On Linux, root installs use `/bin/snowman` and `/snow`; if the system directories are not writable, Snowman falls back to `$HOME/.local/bin` and `$HOME/snow`. Non-root installs use those home directories directly.
 
 Snowman requires the `gpgv` and `xz` executables for signed APT metadata and XZ-compressed package indexes or archives. On Termux, install them with `pkg install gpgv xz` if they are not already present.
 
@@ -139,7 +139,7 @@ $HOME/snow/
     └── <name>/generations/
 ```
 
-On Linux, Snowman publishes enabled command links in `$HOME/.local/bin`, alongside the `snowman` executable. Existing owned links in `$HOME/snow/bin` are migrated there. On Termux, command links are published in `$PREFIX/bin`.
+On Linux, root publishes the binary and enabled command links in `/bin` (or its resolved system bin directory) and stores package data in `/snow`. If those system paths cannot be written, it uses `$HOME/.local/bin` and `$HOME/snow`. Non-root Linux users use the home paths. Existing owned links from the previous `$HOME/.local/bin` and `$HOME/snow/bin` layouts are migrated. On Termux, command links are published in `$PREFIX/bin` and package data remains in `$HOME/snow`.
 
 Snowman reconciles only links it owns; unrelated commands and links are left alone.
 
@@ -168,6 +168,7 @@ go build -o snowman ./cmd/snowman
 Build the release targets from the project root:
 
 ```sh
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o releases/snowman-linux-amd64 ./cmd/snowman
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o releases/snowman-linux-arm64 ./cmd/snowman
 GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o releases/snowman-android-arm64 ./cmd/snowman
 ```
