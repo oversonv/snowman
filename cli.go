@@ -42,43 +42,6 @@ func setCurrentCLIContext(ctx context.Context) {
 	cliContextState.Unlock()
 }
 
-const usage = `usage: snowman [-h] [--version] [--debug] [--profile NAME] <group> <action> [argument]
-
-commands:
-  version
-  env install <repo:name==version>...
-  env remove <name==version|latest>...
-  env list
-  env freeze <name==version>
-  env unfreeze <name==version>
-  env frozen
-  env update <channel>:<package|all>==latest
-  env i <repo:name==version>  alias for install
-  env r <name==version|latest>  alias for remove
-  env u <channel>:<package|all>==latest  alias for update
-  env l  alias for list
-  env f <name==version>  alias for freeze
-  env uf <name==version>  alias for unfreeze
-  env lf  alias for frozen
-  channel install <url>...
-  channel remove <name>...
-  channel list
-  channel fetch <name>
-  profiles list
-  profiles install <name>
-  profiles remove <name>
-  profiles generations <name>
-  profiles rollback <name> <generation-id>
-  profiles update [name]
-
-options:
-  --profile NAME  target an environment profile (env commands; default: current)
-
-flags:
-  -h, --help      show this message and exit
-  --version       show version and exit
-  --debug         write diagnostic details to ~/snow/logs/debug.log`
-
 var commandArgumentCounts = map[string]int{
 	"env install": 1, "env remove": 1, "env list": 0, "env freeze": 1, "env unfreeze": 1, "env frozen": 0, "env update": 1,
 	"channel install": 1, "channel remove": 1, "channel list": 0, "channel fetch": 1,
@@ -114,7 +77,7 @@ func parseArguments(argv []string) (cliOptions, error) {
 			options.profile = argv[i+1]
 			i++
 		case "-h", "--help":
-			fmt.Println(usage)
+			renderUsage(os.Stdout)
 			options.handled = true
 			return options, nil
 		case "--version":
@@ -164,8 +127,12 @@ func runCLI(argv []string) (exitCode int) {
 	}
 	positional, profile := options.positional, options.profile
 	if len(positional) == 0 {
-		fmt.Fprintln(os.Stderr, usage)
+		renderUsage(os.Stderr)
 		return 2
+	}
+	if len(positional) == 1 && positional[0] == "help" {
+		renderUsage(os.Stdout)
+		return 0
 	}
 	if len(positional) == 1 && positional[0] == "version" {
 		if err := renderVersion(os.Stdout); err != nil {

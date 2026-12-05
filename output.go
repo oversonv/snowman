@@ -16,6 +16,10 @@ const resetColor = "\033[0m"
 
 const (
 	colorProgressWhite   = "37"
+	colorUsageBlue       = "38;2;64;126;214"
+	colorUsageBlueBold   = "1;38;2;64;126;214"
+	colorUsageWhiteBold  = "1;97"
+	colorUsageLightGray  = "38;2;180;186;196"
 	progressTickInterval = 200 * time.Millisecond
 )
 
@@ -414,4 +418,121 @@ func reportError(err error) int {
 		return 2
 	}
 	return 1
+}
+
+type usageEntry struct {
+	name string
+	args string
+	desc string
+}
+
+func styleUsage(value, color string, colored bool) string {
+	if !colored || value == "" {
+		return value
+	}
+	return "\033[" + color + "m" + value + resetColor
+}
+
+func formatUsageLine(name, args, desc string, padWidth int, colored bool) string {
+	var b strings.Builder
+	b.WriteString("  ")
+	b.WriteString(styleUsage(name, colorUsageWhiteBold, colored))
+	plainLen := len(name)
+	if args != "" {
+		b.WriteByte(' ')
+		b.WriteString(styleUsage(args, colorUsageBlue, colored))
+		plainLen += 1 + len(args)
+	}
+	if desc != "" {
+		gap := 2
+		if padWidth > plainLen {
+			gap = padWidth - plainLen
+		}
+		b.WriteString(strings.Repeat(" ", gap))
+		b.WriteString(styleUsage(desc, colorUsageLightGray, colored))
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
+func formatUsage(colored bool) string {
+	var b strings.Builder
+
+	b.WriteString(styleUsage("Usage:", colorUsageBlueBold, colored))
+	b.WriteByte(' ')
+	b.WriteString(styleUsage("snowman", colorUsageWhiteBold, colored))
+	b.WriteByte(' ')
+	b.WriteString(styleUsage("[-h] [--version] [--debug] [--profile NAME]", colorUsageLightGray, colored))
+	b.WriteByte(' ')
+	b.WriteString(styleUsage("<group> <action> [argument]", colorUsageBlue, colored))
+	b.WriteString("\n\n")
+
+	commands := []usageEntry{
+		{name: "help"},
+		{name: "version"},
+		{name: "env install", args: "<repo:name==version>..."},
+		{name: "env remove", args: "<name==version|latest>..."},
+		{name: "env list"},
+		{name: "env freeze", args: "<name==version>"},
+		{name: "env unfreeze", args: "<name==version>"},
+		{name: "env frozen"},
+		{name: "env update", args: "<channel>:<package|all>==latest"},
+		{name: "channel install", args: "<url>..."},
+		{name: "channel remove", args: "<name>..."},
+		{name: "channel list"},
+		{name: "channel fetch", args: "<name>"},
+		{name: "profiles list"},
+		{name: "profiles install", args: "<name>"},
+		{name: "profiles remove", args: "<name>"},
+		{name: "profiles generations", args: "<name>"},
+		{name: "profiles rollback", args: "<name> <generation-id>"},
+		{name: "profiles update", args: "[name]"},
+	}
+
+	b.WriteString(styleUsage("Commands:", colorUsageBlueBold, colored))
+	b.WriteByte('\n')
+	for _, entry := range commands {
+		b.WriteString(formatUsageLine(entry.name, entry.args, "", 0, colored))
+	}
+	b.WriteByte('\n')
+
+	aliases := []usageEntry{
+		{name: "env i", args: "<repo:name==version>", desc: "alias for install"},
+		{name: "env r", args: "<name==version|latest>", desc: "alias for remove"},
+		{name: "env u", args: "<channel>:<package|all>==latest", desc: "alias for update"},
+		{name: "env l", desc: "alias for list"},
+		{name: "env f", args: "<name==version>", desc: "alias for freeze"},
+		{name: "env uf", args: "<name==version>", desc: "alias for unfreeze"},
+		{name: "env lf", desc: "alias for frozen"},
+	}
+
+	b.WriteString(styleUsage("Aliases:", colorUsageBlueBold, colored))
+	b.WriteByte('\n')
+	for _, entry := range aliases {
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 39, colored))
+	}
+	b.WriteByte('\n')
+
+	b.WriteString(styleUsage("Options:", colorUsageBlueBold, colored))
+	b.WriteByte('\n')
+	b.WriteString(formatUsageLine("--profile", "NAME", "target an environment profile (env commands; default: current)", 16, colored))
+	b.WriteByte('\n')
+
+	flags := []usageEntry{
+		{name: "-h, --help", desc: "show this message and exit"},
+		{name: "--version", desc: "show version and exit"},
+		{name: "--debug", desc: "write diagnostic details to ~/snow/logs/debug.log"},
+	}
+
+	b.WriteString(styleUsage("Flags:", colorUsageBlueBold, colored))
+	b.WriteByte('\n')
+	for _, entry := range flags {
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 16, colored))
+	}
+
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func renderUsage(file *os.File) {
+	fmt.Fprintln(file, formatUsage(terminalColorsEnabled(file)))
 }
