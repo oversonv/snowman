@@ -329,7 +329,11 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 			}
 		}
 		if err := verifyStoredPackage(paths, pkg); err != nil {
-			return wrapAppError("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, err)
+			if !allowMissing {
+				return wrapAppError("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, err)
+			}
+			// Package installation can repair an existing but corrupted artifact.
+			// Keep its metadata in the plan so the resolver can fetch and replace it.
 		}
 		packages[key] = pkg
 	}

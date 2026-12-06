@@ -368,7 +368,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := setUpdate(paths); err != nil {
-		t.Fatal(err)
+		t.Fatalf("set update failed: %T %#v", err, err)
 	}
 	db, err = loadDatabase(paths.Database)
 	if err != nil {
@@ -1249,7 +1249,19 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 		path := filepath.Join(paths.Bin, "neofetch")
 		_, err := os.Lstat(path)
 		if want && err != nil {
-			t.Fatalf("enabled package command link is missing: %v", err)
+			settings, settingsErr := loadSettings(paths)
+			db, databaseErr := loadDatabase(paths.Database)
+			launcher := ""
+			entrypoint := ""
+			if settingsErr == nil && databaseErr == nil {
+				if pkg, ok := currentProfileDatabase(t, paths, db).Packages["neofetch"]; ok {
+					launcher, _ = profileLauncherPath(paths, settings.ProfileName, settings.GenerationID, "neofetch")
+					entrypoint = filepath.Join(paths.Store, pkg.Dir, "payload", "bin", "neofetch")
+				}
+			}
+			_, launcherErr := os.Stat(launcher)
+			_, entrypointErr := os.Stat(entrypoint)
+			t.Fatalf("enabled package command link is missing: link=%v launcher=%s (%v) entrypoint=%s (%v) settings=%v database=%v", err, launcher, launcherErr, entrypoint, entrypointErr, settingsErr, databaseErr)
 		}
 		if !want && !os.IsNotExist(err) {
 			t.Fatalf("disabled package command link still exists: %v", err)
@@ -1362,8 +1374,19 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	if err := envRemoveForProfileWithProgress(paths, "shared==1.0.0", "work", nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
+		t.Fatalf("Store artifact was removed while retained generations still reference it: %v", err)
+	}
+	for _, profile := range []string{"default", "work"} {
+		if _, err := pruneProfileGenerations(paths, profile, 1); err != nil {
+			t.Fatalf("prune %s generations: %v", profile, err)
+		}
+	}
+	if err := runStoreGC(paths, db, false); err != nil {
+		t.Fatalf("collect Store after pruning generations: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(paths.Store, dir)); !os.IsNotExist(err) {
-		t.Fatalf("Store artifact remains after all profiles removed it: %v", err)
+		t.Fatalf("Store artifact remains after all profile history was pruned: %v", err)
 	}
 }
 
