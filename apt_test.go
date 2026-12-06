@@ -32,13 +32,13 @@ func gzipBytes(t *testing.T, raw []byte) []byte {
 }
 
 var (
-	aptTestKeyOnce    sync.Once
-	aptTestKeyGPG     string
-	aptTestKeyHome    string
-	aptTestKeyring    string
-	aptTestKeyErr     error
-	aptTestSignMu     sync.Mutex
-	aptTestSignSeq    int64
+	aptTestKeyOnce sync.Once
+	aptTestKeyGPG  string
+	aptTestKeyHome string
+	aptTestKeyring string
+	aptTestKeyErr  error
+	aptTestSignMu  sync.Mutex
+	aptTestSignSeq int64
 )
 
 func signAPTTestRelease(t *testing.T, release []byte) []byte {
