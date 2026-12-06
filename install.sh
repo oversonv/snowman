@@ -7,9 +7,47 @@ REPOSITORY=${SNOWMAN_REPOSITORY:-oversonv/snowman}
 HOME_DIR=${HOME:-/root}
 
 fail() {
-	printf 'snowman installer: %s\n' "$*" >&2
+	printf 'error: %s\n' "$*" >&2
 	exit 1
 }
+
+if [ -t 2 ]; then
+	ESC=$(printf '\033')
+	BOLD="${ESC}[1m"
+	DIM="${ESC}[2m"
+	CYAN="${ESC}[36m"
+	GREEN="${ESC}[32m"
+	YELLOW="${ESC}[33m"
+	RESET="${ESC}[0m"
+	CLEAR=$(printf '\033[2K\r')
+	HIDE_CURSOR="${ESC}[?25l"
+	SHOW_CURSOR="${ESC}[?25h"
+else
+	BOLD=''
+	DIM=''
+	CYAN=''
+	GREEN=''
+	YELLOW=''
+	RESET=''
+	CLEAR=''
+	HIDE_CURSOR=''
+	SHOW_CURSOR=''
+fi
+
+TMP_DIR=''
+DOWNLOAD_PID=''
+cleanup() {
+	if [ -n "$DOWNLOAD_PID" ]; then
+		kill "$DOWNLOAD_PID" 2>/dev/null || true
+		wait "$DOWNLOAD_PID" 2>/dev/null || true
+	fi
+	if [ -n "$TMP_DIR" ]; then
+		rm -rf "$TMP_DIR"
+	fi
+	printf '%s%s' "$CLEAR" "$SHOW_CURSOR" >&2
+}
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
 
 can_write_to() {
 	directory=$1
@@ -39,6 +77,7 @@ if [ "$IS_ANDROID" = true ]; then
 		*) fail "unsupported Android architecture: $MACHINE; Android builds support ARM64 only" ;;
 	esac
 	DEFAULT_INSTALL_DIR=$PREFIX/bin
+	PLATFORM=Android/$MACHINE
 else
 	case "$MACHINE" in
 		aarch64|arm64) TARGET=snowman-linux-arm64 ;;
@@ -50,6 +89,7 @@ else
 	else
 		DEFAULT_INSTALL_DIR=$HOME_DIR/.local/bin
 	fi
+	PLATFORM=Linux/$MACHINE
 fi
 
 INSTALL_DIR=${SNOWMAN_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}
@@ -83,10 +123,9 @@ fi
 umask 077
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/snowman-install.XXXXXXXX") || fail "cannot create a private temporary directory"
 TMP=$TMP_DIR/$TARGET
-trap 'rm -rf "$TMP_DIR"' 0
-trap 'exit 1' HUP INT TERM
 
-printf 'Installing Snowman %s for %s...\n' "$VERSION" "$TARGET"
+printf '%s❄ Snowman %s%s\n' "$BOLD" "$VERSION" "$RESET" >&2
+printf '%s%s · %s%s\n\n' "$DIM" "$PLATFORM" "$INSTALL_DIR" "$RESET" >&2
 
 download() {
 	if command -v curl >/dev/null 2>&1; then
@@ -96,27 +135,39 @@ download() {
 	fi
 }
 
-if [ -t 1 ]; then
+if [ -t 2 ]; then
+	printf '%s' "$HIDE_CURSOR" >&2
 	download &
 	DOWNLOAD_PID=$!
 	INDEX=0
 	while kill -0 "$DOWNLOAD_PID" 2>/dev/null; do
-		case $((INDEX % 3)) in
-			0) FRAME='|' ;;
-			1) FRAME='/' ;;
-			*) FRAME='-' ;;
+		case $((INDEX % 10)) in
+			0) FRAME='⠋' ;;
+			1) FRAME='⠙' ;;
+			2) FRAME='⠹' ;;
+			3) FRAME='⠸' ;;
+			4) FRAME='⠼' ;;
+			5) FRAME='⠴' ;;
+			6) FRAME='⠦' ;;
+			7) FRAME='⠧' ;;
+			8) FRAME='⠇' ;;
+			*) FRAME='⠏' ;;
 		esac
-		printf '\r  %s Downloading binary' "$FRAME" >&2
+		printf '%s%s%s%s Downloading %s' "$CLEAR" "$CYAN" "$FRAME" "$RESET" "$TARGET" >&2
 		INDEX=$((INDEX + 1))
 		sleep 0.1
 	done
 	if wait "$DOWNLOAD_PID"; then
-		printf '\r\033[2K' >&2
+		DOWNLOAD_PID=''
+		printf '%s%s✓%s Downloaded %s\n' "$CLEAR" "$GREEN" "$RESET" "$TARGET" >&2
 	else
-		printf '\r\033[2K' >&2
+		DOWNLOAD_PID=''
+		printf '%s' "$CLEAR" >&2
 		fail "download failed: $URL"
 	fi
+	printf '%s' "$SHOW_CURSOR" >&2
 else
+	printf 'Downloading %s\n' "$TARGET" >&2
 	download || fail "download failed: $URL"
 fi
 
@@ -135,8 +186,8 @@ if [ "$IS_ANDROID" = false ] && [ "$(id -u)" -eq 0 ]; then
 	fi
 fi
 
-printf 'Installed to %s/snowman\n' "$INSTALL_DIR"
+printf '%s✓%s Installed to %s\n' "$GREEN" "$RESET" "$INSTALL_DIR/snowman" >&2
 case ":${PATH:-}:" in
 	*":$INSTALL_DIR:"*) ;;
-	*) printf 'Add this directory to PATH: %s\n' "$INSTALL_DIR" ;;
+	*) printf '%s!%s Add %s to PATH\n' "$YELLOW" "$RESET" "$INSTALL_DIR" >&2 ;;
 esac
