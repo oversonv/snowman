@@ -1,50 +1,19 @@
 package snowman
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/oversonv/snowman/internal/domain"
 )
 
-type PackageFilesReport struct {
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	StoreDir    string   `json:"store_dir"`
-	Entrypoints []string `json:"entrypoints"`
-	Files       []string `json:"files"`
-}
-
-type PackageOwnerMatch struct {
-	Query           string `json:"query"`
-	Package         string `json:"package"`
-	Version         string `json:"version"`
-	Entrypoint      string `json:"entrypoint,omitempty"`
-	MatchedFile     string `json:"matched_file"`
-	Launcher        string `json:"launcher,omitempty"`
-	ProfileLauncher string `json:"profile_launcher,omitempty"`
-	Profile         string `json:"profile"`
-}
-
-type PackageWhyReport struct {
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Explicit    bool     `json:"explicit"`
-	DeclaredBy  []string `json:"declared_by"`
-	DependsOn   []string `json:"depends_on"`
-	ProfileName string   `json:"profile"`
-}
-
-func renderJSONOutput(value any) error {
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(value); err != nil {
-		return appError("io_error", err.Error())
-	}
-	return nil
-}
+type (
+	PackageFilesReport = domain.PackageFilesReport
+	PackageOwnerMatch  = domain.PackageOwnerMatch
+	PackageWhyReport   = domain.PackageWhyReport
+)
 
 func inspectInstalledPackageFiles(paths AppPaths, settings Settings, db Database, spec string) (PackageFilesReport, error) {
 	name, version, err := parseFreezeSpec(spec)
@@ -152,7 +121,7 @@ func inspectPackageReverseDependencies(settings Settings, db Database, spec stri
 
 	explicit := false
 	for _, enabledSpec := range settings.Enabled {
-		eName, _, parseErr := parsePackageVersion(enabledSpec)
+		eName, _, parseErr := parseStoredPackageVersion(enabledSpec)
 		if parseErr == nil && normalizePackageName(eName) == targetKey {
 			explicit = true
 			break
@@ -171,7 +140,7 @@ func inspectPackageReverseDependencies(settings Settings, db Database, spec stri
 			}
 			for _, alt := range alts {
 				if normalizePackageName(alt[0]) == targetKey {
-					requiredBy = append(requiredBy, candidate.Name+"=="+candidate.Version)
+					requiredBy = append(requiredBy, formatPackageVersion(candidate.Name, candidate.Version))
 					break
 				}
 			}
@@ -189,57 +158,6 @@ func inspectPackageReverseDependencies(settings Settings, db Database, spec stri
 		DependsOn:   deps,
 		ProfileName: strings.TrimSuffix(settings.ProfileName, ".toml"),
 	}, nil
-}
-
-func renderPackageFilesReport(report PackageFilesReport) {
-	colored := uvColorsEnabled()
-	fmt.Printf("%s %s (%s)\n",
-		styleUsage(report.Name, colorUsageWhiteBold, colored),
-		styleUsage(report.Version, colorUsageBlue, colored),
-		styleUsage(report.StoreDir, colorUsageLightGray, colored),
-	)
-	for _, f := range report.Files {
-		fmt.Printf("  %s\n", styleUsage(f, colorUsageLightGray, colored))
-	}
-}
-
-func renderPackageOwnerMatches(matches []PackageOwnerMatch) {
-	colored := uvColorsEnabled()
-	for _, m := range matches {
-		fmt.Printf("%s is owned by %s==%s (profile: %s)\n",
-			styleUsage(m.Query, colorUsageWhiteBold, colored),
-			styleUsage(m.Package, colorUsageBlueBold, colored),
-			styleUsage(m.Version, colorUsageBlue, colored),
-			styleUsage(m.Profile, colorUsageLightGray, colored),
-		)
-		fmt.Printf("  %s\n", styleUsage(m.MatchedFile, colorUsageLightGray, colored))
-		if m.Launcher != "" {
-			fmt.Printf("  launcher: %s\n", styleUsage(m.Launcher, colorUsageLightGray, colored))
-		}
-		if m.ProfileLauncher != "" {
-			fmt.Printf("  profile launcher: %s\n", styleUsage(m.ProfileLauncher, colorUsageLightGray, colored))
-		}
-	}
-}
-
-func renderPackageWhyReport(report PackageWhyReport) {
-	colored := uvColorsEnabled()
-	fmt.Printf("%s==%s (profile: %s)\n",
-		styleUsage(report.Name, colorUsageWhiteBold, colored),
-		styleUsage(report.Version, colorUsageBlue, colored),
-		styleUsage(report.ProfileName, colorUsageLightGray, colored),
-	)
-	if report.Explicit {
-		fmt.Printf("  %s\n", styleUsage("explicitly requested in profile", colorUsageBlue, colored))
-	}
-	if len(report.DeclaredBy) > 0 {
-		fmt.Printf("  %s %s\n", styleUsage("declares dependency on:", colorUsageBlueBold, colored), strings.Join(report.DeclaredBy, ", "))
-	} else if !report.Explicit {
-		fmt.Printf("  %s\n", styleUsage("no installed packages declare a dependency on it", colorUsageLightGray, colored))
-	}
-	if len(report.DependsOn) > 0 {
-		fmt.Printf("  %s %s\n", styleUsage("depends on:", colorUsageBlueBold, colored), strings.Join(report.DependsOn, ", "))
-	}
 }
 
 func validShellName(shell string) bool {

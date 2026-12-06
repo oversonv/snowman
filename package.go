@@ -13,31 +13,16 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/domain"
 	"github.com/pelletier/go-toml/v2"
 )
 
 var sha256HexPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
 
-type PackageManifest struct {
-	Name         string
-	Version      string
-	Platform     string
-	Architecture string
-	Dependencies []string
-	Entrypoints  []string
-}
-
-type PackageArtifact struct {
-	Manifest      PackageManifest
-	Raw           []byte
-	Hash          string
-	ManifestHash  string
-	ChecksumsHash string
-	Files         []string
-	Modes         map[string]uint32
-	Source        string
-	InstalledSize int64
-}
+type (
+	PackageManifest = domain.PackageManifest
+	PackageArtifact = domain.PackageArtifact
+)
 
 type packageTOMLDocument struct {
 	Package *struct {
@@ -424,10 +409,6 @@ func safeArchivePath(name string) bool {
 	}
 	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(name)))
 	return clean == name && !strings.HasPrefix(clean, "../")
-}
-func pathWithin(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 func sortStrings(values []string)   { sort.Strings(values) }
 func packageHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }

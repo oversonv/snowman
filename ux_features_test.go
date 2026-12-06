@@ -10,7 +10,7 @@ import (
 
 func TestUserMessageIncludesDetail(t *testing.T) {
 	err := appError("unknown_flag", "--bogus").(*applicationError)
-	msg := err.userMessage()
+	msg := err.UserMessage()
 	if !strings.Contains(msg, "--bogus") {
 		t.Fatalf("userMessage() = %q, want it to include detail --bogus", msg)
 	}
@@ -21,13 +21,22 @@ func TestSimplifiedSpecParsers(t *testing.T) {
 	if err != nil || repo != "" || name != "neofetch" || ver != "latest" {
 		t.Fatalf("parseInstallSpec(neofetch) = (%q,%q,%q,%v)", repo, name, ver, err)
 	}
-	repo, name, ver, err = parseInstallSpec("termux:neofetch")
+	repo, name, ver, err = parseInstallSpec("termux#neofetch")
 	if err != nil || repo != "termux" || name != "neofetch" || ver != "latest" {
-		t.Fatalf("parseInstallSpec(termux:neofetch) = (%q,%q,%q,%v)", repo, name, ver, err)
+		t.Fatalf("parseInstallSpec(termux#neofetch) = (%q,%q,%q,%v)", repo, name, ver, err)
 	}
-	repo, name, ver, err = parseInstallSpec("neofetch==7.1.0")
+	repo, name, ver, err = parseInstallSpec("termux#neofetch#latest")
+	if err != nil || repo != "termux" || name != "neofetch" || ver != "latest" {
+		t.Fatalf("parseInstallSpec(termux#neofetch#latest) = (%q,%q,%q,%v)", repo, name, ver, err)
+	}
+	repo, name, ver, err = parseInstallSpec("neofetch#7.1.0")
 	if err != nil || repo != "" || name != "neofetch" || ver != "7.1.0" {
-		t.Fatalf("parseInstallSpec(neofetch==7.1.0) = (%q,%q,%q,%v)", repo, name, ver, err)
+		t.Fatalf("parseInstallSpec(neofetch#7.1.0) = (%q,%q,%q,%v)", repo, name, ver, err)
+	}
+
+	name, ver, err = parseStoredPackageVersion("neofetch==7.1.0")
+	if err != nil || name != "neofetch" || ver != "7.1.0" || formatPackageVersion(name, ver) != "neofetch#7.1.0" {
+		t.Fatalf("legacy stored spec was not normalized: (%q,%q,%v)", name, ver, err)
 	}
 
 	rName, rVer, err := parseRemoveSpec("neofetch")

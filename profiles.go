@@ -1,7 +1,6 @@
 package snowman
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -353,29 +352,6 @@ func rollbackProfileWithPlan(paths AppPaths, name, id string, onPlan func([]Pack
 	return commitPackagePlan(paths, db, plan, settings, newSettings, active, newActive, false)
 }
 
-func renderProfileGenerations(paths AppPaths, name string) error {
-	generations, current, err := listProfileGenerations(paths, name)
-	if err != nil {
-		return err
-	}
-	if len(generations) == 0 {
-		fmt.Println(uvText("No generations."))
-		return nil
-	}
-	for index, generation := range generations {
-		marker := ""
-		if generation.ID == current {
-			marker = " " + "(current)"
-		}
-		rootLabel := "roots"
-		if len(generation.Enabled) == 1 {
-			rootLabel = "root"
-		}
-		fmt.Printf("%s  %s  %s  %s %s%s\n", uvAccent(fmt.Sprintf("%3d", index+1)), uvText(generation.ID), uvDim(generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST")), uvText(fmt.Sprintf("%d", len(generation.Enabled))), uvDim(rootLabel), uvAccent(marker))
-	}
-	return nil
-}
-
 func removeProfile(paths AppPaths, name string) error {
 	if err := ensureConfiguration(paths); err != nil {
 		return err
@@ -556,32 +532,5 @@ func removeProfile(paths AppPaths, name string) error {
 	_ = os.Remove(generationDir)
 	_ = os.Remove(filepath.Dir(generationDir))
 	syncDirectory(paths.Profiles)
-	return nil
-}
-
-func renderProfiles(paths AppPaths) error {
-	profiles, defaultProfile, currentProfile, err := listProfiles(paths)
-	if err != nil {
-		return err
-	}
-	if len(profiles) == 0 {
-		fmt.Println(uvDim("No profiles."))
-		return nil
-	}
-	for _, filename := range profiles {
-		name := strings.TrimSuffix(filename, ".toml")
-		markers := []string{}
-		if filename == currentProfile {
-			markers = append(markers, "active")
-		}
-		if filename == defaultProfile {
-			markers = append(markers, "default")
-		}
-		if len(markers) > 0 {
-			fmt.Printf("%s %s\n", uvText(name), uvAccent("("+strings.Join(markers, ", ")+")"))
-		} else {
-			fmt.Println(uvText(name))
-		}
-	}
 	return nil
 }

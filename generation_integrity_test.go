@@ -22,12 +22,12 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(profilePath, []byte(encodeProfileTOML([]string{"demo==1.0.0", "tool==1.0.0"})), 0o644); err != nil {
+	if err := os.WriteFile(profilePath, []byte(encodeProfileTOML([]string{"demo#1.0.0", "tool#1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	demo := writeIntegrityFixturePackage(t, paths, "demo")
 	tool := writeIntegrityFixturePackage(t, paths, "tool")
-	settings := Settings{ProfileName: "default.toml", Enabled: []string{"demo==1.0.0", "tool==1.0.0"}}
+	settings := Settings{ProfileName: "default.toml", Enabled: []string{"demo#1.0.0", "tool#1.0.0"}}
 	db := emptyDatabase()
 	db.Artifacts[demo.Dir], db.Artifacts[tool.Dir] = demo, tool
 	db.ProfileClosures[settings.ProfileName] = map[string]string{"demo": demo.Dir, "tool": tool.Dir}
@@ -48,7 +48,7 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 	}
 	settings.GenerationID = generation.ID
 	db.ProfileClosures[settings.ProfileName] = map[string]string{"tool": tool.Dir}
-	settings.Enabled = []string{"tool==1.0.0"}
+	settings.Enabled = []string{"tool#1.0.0"}
 	if err := ensureProfileClosure(paths, &db, settings); err == nil {
 		t.Fatal("profile spec and closure drifted from the active immutable generation without rejection")
 	} else {

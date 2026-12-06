@@ -1,4 +1,4 @@
-package snowman
+package apt
 
 import (
 	"os"

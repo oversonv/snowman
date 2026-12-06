@@ -1,7 +1,9 @@
 package snowman
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
 )
 
 const resetColor = "\033[0m"
@@ -48,7 +53,7 @@ func uvDim(value string) string {
 }
 
 func uvPackageRef(name, version string) string {
-	return fmt.Sprintf("%s==%s", name, uvDim(version))
+	return fmt.Sprintf("%s#%s", name, uvDim(version))
 }
 
 func uvPackageChange(action string, pkg InstalledPackage) string {
@@ -222,12 +227,7 @@ func (progress *operationProgress) stopWithResult(result progressResult) {
 	<-progress.done
 }
 
-type PackageTransactionItem struct {
-	Package       InstalledPackage
-	DownloadSize  int64
-	InstalledSize int64
-	Action        string
-}
+type PackageTransactionItem = domain.PackageTransactionItem
 
 func renderResolved(count int, elapsed time.Duration) {
 	renderResolvedTo(os.Stdout, count, elapsed)
@@ -367,7 +367,7 @@ func renderActionSuccess(action, subject, detail string) {
 
 func renderPackageListing(lines []string) {
 	for _, line := range lines {
-		parts := strings.SplitN(line, "==", 2)
+		parts := strings.SplitN(line, "#", 2)
 		if len(parts) != 2 {
 			fmt.Println(uvText(line))
 			continue
@@ -378,7 +378,7 @@ func renderPackageListing(lines []string) {
 			fmt.Println(uvPackageRef(name, parts[1]))
 			continue
 		}
-		fmt.Printf("%s==%s", name, uvDim(rest[0]))
+		fmt.Printf("%s#%s", name, uvDim(rest[0]))
 		if len(rest) > 1 {
 			fmt.Printf(" %s", uvDim(strings.Join(rest[1:], " ")))
 		}
@@ -425,16 +425,16 @@ func reportError(err error) int {
 		fmt.Fprintln(os.Stderr, uvText("Interrupted."))
 		return 130
 	}
-	var appErr *applicationError
-	if !errors.As(err, &appErr) {
-		appErr = &applicationError{code: "internal_error"}
+	appErr, ok := apperrors.As(err)
+	if !ok {
+		appErr = &apperrors.AppError{Code: "internal_error"}
 	}
 	if terminalColorsEnabled(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "\033[38;2;64;126;214merror\033[0m: %s\n", appErr.userMessage())
+		fmt.Fprintf(os.Stderr, "\033[38;2;64;126;214merror\033[0m: %s\n", appErr.UserMessage())
 	} else {
-		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.userMessage())
+		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.UserMessage())
 	}
-	if usageErrorCodes[appErr.code] {
+	if apperrors.IsUsageCode(appErr.Code) {
 		if terminalColorsEnabled(os.Stderr) {
 			fmt.Fprintf(os.Stderr, "\033[%smhint: run 'snowman help' for usage%s\n", colorUsageLightGray, resetColor)
 		} else {
@@ -498,19 +498,19 @@ func formatUsage(colored bool) string {
 		{name: "doctor"},
 		{name: "clean"},
 		{name: "completion", args: "<bash|zsh|fish>"},
-		{name: "env install", args: "[repo:]<name>[==version]..."},
-		{name: "env remove", args: "<name>[==version|latest]..."},
+		{name: "env install", args: "[channel#]<name>[#version]..."},
+		{name: "env remove", args: "<name>[#version|latest]..."},
 		{name: "env list"},
 		{name: "env search", args: "[--installed] [query...]"},
 		{name: "env shellenv", args: "<bash|zsh|fish>"},
-		{name: "env info", args: "[repo:]<name>[==version]"},
-		{name: "env files", args: "<name>[==version]"},
+		{name: "env info", args: "[channel#]<name>[#version]"},
+		{name: "env files", args: "<name>[#version]"},
 		{name: "env owns", args: "<command|path>"},
-		{name: "env why", args: "<name>[==version]"},
-		{name: "env freeze", args: "<name>[==version]"},
-		{name: "env unfreeze", args: "<name>[==version]"},
+		{name: "env why", args: "<name>[#version]"},
+		{name: "env freeze", args: "<name>[#version]"},
+		{name: "env unfreeze", args: "<name>[#version]"},
 		{name: "env frozen"},
-		{name: "env update", args: "[channel:][package|all][==latest]"},
+		{name: "env update", args: "[channel#][package|all][#latest]"},
 		{name: "channel install", args: "[--keyring path] <url>..."},
 		{name: "channel remove", args: "<name>..."},
 		{name: "channel list"},
@@ -596,19 +596,19 @@ func formatGroupUsage(topic string, colored bool) string {
 	switch group {
 	case "env":
 		entries = []usageEntry{
-			{name: "env install", args: "[repo:]<name>[==version]..."},
-			{name: "env remove", args: "<name>[==version|latest]..."},
+			{name: "env install", args: "[channel#]<name>[#version]..."},
+			{name: "env remove", args: "<name>[#version|latest]..."},
 			{name: "env list"},
 			{name: "env search", args: "[--installed] [query...]"},
 			{name: "env shellenv", args: "<bash|zsh|fish>"},
-			{name: "env info", args: "[repo:]<name>[==version]"},
-			{name: "env files", args: "<name>[==version]"},
+			{name: "env info", args: "[channel#]<name>[#version]"},
+			{name: "env files", args: "<name>[#version]"},
 			{name: "env owns", args: "<command|path>"},
-			{name: "env why", args: "<name>[==version]"},
-			{name: "env freeze", args: "<name>[==version]"},
-			{name: "env unfreeze", args: "<name>[==version]"},
+			{name: "env why", args: "<name>[#version]"},
+			{name: "env freeze", args: "<name>[#version]"},
+			{name: "env unfreeze", args: "<name>[#version]"},
 			{name: "env frozen"},
-			{name: "env update", args: "[channel:][package|all][==latest]"},
+			{name: "env update", args: "[channel#][package|all][#latest]"},
 		}
 	case "channel":
 		entries = []usageEntry{
@@ -723,4 +723,186 @@ func renderPackageInfo(info PackageInfo) {
 			fmt.Printf("  %s\n", styleUsage(strings.TrimSpace(line), colorUsageLightGray, colored))
 		}
 	}
+}
+
+func isInteractiveFile(file *os.File) bool {
+	if file == nil {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func confirmTransactionChanges(changes []PackageTransactionItem, opts ExecutionOptions) error {
+	if opts.DryRun {
+		return nil
+	}
+	if opts.Yes || len(changes) == 0 || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
+		return nil
+	}
+	if opts.StopProgress != nil {
+		opts.StopProgress()
+	}
+	for _, item := range changes {
+		fmt.Println(uvPackageChange(item.Action, item.Package))
+	}
+	if dl := totalDownloadSize(changes); dl > 0 {
+		fmt.Printf("%s %s\n", uvDim("Download size:"), uvText(formatHumanBytes(dl)))
+	}
+	fmt.Printf("%s ", uvAccent("Proceed? [Y/n]"))
+	reader := bufio.NewReader(os.Stdin)
+	line, _ := reader.ReadString('\n')
+	answer := strings.ToLower(strings.TrimSpace(line))
+	if answer != "" && answer != "y" && answer != "yes" {
+		return appError("operation_cancelled", "aborted by user")
+	}
+	return nil
+}
+
+func renderJSONOutput(value any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(value); err != nil {
+		return appError("io_error", err.Error())
+	}
+	return nil
+}
+
+func renderPackageFilesReport(report PackageFilesReport) {
+	colored := uvColorsEnabled()
+	fmt.Printf("%s %s (%s)\n",
+		styleUsage(report.Name, colorUsageWhiteBold, colored),
+		styleUsage(report.Version, colorUsageBlue, colored),
+		styleUsage(report.StoreDir, colorUsageLightGray, colored),
+	)
+	for _, f := range report.Files {
+		fmt.Printf("  %s\n", styleUsage(f, colorUsageLightGray, colored))
+	}
+}
+
+func renderPackageOwnerMatches(matches []PackageOwnerMatch) {
+	colored := uvColorsEnabled()
+	for _, m := range matches {
+		fmt.Printf("%s is owned by %s==%s (profile: %s)\n",
+			styleUsage(m.Query, colorUsageWhiteBold, colored),
+			styleUsage(m.Package, colorUsageBlueBold, colored),
+			styleUsage(m.Version, colorUsageBlue, colored),
+			styleUsage(m.Profile, colorUsageLightGray, colored),
+		)
+		fmt.Printf("  %s\n", styleUsage(m.MatchedFile, colorUsageLightGray, colored))
+		if m.Launcher != "" {
+			fmt.Printf("  launcher: %s\n", styleUsage(m.Launcher, colorUsageLightGray, colored))
+		}
+		if m.ProfileLauncher != "" {
+			fmt.Printf("  profile launcher: %s\n", styleUsage(m.ProfileLauncher, colorUsageLightGray, colored))
+		}
+	}
+}
+
+func renderPackageWhyReport(report PackageWhyReport) {
+	colored := uvColorsEnabled()
+	fmt.Printf("%s==%s (profile: %s)\n",
+		styleUsage(report.Name, colorUsageWhiteBold, colored),
+		styleUsage(report.Version, colorUsageBlue, colored),
+		styleUsage(report.ProfileName, colorUsageLightGray, colored),
+	)
+	if report.Explicit {
+		fmt.Printf("  %s\n", styleUsage("explicitly requested in profile", colorUsageBlue, colored))
+	}
+	if len(report.DeclaredBy) > 0 {
+		fmt.Printf("  %s %s\n", styleUsage("declares dependency on:", colorUsageBlueBold, colored), strings.Join(report.DeclaredBy, ", "))
+	} else if !report.Explicit {
+		fmt.Printf("  %s\n", styleUsage("no installed packages declare a dependency on it", colorUsageLightGray, colored))
+	}
+	if len(report.DependsOn) > 0 {
+		fmt.Printf("  %s %s\n", styleUsage("depends on:", colorUsageBlueBold, colored), strings.Join(report.DependsOn, ", "))
+	}
+}
+
+func renderProfileGenerations(paths AppPaths, name string) error {
+	generations, current, err := listProfileGenerations(paths, name)
+	if err != nil {
+		return err
+	}
+	if len(generations) == 0 {
+		fmt.Println(uvText("No generations."))
+		return nil
+	}
+	for index, generation := range generations {
+		marker := ""
+		if generation.ID == current {
+			marker = " " + "(current)"
+		}
+		rootLabel := "roots"
+		if len(generation.Enabled) == 1 {
+			rootLabel = "root"
+		}
+		fmt.Printf("%s  %s  %s  %s %s%s\n", uvAccent(fmt.Sprintf("%3d", index+1)), uvText(generation.ID), uvDim(generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST")), uvText(fmt.Sprintf("%d", len(generation.Enabled))), uvDim(rootLabel), uvAccent(marker))
+	}
+	return nil
+}
+
+func renderProfiles(paths AppPaths) error {
+	profiles, defaultProfile, currentProfile, err := listProfiles(paths)
+	if err != nil {
+		return err
+	}
+	if len(profiles) == 0 {
+		fmt.Println(uvDim("No profiles."))
+		return nil
+	}
+	for _, filename := range profiles {
+		name := strings.TrimSuffix(filename, ".toml")
+		markers := []string{}
+		if filename == currentProfile {
+			markers = append(markers, "active")
+		}
+		if filename == defaultProfile {
+			markers = append(markers, "default")
+		}
+		if len(markers) > 0 {
+			fmt.Printf("%s %s\n", uvText(name), uvAccent("("+strings.Join(markers, ", ")+")"))
+		} else {
+			fmt.Println(uvText(name))
+		}
+	}
+	return nil
+}
+
+func renderDoctorReport(report doctorReport) int {
+	colored := uvColorsEnabled()
+	okTag := styleUsage("[ok]  ", colorUsageBlueBold, colored)
+	warnTag := styleUsage("[warn]", colorUsageLightGray, colored)
+	failTag := styleUsage("[fail]", colorUsageWhiteBold, colored)
+	for _, item := range report.Items {
+		tag := okTag
+		switch item.Status {
+		case doctorWarn:
+			tag = warnTag
+		case doctorFail:
+			tag = failTag
+		}
+		if item.Detail != "" {
+			fmt.Printf("%s %s (%s)\n", tag, uvText(item.Label), styleUsage(item.Detail, colorUsageLightGray, colored))
+		} else {
+			fmt.Printf("%s %s\n", tag, uvText(item.Label))
+		}
+	}
+	if report.Failures > 0 {
+		return 1
+	}
+	return 0
+}
+
+func renderStoreGCReport(report storeGCReport) {
+	colored := uvColorsEnabled()
+	prefix := "Cleaned"
+	if report.DryRun {
+		prefix = "Would clean"
+	}
+	fmt.Printf("%s %d items (%s)\n",
+		styleUsage(prefix, colorUsageBlueBold, colored),
+		report.RemovedItems,
+		styleUsage(formatHumanBytes(report.ReclaimedBytes), colorUsageWhiteBold, colored),
+	)
 }

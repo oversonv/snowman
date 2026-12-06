@@ -6,15 +6,15 @@ The executable entry point is `cmd/snowman/main.go`. It delegates to the reusabl
 
 The root source files are grouped by responsibility, even though they are not yet separate Go import packages:
 
-| Area | Files | Responsibility |
+| Area | Files / Packages | Responsibility |
 |---|---|---|
-| CLI and output | `cli.go`, `output.go`, `errors.go`, `runtime.go` | Argument validation, command dispatch, user-facing output, runtime constants |
+| CLI and output | `cli.go`, `output.go`, `debug.go`, `errors.go` (`internal/errors`) | Argument validation, command dispatch, user-facing output, debug logging, typed errors |
 | Application operations | `operations.go` | Install/remove/sync/freeze workflows and dependency resolution |
-| Configuration | `settings.go`, `profiles.go`, `spec.go` | `channels.json`, profile TOML files, package specifications, validation and normalization |
-| Repository client | `repository.go`, `apt.go`, `fetcher.go` | HTTP retrieval, APT Release and Packages metadata, repository selection |
-| Debian archive | `deb.go`, `debian_version.go` | AR/TAR parsing, payload conversion and Debian version ordering |
-| Store and metadata | `package.go`, `database.go`, `metadata.go`, `jsonutil.go`, `paths.go` | Package extraction, verification, installed database and filesystem paths |
-| Transactions and locking | `transaction.go`, `atomic.go`, `lock.go` | Journaling, commit/rollback, atomic writes and process lock |
+| Configuration & profiles | `settings.go`, `profiles.go`, `generation.go`, `spec.go` (`internal/version`) | `channels.json`, profile TOML files, generations, package specifications, validation and normalization |
+| Repository client | `repository.go`, `apt.go` (`internal/repository/apt`) | HTTP retrieval, DNS fallback, APT Release and Packages metadata, signature verification, repository selection |
+| Debian archive | `deb.go`, `debian_version.go` (`internal/archive/deb`, `internal/version`) | AR/TAR parsing, payload conversion and Debian/PEP440 version ordering |
+| Store and metadata | `package.go`, `database.go`, `metadata.go`, `launchers.go`, `jsonutil.go`, `paths.go` (`internal/domain`, `internal/platform`) | Package extraction, verification, installed database, command links, host dpkg status and filesystem paths |
+| Transactions and maintenance | `transaction.go`, `atomic.go`, `maintenance.go`, `inspect.go` | Journaling, commit/rollback, atomic writes, process lock, store GC, doctor checks and inspection |
 
 Tests remain alongside the root package so they can exercise internal transaction and repository behavior. Runtime state under `/snow/` for root on Linux or `$HOME/snow/` otherwise is not source code and is not included in the source archive.
 
@@ -31,7 +31,7 @@ Tests remain alongside the root package so they can exercise internal transactio
 - `profiles use <name>` loads a saved profile without repository access or package version changes. `profiles default <name>` changes only the fallback in `profiles.lock`, used if the active profile is removed; `profiles list` shows active and default markers separately.
 - `profiles update [name]` reconciles exact enabled targets with repository metadata and the Store, then loads the profile. It does not upgrade package versions; `env update` performs version upgrades.
 - every `env` command targets `.current` by default; `--profile NAME` targets another profile without loading it or changing `.current`.
-- `env update <channel>:<package|all>==latest` upgrades only newer versions of selected roots in its target profile. `all` selects roots whose installed source matches the required channel. It skips frozen roots and never switches profiles.
+- `env update <channel>#<package|all>#latest` upgrades only newer versions of selected roots in its target profile. `all` selects roots whose installed source matches the required channel. It skips frozen roots and never switches profiles.
 
 Package and freeze mutations update the target profile, artifact index, profile closure, immutable generation manifest, generation pointer, and command links through one transaction journal. `profiles generations` lists retained manifests with short ordinal selectors; `profiles rollback` verifies Store artifacts and restores one generation without network access. Retained generations keep their Store artifacts alive even after a package is removed from the current profile. `profiles prune` explicitly removes old generation manifests, and `store gc` then removes Store artifacts that no active closure or retained generation references. Removing a profile atomically removes its spec, generation manifests, database references, default/current markers, and owned command links. Missing Store directories referenced only by stale artifact records are cleaned from the database; records used by active profile closures remain available for repair through `env install`. Startup link reconciliation removes stale Snowman-owned command links created by older releases, without deleting unrelated commands. On Linux, root uses `/bin` (resolved through symlinks when needed) and `/snow`; when system paths are not writable, it falls back to `$HOME/.local/bin` and `$HOME/snow`. Non-root Linux users use the home paths. Existing root data and owned links from `$HOME/snow` and `$HOME/.local/bin` are migrated. On Android, current links live in `$PREFIX/bin` and data stays in `$HOME/snow`; `$HOME/snow/bin` is retained only as a legacy migration source. The CLI refuses to run on Android when `PREFIX` is missing or not absolute, preventing silent publication into a directory outside Termux's standard `PATH`.
 
@@ -43,24 +43,24 @@ The intended dependency direction is:
 cmd/snowman -> snowman CLI -> application operations -> repository / archive / store / transaction
 ```
 
-Low-level components should not import the CLI or application orchestration. The current single-library-package layout does not enforce all these boundaries at the Go compiler level; this is recorded as future modularization work, not claimed as completed.
+Low-level extracted packages (`internal/errors`, `internal/domain`, `internal/platform`, `internal/version`, `internal/archive/deb`, `internal/repository/apt`) do not import the CLI or application orchestration, and `architecture_rules_test.go` enforces these layer boundaries. Remaining root orchestration (`cli.go`, `operations.go`, `settings.go`, `transaction.go`) can continue to be extracted incrementally.
 
-## Recommended future package layout
-
-A future extraction should be incremental and preserve existing public behavior:
+## Extracted and target package layout
 
 ```text
 cmd/snowman/
 internal/
-  app/              # use cases: install, remove, synchronize, freeze
-  domain/           # package, dependency, version and target models
-  config/           # settings parsing, validation, migration
-  repository/apt/   # APT metadata, signature verification and index client
-  archive/deb/      # ar/tar parsing and DEB conversion
-  store/            # package database, payload verification and command links
-  transaction/      # journal, commit, rollback and recovery
-  platform/         # Linux and Termux paths, architecture, keyring and dpkg status
-  cli/              # command parsing and output
+  domain/           # extracted: package, channel, repository and report models
+  errors/           # extracted: typed application errors
+  platform/         # extracted: Linux and Termux paths, architecture, atomic writes, lock, dpkg status
+  version/          # extracted: PEP 440, Debian versions, constraints, package specs
+  archive/deb/      # extracted: ar/tar parsing and DEB conversion
+  repository/apt/   # extracted: APT metadata, signature verification, HTTP/DNS client and index selection
+  app/              # planned: use cases (install, remove, synchronize, freeze)
+  config/           # planned: settings parsing, validation, migration
+  store/            # planned: package database, payload verification and command links
+  transaction/      # planned: journal, commit, rollback and recovery
+  cli/              # planned: command parsing and output
 ```
 
-Move one cohesive responsibility at a time, add package-level tests, and avoid moving files solely to make the tree look layered. The handwritten TOML parser currently supports a documented subset; replacing it with a maintained TOML implementation remains an explicit follow-up.
+Move one cohesive responsibility at a time, add package-level tests, and avoid moving files solely to make the tree look layered. `github.com/pelletier/go-toml/v2` is used for TOML parsing and encoding alongside legacy config normalization.

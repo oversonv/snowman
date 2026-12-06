@@ -1,0 +1,184 @@
+package domain
+
+import "time"
+
+// Channel describes a configured package repository channel.
+type Channel struct {
+	Name         string `json:"name"`
+	URL          string `json:"url"`
+	Distribution string `json:"distribution,omitempty"`
+	Component    string `json:"component,omitempty"`
+	Architecture string `json:"architecture,omitempty"`
+	Keyring      string `json:"keyring,omitempty"`
+}
+
+// Settings holds the active channels and loaded profile target state.
+type Settings struct {
+	Channels                  []Channel `json:"channels"`
+	Enabled                   []string  `json:"enabled"`
+	ProfileName               string    `json:"-"`
+	ProfilePath               string    `json:"-"`
+	GenerationID              string    `json:"-"`
+	EnabledNeedsNormalization bool      `json:"-"`
+}
+
+// PackageManifest represents parsed package.toml metadata inside a Store package.
+type PackageManifest struct {
+	Name         string
+	Version      string
+	Platform     string
+	Architecture string
+	Dependencies []string
+	Entrypoints  []string
+}
+
+// PackageArtifact represents a verified, ready-to-extract package archive.
+type PackageArtifact struct {
+	Manifest      PackageManifest
+	Raw           []byte
+	Hash          string
+	ManifestHash  string
+	ChecksumsHash string
+	Files         []string
+	Modes         map[string]uint32
+	Source        string
+	InstalledSize int64
+}
+
+// InstalledPackage describes a package artifact or profile closure entry in store.json.
+type InstalledPackage struct {
+	Name          string            `json:"name"`
+	Version       string            `json:"version"`
+	Hash          string            `json:"hash"`
+	ManifestHash  string            `json:"manifest_hash"`
+	ChecksumsHash string            `json:"checksums_hash"`
+	Dir           string            `json:"dir"`
+	Source        string            `json:"source"`
+	Description   string            `json:"description,omitempty"`
+	Architecture  string            `json:"architecture,omitempty"`
+	Size          int64             `json:"size,omitempty"`
+	Provides      string            `json:"provides,omitempty"`
+	Dependencies  []string          `json:"dependencies"`
+	Files         []string          `json:"files"`
+	Entrypoints   []string          `json:"entrypoints"`
+	Modes         map[string]uint32 `json:"modes,omitempty"`
+	Frozen        bool              `json:"frozen"`
+}
+
+// Database represents the persisted store.json state.
+type Database struct {
+	SchemaVersion   int                          `json:"schema_version"`
+	Packages        map[string]InstalledPackage  `json:"packages"`
+	LegacyPackages  map[string]InstalledPackage  `json:"legacy_packages,omitempty"`
+	Artifacts       map[string]InstalledPackage  `json:"artifacts,omitempty"`
+	ProfileClosures map[string]map[string]string `json:"profile_closures,omitempty"`
+	ProfileFrozen   map[string]map[string]string `json:"profile_frozen,omitempty"`
+}
+
+// ProfileGeneration is an immutable profile snapshot for offline rollback.
+type ProfileGeneration struct {
+	SchemaVersion int               `json:"schema_version"`
+	ID            string            `json:"id"`
+	Profile       string            `json:"profile"`
+	CreatedAt     time.Time         `json:"created_at"`
+	Enabled       []string          `json:"enabled"`
+	Closure       map[string]string `json:"closure"`
+	Frozen        map[string]string `json:"frozen"`
+	Digest        string            `json:"digest"`
+}
+
+// RepositoryVersion describes a single package version entry in a repository index.
+type RepositoryVersion struct {
+	URL          string `json:"url"`
+	File         string `json:"file"`
+	SHA256       string `json:"sha256"`
+	Size         int64  `json:"size,omitempty"`
+	Package      string `json:"package,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Architecture string `json:"architecture,omitempty"`
+	Dependencies string `json:"dependencies,omitempty"`
+	Conflicts    string `json:"conflicts,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Provides     string `json:"provides,omitempty"`
+	Debian       bool   `json:"debian,omitempty"`
+}
+
+// RepositoryIndex holds parsed package and virtual-provide mappings for a channel.
+type RepositoryIndex struct {
+	Packages map[string]map[string]RepositoryVersion `json:"-"`
+	Provides map[string][]string                     `json:"-"`
+	Debian   bool                                    `json:"-"`
+}
+
+// ChannelStatus describes the result of probing a channel repository.
+type ChannelStatus struct {
+	Status       int
+	Reason       string
+	FinalURL     string
+	ContentType  string
+	PackageCount int
+	ElapsedMS    int64
+}
+
+// SearchResult is a single package hit from repository/installed search.
+type SearchResult struct {
+	Channel     string `json:"channel"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description,omitempty"`
+	Installed   bool   `json:"installed"`
+}
+
+// PackageInfo is the detailed inspection record for a package.
+type PackageInfo struct {
+	Channel           string   `json:"channel"`
+	Name              string   `json:"name"`
+	Version           string   `json:"version"`
+	Architecture      string   `json:"architecture"`
+	Size              int64    `json:"size"`
+	Dependencies      string   `json:"dependencies,omitempty"`
+	HostDependencies  []string `json:"host_dependencies,omitempty"`
+	Provides          string   `json:"provides,omitempty"`
+	Description       string   `json:"description,omitempty"`
+	InstalledVersion  string   `json:"installed_version,omitempty"`
+	AvailableVersions []string `json:"available_versions,omitempty"`
+}
+
+// PackageFilesReport lists store files and entrypoints for an installed package.
+type PackageFilesReport struct {
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	StoreDir    string   `json:"store_dir"`
+	Entrypoints []string `json:"entrypoints"`
+	Files       []string `json:"files"`
+}
+
+// PackageOwnerMatch describes which installed package owns a command or file path.
+type PackageOwnerMatch struct {
+	Query           string `json:"query"`
+	Package         string `json:"package"`
+	Version         string `json:"version"`
+	Entrypoint      string `json:"entrypoint,omitempty"`
+	MatchedFile     string `json:"matched_file"`
+	Launcher        string `json:"launcher,omitempty"`
+	ProfileLauncher string `json:"profile_launcher,omitempty"`
+	Profile         string `json:"profile"`
+}
+
+// PackageWhyReport explains why a package is present in the active profile.
+type PackageWhyReport struct {
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Explicit    bool     `json:"explicit"`
+	DeclaredBy  []string `json:"declared_by"`
+	DependsOn   []string `json:"depends_on"`
+	ProfileName string   `json:"profile"`
+}
+
+// PackageTransactionItem describes a single package change in a planned transaction.
+type PackageTransactionItem struct {
+	Package       InstalledPackage
+	DownloadSize  int64
+	InstalledSize int64
+	Action        string
+}

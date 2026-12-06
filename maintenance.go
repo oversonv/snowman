@@ -1,7 +1,6 @@
 package snowman
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,25 +8,29 @@ import (
 	"strings"
 )
 
-type cliPlanControlKey struct{}
+type doctorCheckStatus string
 
-type cliPlanControl struct {
-	dryRun       bool
-	yes          bool
-	stopProgress *func()
+const (
+	doctorOK   doctorCheckStatus = "ok"
+	doctorWarn doctorCheckStatus = "warn"
+	doctorFail doctorCheckStatus = "fail"
+)
+
+type doctorCheckItem struct {
+	Status doctorCheckStatus
+	Label  string
+	Detail string
 }
 
-func currentPlanControl() cliPlanControl {
-	ctrl, _ := currentCLIContext().Value(cliPlanControlKey{}).(cliPlanControl)
-	return ctrl
+type doctorReport struct {
+	Items    []doctorCheckItem
+	Failures int
 }
 
-func isInteractiveFile(file *os.File) bool {
-	if file == nil {
-		return false
-	}
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+type storeGCReport struct {
+	RemovedItems   int
+	ReclaimedBytes int64
+	DryRun         bool
 }
 
 func totalDownloadSize(changes []PackageTransactionItem) int64 {
@@ -38,33 +41,6 @@ func totalDownloadSize(changes []PackageTransactionItem) int64 {
 		}
 	}
 	return total
-}
-
-func confirmTransactionChanges(changes []PackageTransactionItem) error {
-	ctrl := currentPlanControl()
-	if ctrl.dryRun {
-		return nil
-	}
-	if ctrl.yes || len(changes) == 0 || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
-		return nil
-	}
-	if ctrl.stopProgress != nil && *ctrl.stopProgress != nil {
-		(*ctrl.stopProgress)()
-	}
-	for _, item := range changes {
-		fmt.Println(uvPackageChange(item.Action, item.Package))
-	}
-	if dl := totalDownloadSize(changes); dl > 0 {
-		fmt.Printf("%s %s\n", uvDim("Download size:"), uvText(formatHumanBytes(dl)))
-	}
-	fmt.Printf("%s ", uvAccent("Proceed? [Y/n]"))
-	reader := bufio.NewReader(os.Stdin)
-	line, _ := reader.ReadString('\n')
-	answer := strings.ToLower(strings.TrimSpace(line))
-	if answer != "" && answer != "y" && answer != "yes" {
-		return appError("operation_cancelled", "aborted by user")
-	}
-	return nil
 }
 
 func directorySize(root string) (int64, int) {
@@ -83,24 +59,23 @@ func directorySize(root string) (int64, int) {
 	return total, files
 }
 
-func runDoctor(paths AppPaths, db Database, settings Settings) int {
-	colored := uvColorsEnabled()
-	okTag := styleUsage("[ok]  ", colorUsageBlueBold, colored)
-	warnTag := styleUsage("[warn]", colorUsageLightGray, colored)
-	failTag := styleUsage("[fail]", colorUsageWhiteBold, colored)
+func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorReport {
+	report := doctorReport{}
+	add := func(status doctorCheckStatus, label, detail string) {
+		report.Items = append(report.Items, doctorCheckItem{Status: status, Label: label, Detail: detail})
+		if status == doctorFail {
+			report.Failures++
+		}
+	}
 
-	failures := 0
-	checkBinary := func(name string) {
+	for _, name := range []string{"gpgv", "xz"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
-			fmt.Printf("%s %s not found in PATH\n", failTag, uvText(name))
-			failures++
-			return
+			add(doctorFail, name+" not found in PATH", "")
+		} else {
+			add(doctorOK, name, path)
 		}
-		fmt.Printf("%s %s (%s)\n", okTag, uvText(name), styleUsage(path, colorUsageLightGray, colored))
 	}
-	checkBinary("gpgv")
-	checkBinary("xz")
 
 	for _, dir := range []struct {
 		label string
@@ -111,49 +86,42 @@ func runDoctor(paths AppPaths, db Database, settings Settings) int {
 		{"bin", paths.Bin},
 	} {
 		if dir.path == "" {
-			fmt.Printf("%s %s path is not configured\n", failTag, uvText(dir.label))
-			failures++
+			add(doctorFail, dir.label+" path is not configured", "")
 			continue
 		}
 		if info, err := os.Stat(dir.path); err != nil || !info.IsDir() {
 			if dir.label == "bin" {
-				fmt.Printf("%s %s missing: %s\n", warnTag, uvText(dir.label), uvText(dir.path))
+				add(doctorWarn, dir.label+" missing: "+dir.path, "")
 			} else {
-				fmt.Printf("%s %s %s\n", okTag, uvText(dir.label), styleUsage("(not initialized yet)", colorUsageLightGray, colored))
+				add(doctorOK, dir.label, "(not initialized yet)")
 			}
 			continue
 		}
-		fmt.Printf("%s %s (%s)\n", okTag, uvText(dir.label), styleUsage(dir.path, colorUsageLightGray, colored))
+		add(doctorOK, dir.label, dir.path)
 	}
 
 	if err := ensureProfileClosure(paths, &db, settings); err != nil {
-		fmt.Printf("%s active profile closure: %s\n", failTag, uvText(err.Error()))
-		failures++
+		add(doctorFail, "active profile closure: "+err.Error(), "")
 	} else {
-		fmt.Printf("%s active profile (%s)\n", okTag, uvText(strings.TrimSuffix(settings.ProfileName, ".toml")))
+		add(doctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")
 	}
 
 	corrupt := 0
 	for _, pkg := range db.Packages {
 		if err := verifyStoredPackage(paths, pkg); err != nil {
-			fmt.Printf("%s store package %s==%s: %v\n", failTag, uvText(pkg.Name), uvText(pkg.Version), err)
+			add(doctorFail, fmt.Sprintf("store package %s==%s: %v", pkg.Name, pkg.Version, err), "")
 			corrupt++
-			failures++
 		}
 	}
 	if corrupt == 0 {
-		fmt.Printf("%s store integrity (%s packages verified)\n", okTag, uvText(fmt.Sprintf("%d", len(db.Packages))))
+		add(doctorOK, fmt.Sprintf("store integrity (%d packages verified)", len(db.Packages)), "")
 	}
 
-	fmt.Printf("%s channels configured: %s\n", okTag, uvText(fmt.Sprintf("%d", len(settings.Channels))))
-	if failures > 0 {
-		return 1
-	}
-	return 0
+	add(doctorOK, fmt.Sprintf("channels configured: %d", len(settings.Channels)), "")
+	return report
 }
 
-func runStoreGC(paths AppPaths, db Database, dryRun bool) error {
-	colored := uvColorsEnabled()
+func collectStoreGC(paths AppPaths, db Database, dryRun bool) (storeGCReport, error) {
 	referenced := map[string]bool{}
 	for _, pkg := range db.Packages {
 		referenced[pkg.Dir] = true
@@ -165,13 +133,13 @@ func runStoreGC(paths AppPaths, db Database, dryRun bool) error {
 	}
 	profiles, err := listProfileFilenames(paths)
 	if err != nil {
-		return wrapAppError("io_error", "list profiles for Store garbage collection", err)
+		return storeGCReport{}, wrapAppError("io_error", "list profiles for Store garbage collection", err)
 	}
 	for _, profile := range profiles {
 		name := strings.TrimSuffix(profile, ".toml")
 		generations, _, err := listProfileGenerations(paths, name)
 		if err != nil {
-			return err
+			return storeGCReport{}, err
 		}
 		for _, generation := range generations {
 			for _, artifactID := range generation.Closure {
@@ -194,7 +162,7 @@ func runStoreGC(paths AppPaths, db Database, dryRun bool) error {
 			removedItems++
 			if !dryRun {
 				if remErr := os.RemoveAll(target); remErr != nil {
-					return wrapAppError("io_error", "remove unreferenced store directory "+entry.Name(), remErr)
+					return storeGCReport{}, wrapAppError("io_error", "remove unreferenced store directory "+entry.Name(), remErr)
 				}
 			}
 		}
@@ -220,20 +188,20 @@ func runStoreGC(paths AppPaths, db Database, dryRun bool) error {
 			removedItems++
 			if !dryRun {
 				if remErr := os.RemoveAll(target); remErr != nil {
-					return wrapAppError("io_error", "clean "+target, remErr)
+					return storeGCReport{}, wrapAppError("io_error", "clean "+target, remErr)
 				}
 			}
 		}
 	}
 
-	prefix := "Cleaned"
-	if dryRun {
-		prefix = "Would clean"
-	}
-	fmt.Printf("%s %d items (%s)\n",
-		styleUsage(prefix, colorUsageBlueBold, colored),
-		removedItems,
-		styleUsage(formatHumanBytes(reclaimedBytes), colorUsageWhiteBold, colored),
-	)
-	return nil
+	return storeGCReport{
+		RemovedItems:   removedItems,
+		ReclaimedBytes: reclaimedBytes,
+		DryRun:         dryRun,
+	}, nil
+}
+
+func runStoreGC(paths AppPaths, db Database, dryRun bool) error {
+	_, err := collectStoreGC(paths, db, dryRun)
+	return err
 }

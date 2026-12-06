@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
 var cliContextState = struct {
@@ -387,19 +389,25 @@ func runCLI(argv []string) (exitCode int) {
 	if paths.Bin == "" {
 		return reportError(appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
 	}
-	prevCLIContext := currentCLIContext()
+	cliCtx := currentCLIContext()
+	cacheOpts := apt.CacheOptions{
+		CacheDir:     paths.Cache,
+		ForceRefresh: options.refresh || command == "channel fetch",
+		DryRun:       options.dryRun,
+	}
 	var stopActiveProgress func()
-	cliCtx := context.WithValue(prevCLIContext, cliRepoCacheKey{}, cliRepoCacheConfig{
-		cacheDir:     paths.Cache,
-		forceRefresh: options.refresh || command == "channel fetch",
-	})
-	cliCtx = context.WithValue(cliCtx, cliPlanControlKey{}, cliPlanControl{
-		dryRun:       options.dryRun,
-		yes:          options.yes,
-		stopProgress: &stopActiveProgress,
-	})
-	setCurrentCLIContext(cliCtx)
-	defer setCurrentCLIContext(prevCLIContext)
+	execOpts := ExecutionOptions{
+		Ctx:          cliCtx,
+		DryRun:       options.dryRun,
+		Yes:          options.yes,
+		CacheDir:     paths.Cache,
+		ForceRefresh: options.refresh || command == "channel fetch",
+		StopProgress: func() {
+			if stopActiveProgress != nil {
+				stopActiveProgress()
+			}
+		},
+	}
 	var unlock func()
 	if options.dryRun {
 		if _, statErr := os.Lstat(paths.Transaction); statErr == nil {
@@ -435,7 +443,7 @@ func runCLI(argv []string) (exitCode int) {
 	if err != nil {
 		return reportError(err)
 	}
-	settings, err := loadSettings(paths)
+	settings, err := loadSettingsWithOptions(paths, options.dryRun)
 	if err != nil {
 		return reportError(err)
 	}
@@ -469,7 +477,7 @@ func runCLI(argv []string) (exitCode int) {
 				progress = nil
 			}
 		}
-		installErr := envInstallManyForProfileWithProgress(paths, args, profile, func() {
+		installErr := envInstallManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, func() {
 			progress = startOperationProgress("Resolving")
 			if progress == nil {
 				fmt.Println(uvDim("Resolving dependencies..."))
@@ -524,7 +532,7 @@ func runCLI(argv []string) (exitCode int) {
 	case "env remove":
 		name, version, _ := parseRemoveSpec(arg)
 		if strings.EqualFold(version, "latest") {
-			targetProfile, profileErr := loadEnvironmentSettings(paths, profile)
+			targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun)
 			if profileErr != nil {
 				return reportError(profileErr)
 			}
@@ -542,7 +550,7 @@ func runCLI(argv []string) (exitCode int) {
 				progress = nil
 			}
 		}
-		removeErr := envRemoveManyForProfileWithProgress(paths, args, profile, func() {
+		removeErr := envRemoveManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, func() {
 			progress = startOperationProgress("Remove")
 			if progress == nil {
 				fmt.Println(uvDim("Checking dependent packages..."))
@@ -565,7 +573,7 @@ func runCLI(argv []string) (exitCode int) {
 		if len(packages) == 0 {
 			if len(args) == 1 {
 				fmt.Printf("%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
-				if targetProfile, profileErr := loadEnvironmentSettings(paths, profile); profileErr == nil {
+				if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
 					if why, whyErr := inspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
 						fmt.Printf("  %s %s\n", uvAccent("Declared by:"), uvText(strings.Join(why.DeclaredBy, ", ")))
 					}
@@ -582,7 +590,7 @@ func runCLI(argv []string) (exitCode int) {
 			fmt.Println(uvDim("[dry-run] No changes were made."))
 		}
 	case "env list":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun)
 		if err != nil {
 			return reportError(err)
 		}
@@ -663,7 +671,7 @@ func runCLI(argv []string) (exitCode int) {
 				progress = nil
 			}
 		}
-		updateErr := updateEnvironmentForProfileWithPlan(paths, arg, profile, func() {
+		updateErr := updateEnvironmentForProfileWithPlanWithOptions(paths, arg, profile, execOpts, func() {
 			progress = startOperationProgress("Updates")
 			if progress == nil {
 				fmt.Println(uvDim("Resolving package updates in the current profile..."))
@@ -700,7 +708,7 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		fmt.Print(script)
 	case "env search":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun)
 		if err != nil {
 			return reportError(err)
 		}
@@ -708,7 +716,7 @@ func runCLI(argv []string) (exitCode int) {
 		if !options.installed {
 			progress = startOperationProgress("Searching")
 		}
-		results, err := searchRepositoryPackages(targetProfile, db, strings.Join(args, " "), options.installed)
+		results, err := searchRepositoryPackagesWithOptions(cliCtx, targetProfile, db, strings.Join(args, " "), options.installed, cacheOpts)
 		if progress != nil {
 			progress.finish()
 		}
@@ -738,7 +746,7 @@ func runCLI(argv []string) (exitCode int) {
 		if !local {
 			progress = startOperationProgress("Fetching")
 		}
-		info, err := inspectRepositoryPackage(targetProfile, db, arg)
+		info, err := inspectRepositoryPackageWithOptions(cliCtx, targetProfile, db, arg, cacheOpts)
 		if progress != nil {
 			progress.finish()
 		}
@@ -851,14 +859,16 @@ func runCLI(argv []string) (exitCode int) {
 				}
 				return 0
 			}
-			return dispatchProfileCommand(command, args, paths)
+			return dispatchProfileCommand(command, args, paths, execOpts)
 		case "store", "system":
 			if command == "system doctor" {
-				return runDoctor(paths, db, settings)
+				return renderDoctorReport(collectDoctorReport(paths, db, settings))
 			}
-			if err := runStoreGC(paths, db, options.dryRun); err != nil {
+			gcReport, err := collectStoreGC(paths, db, options.dryRun)
+			if err != nil {
 				return reportError(err)
 			}
+			renderStoreGCReport(gcReport)
 		}
 	}
 	return 0
@@ -922,7 +932,7 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 	return 0
 }
 
-func dispatchProfileCommand(command string, args []string, paths AppPaths) int {
+func dispatchProfileCommand(command string, args []string, paths AppPaths, execOpts ExecutionOptions) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
@@ -1014,7 +1024,7 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths) int {
 		if progress == nil {
 			fmt.Printf("%s\n", uvDim("Resolving packages in profile "+profileDisplayName(arg)+"..."))
 		}
-		updateErr := updateProfileWithPlan(paths, arg, true, func(resolved packageUpdatePlan) {
+		updateErr := updateProfileWithPlanWithOptions(paths, arg, true, execOpts, func(resolved packageUpdatePlan) {
 			updatePlan = resolved
 			resolutionElapsed = time.Since(operationStarted)
 			resolvedAt = time.Now()
@@ -1031,9 +1041,9 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths) int {
 		var updatedSettings Settings
 		var err error
 		if arg == "" {
-			updatedSettings, err = loadDefaultSettings(paths)
+			updatedSettings, err = loadDefaultSettingsWithOptions(paths, execOpts.DryRun)
 		} else {
-			updatedSettings, err = loadNamedSettings(paths, arg)
+			updatedSettings, err = loadNamedSettingsWithOptions(paths, arg, execOpts.DryRun)
 		}
 		if err != nil {
 			return reportError(err)

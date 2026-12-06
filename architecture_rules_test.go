@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,14 +85,19 @@ func TestArchitectureAllowlistRejectsUnlistedViolation(t *testing.T) {
 }
 
 func TestArchitectureASTInvariants(t *testing.T) {
-	entries, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
 	fset := token.NewFileSet()
-	for _, path := range entries {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if path != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "cmd") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
 		}
 		file, parseErr := parser.ParseFile(fset, path, nil, 0)
 		if parseErr != nil {
@@ -125,6 +131,63 @@ func TestArchitectureASTInvariants(t *testing.T) {
 				}
 				return true
 			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchitectureLayerBoundaries(t *testing.T) {
+	fset := token.NewFileSet()
+	// Internal packages must never import the root CLI package.
+	err := filepath.WalkDir("internal", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", path, parseErr)
+		}
+		for _, imp := range file.Imports {
+			importPath := strings.Trim(imp.Path.Value, `"`)
+			if importPath == "github.com/oversonv/snowman" {
+				t.Errorf("%s: internal package must not import root CLI package %q", path, importPath)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Domain and maintenance files must not read currentPlanControl or print directly to stdout.
+	domainFiles := []string{
+		"operations.go",
+		"settings.go",
+		"profiles.go",
+		"inspect.go",
+		"maintenance.go",
+		"database.go",
+		"transaction.go",
+		"generation.go",
+		"launchers.go",
+	}
+	for _, path := range domainFiles {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		src := string(raw)
+		if strings.Contains(src, "currentPlanControl(") {
+			t.Errorf("%s: domain/service file must not call currentPlanControl()", path)
+		}
+		if strings.Contains(src, "fmt.Print") || strings.Contains(src, "os.Stdout") || strings.Contains(src, "os.Stdin") {
+			t.Errorf("%s: domain/service file must not write to stdout or read stdin directly", path)
 		}
 	}
 }

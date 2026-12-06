@@ -126,7 +126,7 @@ func TestEnsureProfileLaunchersRejectsSymlinkedParent(t *testing.T) {
 	db := emptyDatabase()
 	db.Artifacts[pkg.Dir] = pkg
 	db.ProfileClosures["default.toml"] = map[string]string{"demo": pkg.Dir}
-	settings := Settings{ProfileName: "default.toml", GenerationID: "123abc", Enabled: []string{"demo==1.0.0"}}
+	settings := Settings{ProfileName: "default.toml", GenerationID: "123abc", Enabled: []string{"demo#1.0.0"}}
 	if err := ensureProfileLaunchers(paths, db, settings); err == nil {
 		t.Fatal("launcher repair followed a profile symlink into a directory outside profiles")
 	}

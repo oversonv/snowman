@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -149,7 +150,7 @@ func TestDebPackageConversionWithoutDpkgDeb(t *testing.T) {
 	if len(manifest.Entrypoints) != 2 {
 		t.Fatalf("expected two binary entrypoints, got %#v", manifest.Entrypoints)
 	}
-	if !containsString(files, "payload/usr/share/demo/data.txt") {
+	if !slices.Contains(files, "payload/usr/share/demo/data.txt") {
 		t.Fatalf("Termux prefix share path was not normalized: %#v", files)
 	}
 	zipReader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))

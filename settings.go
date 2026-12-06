@@ -12,26 +12,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/domain"
 	"github.com/pelletier/go-toml/v2"
 )
 
-type Channel struct {
-	Name         string `json:"name"`
-	URL          string `json:"url"`
-	Distribution string `json:"distribution,omitempty"`
-	Component    string `json:"component,omitempty"`
-	Architecture string `json:"architecture,omitempty"`
-	Keyring      string `json:"keyring,omitempty"`
-}
-
-type Settings struct {
-	Channels                  []Channel `json:"channels"`
-	Enabled                   []string  `json:"enabled"`
-	ProfileName               string    `json:"-"`
-	ProfilePath               string    `json:"-"`
-	GenerationID              string    `json:"-"`
-	EnabledNeedsNormalization bool      `json:"-"`
-}
+type (
+	Channel  = domain.Channel
+	Settings = domain.Settings
+)
 
 func defaultSettings() Settings {
 	channels := []Channel{}
@@ -45,8 +33,66 @@ func defaultSettings() Settings {
 	return Settings{Channels: channels, Enabled: []string{}}
 }
 
+func cloneSettings(settings Settings) Settings {
+	return Settings{
+		Channels:                  append([]Channel(nil), settings.Channels...),
+		Enabled:                   append([]string(nil), settings.Enabled...),
+		ProfileName:               settings.ProfileName,
+		ProfilePath:               settings.ProfilePath,
+		GenerationID:              settings.GenerationID,
+		EnabledNeedsNormalization: settings.EnabledNeedsNormalization,
+	}
+}
+
+func setEnabledPackage(settings *Settings, name, version string) error {
+	if settings == nil {
+		return appError("invalid_config", "settings are unavailable")
+	}
+	if err := validatePackageName(name); err != nil {
+		return err
+	}
+	if err := validateVersion(version); err != nil {
+		return err
+	}
+	key := normalizePackageName(name)
+	updated := make([]string, 0, len(settings.Enabled)+1)
+	for _, spec := range settings.Enabled {
+		existingName, _, err := parseStoredPackageVersion(spec)
+		if err != nil {
+			return appError("invalid_config", "enabled entry must be name#version: "+spec)
+		}
+		if normalizePackageName(existingName) != key {
+			updated = append(updated, spec)
+		}
+	}
+	updated = append(updated, formatPackageVersion(name, version))
+	settings.Enabled = updated
+	return normalizeSettings(settings)
+}
+
+func removeEnabledPackage(settings *Settings, name, _ string) error {
+	if settings == nil {
+		return nil
+	}
+	key := normalizePackageName(name)
+	updated := make([]string, 0, len(settings.Enabled))
+	for _, spec := range settings.Enabled {
+		existingName, _, err := parseStoredPackageVersion(spec)
+		if err == nil && normalizePackageName(existingName) == key {
+			continue
+		}
+		updated = append(updated, spec)
+	}
+	settings.Enabled = updated
+	return normalizeSettings(settings)
+}
+
 func loadSettings(paths AppPaths) (Settings, error) {
-	if currentPlanControl().dryRun {
+	return loadSettingsWithOptions(paths, false)
+}
+
+func loadSettingsWithOptions(paths AppPaths, dryRun bool) (Settings, error) {
+	if dryRun {
 		return loadSettingsReadOnly(paths, "")
 	}
 	if err := ensureConfiguration(paths); err != nil {
@@ -60,7 +106,11 @@ func loadSettings(paths AppPaths) (Settings, error) {
 }
 
 func loadDefaultSettings(paths AppPaths) (Settings, error) {
-	if currentPlanControl().dryRun {
+	return loadDefaultSettingsWithOptions(paths, false)
+}
+
+func loadDefaultSettingsWithOptions(paths AppPaths, dryRun bool) (Settings, error) {
+	if dryRun {
 		return loadSettingsReadOnly(paths, "@default")
 	}
 	if err := ensureConfiguration(paths); err != nil {
@@ -74,7 +124,11 @@ func loadDefaultSettings(paths AppPaths) (Settings, error) {
 }
 
 func loadNamedSettings(paths AppPaths, name string) (Settings, error) {
-	if currentPlanControl().dryRun {
+	return loadNamedSettingsWithOptions(paths, name, false)
+}
+
+func loadNamedSettingsWithOptions(paths AppPaths, name string, dryRun bool) (Settings, error) {
+	if dryRun {
 		return loadSettingsReadOnly(paths, name)
 	}
 	if err := ensureConfiguration(paths); err != nil {
@@ -182,10 +236,14 @@ func loadSettingsReadOnly(paths AppPaths, requested string) (Settings, error) {
 }
 
 func loadEnvironmentSettings(paths AppPaths, name string) (Settings, error) {
+	return loadEnvironmentSettingsWithOptions(paths, name, false)
+}
+
+func loadEnvironmentSettingsWithOptions(paths AppPaths, name string, dryRun bool) (Settings, error) {
 	if strings.TrimSpace(name) == "" {
-		return loadSettings(paths)
+		return loadSettingsWithOptions(paths, dryRun)
 	}
-	return loadNamedSettings(paths, name)
+	return loadNamedSettingsWithOptions(paths, name, dryRun)
 }
 
 func ensureConfiguration(paths AppPaths) error {
@@ -442,7 +500,7 @@ func warnConflictingProfilePackages(profile string, enabled []string) {
 	versionsByPackage := map[string][]string{}
 	duplicatesByPackage := map[string][]string{}
 	for _, spec := range enabled {
-		name, version, err := parsePackageVersion(spec)
+		name, version, err := parseStoredPackageVersion(spec)
 		if err != nil {
 			continue
 		}
@@ -486,13 +544,13 @@ func warnConflictingProfilePackages(profile string, enabled []string) {
 			})
 			older := make([]string, 0, len(versions)-1)
 			for _, version := range versions[:len(versions)-1] {
-				older = append(older, packageNames[key]+"=="+version)
+				older = append(older, formatPackageVersion(packageNames[key], version))
 			}
-			newer := packageNames[key] + "==" + versions[len(versions)-1]
+			newer := formatPackageVersion(packageNames[key], versions[len(versions)-1])
 			reportWarning(fmt.Sprintf("profile %s contains conflicting versions for %s: %s; newer version %s takes priority", profile, packageNames[key], strings.Join(older, ", "), newer))
 		}
 		for _, version := range duplicatesByPackage[key] {
-			reportWarning(fmt.Sprintf("profile %s repeats %s==%s; duplicate entry will be ignored", profile, packageNames[key], version))
+			reportWarning(fmt.Sprintf("profile %s repeats %s; duplicate entry will be ignored", profile, formatPackageVersion(packageNames[key], version)))
 		}
 	}
 }
@@ -678,27 +736,27 @@ func normalizeSettings(settings *Settings) error {
 	settings.Channels = channels
 	selected := map[string]string{}
 	for _, spec := range settings.Enabled {
-		name, version, err := parsePackageVersion(spec)
+		name, version, err := parseStoredPackageVersion(spec)
 		if err != nil {
-			return appError("invalid_config", "enabled entry must be name==version: "+spec)
+			return appError("invalid_config", "enabled entry must be name#version: "+spec)
 		}
 		key := normalizePackageName(name)
 		previous, exists := selected[key]
 		if !exists {
-			selected[key] = name + "==" + version
+			selected[key] = formatPackageVersion(name, version)
 			continue
 		}
-		oldName, oldVersion, parseErr := parsePackageVersion(previous)
+		oldName, oldVersion, parseErr := parseStoredPackageVersion(previous)
 		if parseErr != nil {
 			return appError("invalid_config", "invalid existing enabled entry: "+previous)
 		}
 		if !versionsEqual(version, oldVersion) {
 			comparison, compareErr := compareVersions(version, oldVersion)
 			if compareErr != nil {
-				return appError("invalid_config", fmt.Sprintf("cannot compare enabled versions for %s: %s and %s", name, oldName+"=="+oldVersion, name+"=="+version))
+				return appError("invalid_config", fmt.Sprintf("cannot compare enabled versions for %s: %s and %s", name, formatPackageVersion(oldName, oldVersion), formatPackageVersion(name, version)))
 			}
 			if comparison > 0 {
-				selected[key] = oldName + "==" + version
+				selected[key] = formatPackageVersion(oldName, version)
 			}
 		}
 	}
@@ -1046,13 +1104,13 @@ func mergeProfileEnabled(primary, legacy []string) []string {
 	merged := append([]string(nil), primary...)
 	seen := map[string]bool{}
 	for _, spec := range primary {
-		name, _, err := parsePackageVersion(spec)
+		name, _, err := parseStoredPackageVersion(spec)
 		if err == nil {
 			seen[normalizePackageName(name)] = true
 		}
 	}
 	for _, spec := range legacy {
-		name, _, err := parsePackageVersion(spec)
+		name, _, err := parseStoredPackageVersion(spec)
 		if err != nil || seen[normalizePackageName(name)] {
 			continue
 		}

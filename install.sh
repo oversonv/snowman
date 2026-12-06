@@ -2,7 +2,7 @@
 
 set -eu
 
-VERSION=${SNOWMAN_VERSION:-v1.0.0}
+VERSION=${SNOWMAN_VERSION:-v1.0.1}
 REPOSITORY=${SNOWMAN_REPOSITORY:-oversonv/snowman}
 HOME_DIR=${HOME:-/root}
 

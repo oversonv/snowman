@@ -1,0 +1,551 @@
+package apt
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/version"
+)
+
+const (
+	MaxRepositoryPackageSize = int64(256 << 20)
+	MaxPackagePayloadSize    = int64(512 << 20)
+	RepositoryCacheTTL       = 15 * time.Minute
+)
+
+// CacheOptions controls disk caching behavior when loading repository indexes.
+type CacheOptions struct {
+	CacheDir     string
+	ForceRefresh bool
+	DryRun       bool
+}
+
+var defaultFallbackDNSServers = []string{
+	"8.8.8.8:53",
+	"1.1.1.1:53",
+	"8.8.4.4:53",
+	"9.9.9.9:53",
+}
+
+var repositoryHTTPClient = &http.Client{
+	Timeout:   60 * time.Second,
+	Transport: newRepositoryHTTPTransport(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		previous := via[len(via)-1].URL
+		if !strings.EqualFold(previous.Host, req.URL.Host) {
+			return fmt.Errorf("cross-origin repository redirect was rejected")
+		}
+		if previous.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("HTTPS downgrade redirect was rejected")
+		}
+		return nil
+	},
+}
+
+func newRepositoryHTTPTransport() *http.Transport {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Resolver:  newRepositoryDNSResolver(),
+	}
+	transport.DialContext = dialer.DialContext
+	return transport
+}
+
+func newRepositoryDNSResolver() *net.Resolver {
+	return newDNSResolverWithConfig("/etc/resolv.conf", termuxResolvConfPaths(os.Getenv("PREFIX")), runtime.GOOS)
+}
+
+func newDNSResolverWithConfig(systemResolvConf string, candidateResolvConfs []string, goos string) *net.Resolver {
+	var dialer net.Dialer
+	var counter uint64
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			target := address
+			if !isReadableFile(systemResolvConf) {
+				if servers := resolveFallbackDNSServers(candidateResolvConfs, goos); len(servers) > 0 {
+					idx := atomic.AddUint64(&counter, 1) - 1
+					target = servers[int(idx%uint64(len(servers)))]
+				}
+			}
+			return dialer.DialContext(ctx, network, target)
+		},
+	}
+}
+
+func termuxResolvConfPaths(prefix string) []string {
+	var paths []string
+	if filepath.IsAbs(prefix) {
+		paths = append(paths, filepath.Join(filepath.Clean(prefix), "etc", "resolv.conf"))
+	}
+	const defaultTermuxResolvConf = "/data/data/com.termux/files/usr/etc/resolv.conf"
+	if len(paths) == 0 || paths[0] != defaultTermuxResolvConf {
+		paths = append(paths, defaultTermuxResolvConf)
+	}
+	return paths
+}
+
+func isReadableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+func resolveFallbackDNSServers(candidateResolvConfs []string, goos string) []string {
+	for _, path := range candidateResolvConfs {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if servers := parseResolvConfNameservers(string(data)); len(servers) > 0 {
+			return servers
+		}
+	}
+	if goos == "android" || len(candidateResolvConfs) > 0 {
+		return append([]string(nil), defaultFallbackDNSServers...)
+	}
+	return nil
+}
+
+func parseResolvConfNameservers(content string) []string {
+	var servers []string
+	seen := make(map[string]struct{})
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := rawLine
+		if idx := strings.IndexAny(line, "#;"); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		ip := net.ParseIP(fields[1])
+		if ip == nil {
+			continue
+		}
+		hostPort := net.JoinHostPort(fields[1], "53")
+		if _, exists := seen[hostPort]; exists {
+			continue
+		}
+		seen[hostPort] = struct{}{}
+		servers = append(servers, hostPort)
+	}
+	return servers
+}
+
+// FetchBytesLimited fetches rawURL with ctx, enforcing maxBytes on the response body.
+func FetchBytesLimited(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxBytes <= 0 {
+		return nil, apperrors.New("request_error", "invalid response size limit")
+	}
+	origin, err := url.Parse(rawURL)
+	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
+		return nil, apperrors.New("request_error", "invalid HTTP(S) URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, apperrors.New("request_error", err.Error())
+	}
+	req.Header.Set("User-Agent", "Snowman/0.2 (+Debian APT repository client)")
+	resp, err := repositoryHTTPClient.Do(req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
+		return nil, apperrors.New("request_error", err.Error())
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, apperrors.New("not_found", rawURL)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, apperrors.New("http_error", fmt.Sprintf("HTTP %d for %s", resp.StatusCode, rawURL))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, apperrors.New("request_error", err.Error())
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, apperrors.New("request_error", "response exceeds size limit")
+	}
+	return data, nil
+}
+
+type cachedRepositoryIndex struct {
+	ChannelURL string                                         `json:"channel_url"`
+	Keyring    string                                         `json:"keyring,omitempty"`
+	FetchedAt  time.Time                                      `json:"fetched_at"`
+	Debian     bool                                           `json:"debian"`
+	Packages   map[string]map[string]domain.RepositoryVersion `json:"packages"`
+}
+
+// BuildProvidesIndex populates the Provides lookup map on index.
+func BuildProvidesIndex(index *domain.RepositoryIndex) {
+	if index == nil {
+		return
+	}
+	provides := map[string][]string{}
+	seen := map[string]map[string]bool{}
+	for pkgKey, versions := range index.Packages {
+		for _, entry := range versions {
+			if strings.TrimSpace(entry.Provides) == "" {
+				continue
+			}
+			for _, raw := range strings.Split(entry.Provides, ",") {
+				token := strings.TrimSpace(raw)
+				if token == "" {
+					continue
+				}
+				if idx := strings.IndexAny(token, " ("); idx >= 0 {
+					token = token[:idx]
+				}
+				vKey := version.NormalizePackageName(token)
+				if vKey == "" || vKey == pkgKey {
+					continue
+				}
+				if seen[vKey] == nil {
+					seen[vKey] = map[string]bool{}
+				}
+				if !seen[vKey][pkgKey] {
+					seen[vKey][pkgKey] = true
+					provides[vKey] = append(provides[vKey], pkgKey)
+				}
+			}
+		}
+	}
+	for vKey := range provides {
+		sort.Strings(provides[vKey])
+	}
+	index.Provides = provides
+}
+
+func repositoryDiskCachePath(cacheDir string, channel domain.Channel) string {
+	sum := sha256.Sum256([]byte(RepositoryIndexCacheKey(channel)))
+	return filepath.Join(cacheDir, hex.EncodeToString(sum[:16])+".json")
+}
+
+// LoadRepositoryIndexFromDiskCache loads a cached index if present and fresh.
+func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (domain.RepositoryIndex, bool) {
+	if cacheDir == "" {
+		return domain.RepositoryIndex{}, false
+	}
+	raw, err := os.ReadFile(repositoryDiskCachePath(cacheDir, channel))
+	if err != nil {
+		return domain.RepositoryIndex{}, false
+	}
+	var cached cachedRepositoryIndex
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return domain.RepositoryIndex{}, false
+	}
+	if cached.ChannelURL != channel.URL || cached.Keyring != ChannelKeyringPath(channel) || time.Since(cached.FetchedAt) > RepositoryCacheTTL {
+		return domain.RepositoryIndex{}, false
+	}
+	index := domain.RepositoryIndex{
+		Packages: cached.Packages,
+		Debian:   cached.Debian,
+	}
+	if index.Packages == nil {
+		index.Packages = map[string]map[string]domain.RepositoryVersion{}
+	}
+	BuildProvidesIndex(&index)
+	return index, true
+}
+
+// SaveRepositoryIndexToDiskCache persists a repository index to disk.
+func SaveRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, index domain.RepositoryIndex) {
+	if cacheDir == "" {
+		return
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return
+	}
+	payload, err := json.Marshal(cachedRepositoryIndex{
+		ChannelURL: channel.URL,
+		Keyring:    ChannelKeyringPath(channel),
+		FetchedAt:  time.Now().UTC(),
+		Debian:     index.Debian,
+		Packages:   index.Packages,
+	})
+	if err != nil {
+		return
+	}
+	_ = platform.AtomicWriteFile(repositoryDiskCachePath(cacheDir, channel), payload, 0o644)
+}
+
+// LoadRepositoryIndex loads a repository index, consulting and updating the disk cache per opts.
+func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts CacheOptions) (domain.RepositoryIndex, error) {
+	if opts.CacheDir != "" && !opts.ForceRefresh {
+		if index, ok := LoadRepositoryIndexFromDiskCache(opts.CacheDir, channel); ok {
+			return index, nil
+		}
+	}
+	index, err := LoadAPTIndex(ctx, channel)
+	if err != nil {
+		return domain.RepositoryIndex{}, err
+	}
+	if opts.CacheDir != "" && !opts.DryRun {
+		SaveRepositoryIndexToDiskCache(opts.CacheDir, channel, index)
+	}
+	return index, nil
+}
+
+// ResolveRepositoryFile safely resolves a repository-relative package file path against baseURL.
+func ResolveRepositoryFile(baseURL, file string) (string, error) {
+	base, err := url.Parse(strings.TrimRight(baseURL, "/") + "/")
+	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
+		return "", apperrors.New("invalid_repository", "invalid repository base URL")
+	}
+	ref, err := url.Parse(strings.TrimSpace(file))
+	if err != nil || ref.IsAbs() || ref.Host != "" || ref.User != nil || ref.RawQuery != "" || ref.Fragment != "" || strings.Contains(ref.Path, "%") || !ValidRelativePath(ref.Path) {
+		return "", apperrors.New("invalid_repository", "package filename must be a safe repository-relative path")
+	}
+	resolved := base.ResolveReference(ref)
+	if !strings.EqualFold(resolved.Host, base.Host) || resolved.Scheme != base.Scheme || !strings.HasPrefix(resolved.Path, base.Path) {
+		return "", apperrors.New("invalid_repository", "package URL must remain inside the repository origin and path")
+	}
+	return resolved.String(), nil
+}
+
+// RepositoryChannel finds a named channel in settings.
+func RepositoryChannel(settings domain.Settings, name string) (domain.Channel, bool) {
+	for _, ch := range settings.Channels {
+		if ch.Name == name {
+			return ch, true
+		}
+	}
+	return domain.Channel{}, false
+}
+
+// RepositoryIndexCacheKey computes a stable cache key for a channel.
+func RepositoryIndexCacheKey(channel domain.Channel) string {
+	channel = DefaultChannel(channel)
+	return strings.Join([]string{channel.Name, channel.URL, channel.Distribution, channel.Component, channel.Architecture, ChannelKeyringPath(channel)}, "\x00")
+}
+
+// LoadRepositoryIndexCached loads a repository index using an in-memory cache and disk cache options.
+func LoadRepositoryIndexCached(ctx context.Context, channel domain.Channel, opts CacheOptions, cache map[string]domain.RepositoryIndex) (domain.RepositoryIndex, error) {
+	if cache != nil {
+		key := RepositoryIndexCacheKey(channel)
+		if index, exists := cache[key]; exists {
+			return index, nil
+		}
+		index, err := LoadRepositoryIndex(ctx, channel, opts)
+		if err != nil {
+			return domain.RepositoryIndex{}, err
+		}
+		cache[key] = index
+		return index, nil
+	}
+	return LoadRepositoryIndex(ctx, channel, opts)
+}
+
+// OrderedChannels returns settings.Channels with preferred (if present) first.
+func OrderedChannels(settings domain.Settings, preferred string) []domain.Channel {
+	ordered := make([]domain.Channel, 0, len(settings.Channels))
+	if preferred != "" {
+		if ch, ok := RepositoryChannel(settings, preferred); ok {
+			ordered = append(ordered, ch)
+		}
+	}
+	for _, ch := range settings.Channels {
+		if ch.Name != preferred {
+			ordered = append(ordered, ch)
+		}
+	}
+	return ordered
+}
+
+// LookupRepositoryVersion finds an exact or version-equivalent entry in versions.
+func LookupRepositoryVersion(versions map[string]domain.RepositoryVersion, wanted string) (domain.RepositoryVersion, string, bool) {
+	if entry, ok := versions[wanted]; ok {
+		return entry, wanted, true
+	}
+	candidates := make([]string, 0, len(versions))
+	for candidate := range versions {
+		candidates = append(candidates, candidate)
+	}
+	sort.Strings(candidates)
+	for _, candidate := range candidates {
+		if version.Equal(candidate, wanted) {
+			return versions[candidate], candidate, true
+		}
+	}
+	return domain.RepositoryVersion{}, "", false
+}
+
+// LatestRepositoryVersion returns the highest-versioned entry in versions.
+func LatestRepositoryVersion(versions map[string]domain.RepositoryVersion) (domain.RepositoryVersion, string, bool) {
+	if len(versions) == 0 {
+		return domain.RepositoryVersion{}, "", false
+	}
+	versionNames := make([]string, 0, len(versions))
+	for ver := range versions {
+		versionNames = append(versionNames, ver)
+	}
+	best := versionNames[0]
+	for _, candidate := range versionNames[1:] {
+		var cmp int
+		var err error
+		if versions[candidate].Debian || versions[best].Debian {
+			cmp, err = version.CompareDebian(candidate, best)
+		} else {
+			cmp, err = version.Compare(candidate, best)
+		}
+		if err == nil && cmp > 0 {
+			best = candidate
+		}
+	}
+	return versions[best], best, true
+}
+
+// FindRepositoryVersionCached finds a specific version or "latest" across ordered channels.
+func FindRepositoryVersionCached(ctx context.Context, settings domain.Settings, requestedName, wantedVersion, preferred string, opts CacheOptions, cache map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
+	ordered := OrderedChannels(settings, preferred)
+	var lastErr error
+	sawValidIndex := false
+	availableVersions := []string{}
+	for _, ch := range ordered {
+		index, err := LoadRepositoryIndexCached(ctx, ch, opts, cache)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		sawValidIndex = true
+		versions := index.Packages[version.NormalizePackageName(requestedName)]
+		for ver := range versions {
+			availableVersions = append(availableVersions, ver)
+		}
+		var entry domain.RepositoryVersion
+		var candidate string
+		var ok bool
+		if strings.EqualFold(wantedVersion, "latest") {
+			entry, candidate, ok = LatestRepositoryVersion(versions)
+		} else {
+			entry, candidate, ok = LookupRepositoryVersion(versions, wantedVersion)
+		}
+		if ok {
+			return ch.Name, ch, candidate, entry, nil
+		}
+	}
+	if lastErr != nil && !sawValidIndex {
+		return "", domain.Channel{}, "", domain.RepositoryVersion{}, lastErr
+	}
+	detail := requestedName + " " + wantedVersion
+	if len(availableVersions) > 0 {
+		sort.Strings(availableVersions)
+		if len(availableVersions) > 5 {
+			availableVersions = availableVersions[len(availableVersions)-5:]
+		}
+		detail += "; available: " + strings.Join(availableVersions, ", ")
+	} else {
+		detail += "; package not found in configured channels"
+	}
+	return "", domain.Channel{}, "", domain.RepositoryVersion{}, apperrors.New("version_not_found", detail)
+}
+
+// SelectRepositoryVersionCached selects the highest version satisfying constraint across ordered channels.
+func SelectRepositoryVersionCached(ctx context.Context, settings domain.Settings, name, constraint, preferred string, opts CacheOptions, cache map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
+	type candidate struct {
+		repo    string
+		channel domain.Channel
+		version string
+		entry   domain.RepositoryVersion
+	}
+	var stable, prerelease []candidate
+	var lastErr error
+	sawValidIndex := false
+	for _, ch := range OrderedChannels(settings, preferred) {
+		index, err := LoadRepositoryIndexCached(ctx, ch, opts, cache)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		sawValidIndex = true
+		versions := index.Packages[version.NormalizePackageName(name)]
+		if len(versions) == 0 && len(index.Provides) > 0 {
+			if providers := index.Provides[version.NormalizePackageName(name)]; len(providers) > 0 {
+				versions = index.Packages[providers[0]]
+			}
+		}
+		versionNames := make([]string, 0, len(versions))
+		for ver := range versions {
+			versionNames = append(versionNames, ver)
+		}
+		sort.Strings(versionNames)
+		for _, ver := range versionNames {
+			ok, err := version.Satisfies(ver, constraint)
+			if err != nil || !ok {
+				continue
+			}
+			item := candidate{repo: ch.Name, channel: ch, version: ver, entry: versions[ver]}
+			if !item.entry.Debian && version.IsPEP440Prerelease(ver) {
+				prerelease = append(prerelease, item)
+			} else {
+				stable = append(stable, item)
+			}
+		}
+	}
+	candidates := stable
+	if version.SpecifierRequestsPrerelease(constraint) {
+		candidates = append(append([]candidate{}, stable...), prerelease...)
+	} else if len(candidates) == 0 {
+		candidates = prerelease
+	}
+	if len(candidates) == 0 {
+		if lastErr != nil && !sawValidIndex {
+			return "", domain.Channel{}, "", domain.RepositoryVersion{}, lastErr
+		}
+		return "", domain.Channel{}, "", domain.RepositoryVersion{}, apperrors.New("dependency_not_found", name+constraint)
+	}
+	selected := candidates[0]
+	for _, item := range candidates[1:] {
+		var cmp int
+		var err error
+		if item.entry.Debian || selected.entry.Debian {
+			cmp, err = version.CompareDebian(item.version, selected.version)
+		} else {
+			cmp, err = version.Compare(item.version, selected.version)
+		}
+		if err == nil && cmp > 0 {
+			selected = item
+		}
+	}
+	return selected.repo, selected.channel, selected.version, selected.entry, nil
+}

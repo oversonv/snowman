@@ -103,7 +103,7 @@ func TestRootDataAndCommandLinksMigrateFromHome(t *testing.T) {
 	db.Packages["demo"] = pkg
 	db.Artifacts[dir] = pkg
 	db.ProfileClosures["default.toml"] = map[string]string{"demo": dir}
-	settings := Settings{ProfileName: "default.toml", Enabled: []string{"demo==1.0"}}
+	settings := Settings{ProfileName: "default.toml", Enabled: []string{"demo#1.0"}}
 	if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestLegacyNixBinLinksMigrateIntoTermuxPathAndRunByName(t *testing.T) {
 	}
 	db.Artifacts[storeDir] = db.Packages["neofetch"]
 	db.ProfileClosures["default.toml"] = map[string]string{"neofetch": storeDir}
-	settings := Settings{Channels: []Channel{}, Enabled: []string{"neofetch==1.0-1"}, ProfileName: "default.toml"}
+	settings := Settings{Channels: []Channel{}, Enabled: []string{"neofetch#1.0-1"}, ProfileName: "default.toml"}
 	if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
 		t.Fatalf("legacy command link migration failed: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestLegacyLinkMigrationDoesNotOverwriteExistingTermuxCommand(t *testing.T) 
 	db.Packages["neofetch"] = InstalledPackage{Name: "neofetch", Version: "1.0-1", Dir: storeDir, Entrypoints: []string{"payload/bin/neofetch"}}
 	db.Artifacts[storeDir] = db.Packages["neofetch"]
 	db.ProfileClosures["default.toml"] = map[string]string{"neofetch": storeDir}
-	settings := Settings{Channels: []Channel{}, Enabled: []string{"neofetch==1.0-1"}, ProfileName: "default.toml"}
+	settings := Settings{Channels: []Channel{}, Enabled: []string{"neofetch#1.0-1"}, ProfileName: "default.toml"}
 	if err := migrateLegacyCommandLinks(paths, db, settings); err == nil {
 		t.Fatal("migration must reject an existing non-symlink command instead of overwriting it")
 	}
@@ -339,7 +339,7 @@ func TestAndroidEnvInstallPublishesCommandIntoPrefixBin(t *testing.T) {
 	if err := saveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main:snowman-path-test==1.0.0"); err != nil {
+	if err := envInstall(paths, "main#snowman-path-test#1.0.0"); err != nil {
 		t.Fatalf("Android-path install failed: %v", err)
 	}
 
@@ -354,7 +354,7 @@ func TestAndroidEnvInstallPublishesCommandIntoPrefixBin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "snowman-path-test==1.0.0" {
+	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "snowman-path-test#1.0.0" {
 		t.Fatalf("installed target was not persisted in enabled: %#v", loaded.Enabled)
 	}
 
@@ -404,7 +404,7 @@ func TestLegacyMigrationReplacesStaleSnowmanLinkInTermuxBin(t *testing.T) {
 	}
 	db.Artifacts["new-neofetch"] = db.Packages["neofetch"]
 	db.ProfileClosures["default.toml"] = map[string]string{"neofetch": "new-neofetch"}
-	settings := Settings{Channels: []Channel{}, Enabled: []string{"neofetch==2.0-1"}, ProfileName: "default.toml"}
+	settings := Settings{Channels: []Channel{}, Enabled: []string{"neofetch#2.0-1"}, ProfileName: "default.toml"}
 	if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
 		t.Fatalf("legacy link migration failed: %v", err)
 	}

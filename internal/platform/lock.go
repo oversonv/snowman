@@ -1,4 +1,4 @@
-package snowman
+package platform
 
 import (
 	"fmt"
@@ -7,7 +7,8 @@ import (
 	"syscall"
 )
 
-func acquireLock(path string) (func(), error) {
+// AcquireLock acquires an exclusive advisory flock on path and returns an unlock function.
+func AcquireLock(path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}

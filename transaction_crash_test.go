@@ -113,7 +113,7 @@ func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Dat
 	profilePathDefault, _ := profilePath(paths, "default.toml")
 	profilePathNext, _ := profilePath(paths, "next.toml")
 	oldProfile := []byte(encodeProfileTOML(nil))
-	newProfile := []byte(encodeProfileTOML([]string{"demo==2.0.0"}))
+	newProfile := []byte(encodeProfileTOML([]string{"demo#2.0.0"}))
 	if err := os.WriteFile(profilePathDefault, oldProfile, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Dat
 		t.Fatal(err)
 	}
 	oldSettings := []byte(encodeSettingsTOML(Settings{Channels: []Channel{{Name: "main", URL: "https://example.org"}}}))
-	newSettings := []byte(encodeSettingsTOML(Settings{Channels: []Channel{{Name: "main", URL: "https://example.org"}}, Enabled: []string{"demo==2.0.0"}}))
+	newSettings := []byte(encodeSettingsTOML(Settings{Channels: []Channel{{Name: "main", URL: "https://example.org"}}, Enabled: []string{"demo#2.0.0"}}))
 	if err := os.WriteFile(paths.Settings, oldSettings, 0o644); err != nil {
 		t.Fatal(err)
 	}

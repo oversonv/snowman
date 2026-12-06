@@ -52,7 +52,7 @@ func TestRejectNullLegacyDatabaseWithoutOverwriting(t *testing.T) {
 		t.Fatal("expected JSON null legacy database to be rejected")
 	} else {
 		var appErr *applicationError
-		if !errors.As(err, &appErr) || appErr.code != "invalid_database" {
+		if !errors.As(err, &appErr) || appErr.Code != "invalid_database" {
 			t.Fatalf("expected invalid_database error, got %T: %v", err, err)
 		}
 	}

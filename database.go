@@ -10,37 +10,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/oversonv/snowman/internal/domain"
 )
 
-const databaseSchemaVersion = 4
+const databaseSchemaVersion = 5
 
-type InstalledPackage struct {
-	Name          string            `json:"name"`
-	Version       string            `json:"version"`
-	Hash          string            `json:"hash"`
-	ManifestHash  string            `json:"manifest_hash"`
-	ChecksumsHash string            `json:"checksums_hash"`
-	Dir           string            `json:"dir"`
-	Source        string            `json:"source"`
-	Description   string            `json:"description,omitempty"`
-	Architecture  string            `json:"architecture,omitempty"`
-	Size          int64             `json:"size,omitempty"`
-	Provides      string            `json:"provides,omitempty"`
-	Dependencies  []string          `json:"dependencies"`
-	Files         []string          `json:"files"`
-	Entrypoints   []string          `json:"entrypoints"`
-	Modes         map[string]uint32 `json:"modes,omitempty"`
-	Frozen        bool              `json:"frozen"`
-}
-
-type Database struct {
-	SchemaVersion   int                          `json:"schema_version"`
-	Packages        map[string]InstalledPackage  `json:"packages"`
-	LegacyPackages  map[string]InstalledPackage  `json:"legacy_packages,omitempty"`
-	Artifacts       map[string]InstalledPackage  `json:"artifacts,omitempty"`
-	ProfileClosures map[string]map[string]string `json:"profile_closures,omitempty"`
-	ProfileFrozen   map[string]map[string]string `json:"profile_frozen,omitempty"`
-}
+type (
+	InstalledPackage = domain.InstalledPackage
+	Database         = domain.Database
+)
 
 func emptyDatabase() Database {
 	return Database{
@@ -89,11 +68,12 @@ func loadDatabase(path string) (Database, error) {
 				db.Artifacts[pkg.Dir] = pkg
 			}
 		}
+		migratedLegacyKeys := migrateLegacyPackageKeys(&db)
 		storePath := filepath.Join(filepath.Dir(filepath.Dir(path)), "store")
 		if err := validateDatabase(db, storePath); err != nil {
 			return Database{}, appError("invalid_database", err.Error())
 		}
-		if cleanMissingUnreferencedArtifacts(storePath, &db) {
+		if migratedLegacyKeys || cleanMissingUnreferencedArtifacts(storePath, &db) {
 			if err := saveDatabase(path, db); err != nil {
 				return Database{}, err
 			}
@@ -118,7 +98,7 @@ func loadDatabase(path string) (Database, error) {
 		legacyRecords = append(legacyRecords, InstalledPackage{Name: old.Name, Version: old.Version, Hash: hash, Dir: old.Dir, Source: "legacy", Dependencies: []string{}, Files: []string{}, Entrypoints: []string{}})
 	}
 	sort.Slice(legacyRecords, func(i, j int) bool {
-		return normalizePackageName(legacyRecords[i].Name)+"=="+legacyRecords[i].Version < normalizePackageName(legacyRecords[j].Name)+"=="+legacyRecords[j].Version
+		return legacyPackageKey(legacyRecords[i].Name, legacyRecords[i].Version) < legacyPackageKey(legacyRecords[j].Name, legacyRecords[j].Version)
 	})
 	for _, record := range legacyRecords {
 		key := normalizePackageName(record.Name)
@@ -129,16 +109,39 @@ func loadDatabase(path string) (Database, error) {
 		}
 		cmp, _ := compareVersions(record.Version, previous.Version)
 		if cmp > 0 {
-			db.LegacyPackages[key+"=="+previous.Version] = previous
+			db.LegacyPackages[legacyPackageKey(previous.Name, previous.Version)] = previous
 			db.Packages[key] = record
 		} else {
-			db.LegacyPackages[key+"=="+record.Version] = record
+			db.LegacyPackages[legacyPackageKey(record.Name, record.Version)] = record
 		}
 	}
 	if err := saveDatabase(path, db); err != nil {
 		return Database{}, err
 	}
 	return db, nil
+}
+
+func legacyPackageKey(name, version string) string {
+	return formatPackageVersion(normalizePackageName(name), version)
+}
+
+// migrateLegacyPackageKeys rewrites legacy "<name>==<version>" keys from
+// database schema 4 and earlier to the canonical "<name>#<version>" form.
+func migrateLegacyPackageKeys(db *Database) bool {
+	if db == nil || len(db.LegacyPackages) == 0 {
+		return false
+	}
+	migrated := false
+	for key, pkg := range db.LegacyPackages {
+		canonical := legacyPackageKey(pkg.Name, pkg.Version)
+		if key == canonical {
+			continue
+		}
+		delete(db.LegacyPackages, key)
+		db.LegacyPackages[canonical] = pkg
+		migrated = true
+	}
+	return migrated
 }
 
 // cleanMissingUnreferencedArtifacts removes stale database records only when
@@ -293,7 +296,7 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 		if err != nil {
 			return err
 		}
-		if !sameStrings(generation.Enabled, settings.Enabled) {
+		if !sameEnabledSpecs(generation.Enabled, settings.Enabled) {
 			return appError("invalid_database", "profile roots do not match the active generation")
 		}
 		if !sameArtifactReferences(generation.Closure, db.ProfileClosures[settings.ProfileName]) {
@@ -339,7 +342,7 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 	}
 
 	for _, spec := range settings.Enabled {
-		name, version, err := parsePackageVersion(spec)
+		name, version, err := parseStoredPackageVersion(spec)
 		if err != nil {
 			return wrapAppError("invalid_config", "invalid enabled package in profile "+settings.ProfileName, err)
 		}
@@ -406,7 +409,7 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 		return nil
 	}
 	for _, spec := range settings.Enabled {
-		name, _, _ := parsePackageVersion(spec)
+		name, _, _ := parseStoredPackageVersion(spec)
 		if err := visit(normalizePackageName(name)); err != nil {
 			return err
 		}
@@ -465,6 +468,26 @@ func isSHA256(value string) bool {
 	return err == nil
 }
 
+func canonicalStoredSpec(spec string) string {
+	name, version, err := parseStoredPackageVersion(spec)
+	if err != nil {
+		return spec
+	}
+	return formatPackageVersion(name, version)
+}
+
+func sameEnabledSpecs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if canonicalStoredSpec(a[i]) != canonicalStoredSpec(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func sameStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -493,7 +516,7 @@ func listInstalled(db Database) []string {
 		if p.Frozen {
 			suffix = " [frozen]"
 		}
-		lines = append(lines, p.Name+"=="+p.Version+suffix)
+		lines = append(lines, formatPackageVersion(p.Name, p.Version)+suffix)
 	}
 	legacyKeys := make([]string, 0, len(db.LegacyPackages))
 	for key := range db.LegacyPackages {
@@ -502,7 +525,7 @@ func listInstalled(db Database) []string {
 	sort.Strings(legacyKeys)
 	for _, key := range legacyKeys {
 		p := db.LegacyPackages[key]
-		lines = append(lines, p.Name+"=="+p.Version+" [legacy]")
+		lines = append(lines, formatPackageVersion(p.Name, p.Version)+" [legacy]")
 	}
 	return lines
 }
@@ -517,7 +540,7 @@ func frozenPackages(db Database) []string {
 	lines := make([]string, 0, len(keys))
 	for _, key := range keys {
 		p := db.Packages[key]
-		lines = append(lines, p.Name+"=="+p.Version)
+		lines = append(lines, formatPackageVersion(p.Name, p.Version))
 	}
 	return lines
 }
@@ -530,7 +553,7 @@ func validateDatabase(db Database, storePath string) error {
 		if !legacy && databasePackageKey(p.Name) != key {
 			return fmt.Errorf("package database key does not match package name: %q", key)
 		}
-		if legacy && key != databasePackageKey(p.Name)+"=="+p.Version {
+		if legacy && key != legacyPackageKey(p.Name, p.Version) {
 			return fmt.Errorf("invalid legacy package database key: %q", key)
 		}
 		if !legacy && p.Source != "legacy" {

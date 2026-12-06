@@ -1,0 +1,587 @@
+package apt
+
+import (
+	"bytes"
+	"compress/bzip2"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/version"
+)
+
+const (
+	maxAPTIndexCompressed   = int64(128 << 20)
+	maxAPTIndexDecompressed = int64(128 << 20)
+	maxAPTReleaseAge        = 7 * 24 * time.Hour
+)
+
+// Release holds parsed APT Release metadata.
+type Release struct {
+	Architectures []string
+	Components    []string
+	Date          time.Time
+	ValidUntil    time.Time
+	SHA256        map[string]IndexDigest
+}
+
+// IndexDigest holds a SHA256 digest and size from an APT Release file.
+type IndexDigest struct {
+	SHA256 string
+	Size   int64
+}
+
+// DefaultChannel fills in default APT distribution, component, and architecture.
+func DefaultChannel(channel domain.Channel) domain.Channel {
+	parsed, _ := url.Parse(channel.URL)
+	path := strings.TrimRight(parsed.Path, "/")
+	if channel.Distribution == "" || channel.Component == "" {
+		switch {
+		case strings.HasSuffix(path, "/termux-main"):
+			if channel.Distribution == "" {
+				channel.Distribution = "stable"
+			}
+			if channel.Component == "" {
+				channel.Component = "main"
+			}
+		case strings.HasSuffix(path, "/termux-root"):
+			if channel.Distribution == "" {
+				channel.Distribution = "root"
+			}
+			if channel.Component == "" {
+				channel.Component = "stable"
+			}
+		case strings.HasSuffix(path, "/termux-x11"):
+			if channel.Distribution == "" {
+				channel.Distribution = "x11"
+			}
+			if channel.Component == "" {
+				channel.Component = "main"
+			}
+		}
+	}
+	if channel.Distribution == "" {
+		channel.Distribution = "stable"
+	}
+	if channel.Component == "" {
+		channel.Component = "main"
+	}
+	if channel.Architecture == "" {
+		channel.Architecture = platform.DebianArchitecture()
+	}
+	return channel
+}
+
+// LoadAPTIndex fetches, verifies, and parses an APT repository index.
+func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, error) {
+	channel = DefaultChannel(channel)
+	if channel.URL == "" || !ValidToken(channel.Distribution) || !ValidToken(channel.Component) || !ValidDebianArchitecture(channel.Architecture) {
+		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "APT channel has an invalid URL, distribution, component, or architecture")
+	}
+	base, err := url.Parse(strings.TrimRight(channel.URL, "/") + "/")
+	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
+		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid APT repository URL")
+	}
+
+	releasePath := "dists/" + channel.Distribution + "/Release"
+	releaseURL := base.ResolveReference(&url.URL{Path: releasePath}).String()
+	releaseRaw, err := FetchBytesLimited(ctx, releaseURL, 8<<20)
+	if err != nil {
+		return domain.RepositoryIndex{}, err
+	}
+	signatureURL := releaseURL + ".gpg"
+	signatureRaw, err := FetchBytesLimited(ctx, signatureURL, 1<<20)
+	if err != nil {
+		return domain.RepositoryIndex{}, apperrors.New("repository_signature", "cannot fetch detached Release signature: "+err.Error())
+	}
+	if err := VerifyAPTReleaseSignature(ctx, releaseRaw, signatureRaw, channel); err != nil {
+		return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
+	}
+	release, err := ParseAPTRelease(string(releaseRaw))
+	if err != nil {
+		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid Release metadata: "+err.Error())
+	}
+	if err := ValidateReleaseFreshness(release, time.Now()); err != nil {
+		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", err.Error())
+	}
+	if !containsString(release.Components, channel.Component) && len(release.Components) > 0 {
+		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "component "+channel.Component+" is not published by this distribution")
+	}
+	if len(release.Architectures) > 0 && !containsString(release.Architectures, channel.Architecture) {
+		return domain.RepositoryIndex{}, apperrors.New("unsupported_architecture", channel.Architecture)
+	}
+
+	architectures := []string{channel.Architecture}
+	if channel.Architecture != "all" {
+		architectures = append(architectures, "all")
+	}
+	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}, Debian: true}
+	loadedAny := false
+	loadedNative := false
+	for _, arch := range architectures {
+		prefix := channel.Component + "/binary-" + arch + "/Packages"
+		indexRaw, err := fetchAPTIndexAt(ctx, base, channel.Distribution, prefix, release)
+		if err != nil {
+			if isApplicationError(err, "not_found") && arch == "all" {
+				continue
+			}
+			if isApplicationError(err, "not_found") && arch == channel.Architecture {
+				return domain.RepositoryIndex{}, apperrors.New("not_found", "APT Packages index for architecture "+arch)
+			}
+			return domain.RepositoryIndex{}, err
+		}
+		loadedAny = true
+		if arch == channel.Architecture {
+			loadedNative = true
+		}
+		entries, err := ParseAPTPackages(indexRaw)
+		if err != nil {
+			return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid Packages index: "+err.Error())
+		}
+		for _, item := range entries {
+			if item.Architecture != "all" && item.Architecture != channel.Architecture {
+				continue
+			}
+			key := version.NormalizePackageName(item.Package)
+			if result.Packages[key] == nil {
+				result.Packages[key] = map[string]domain.RepositoryVersion{}
+			}
+			if previous, exists := result.Packages[key][item.Version]; exists {
+				if previous.File != item.File || previous.SHA256 != item.SHA256 {
+					return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "conflicting duplicate package entry: "+item.Package+"#"+item.Version)
+				}
+				continue
+			}
+			result.Packages[key][item.Version] = item
+		}
+	}
+	if !loadedAny || !loadedNative {
+		return domain.RepositoryIndex{}, apperrors.New("not_found", "APT Packages indexes for "+channel.Architecture)
+	}
+	BuildProvidesIndex(&result)
+	return result, nil
+}
+
+// VerifyAPTReleaseSignature verifies the detached Release.gpg signature using gpgv.
+func VerifyAPTReleaseSignature(parent context.Context, release, signature []byte, channel domain.Channel) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if len(release) == 0 || len(signature) == 0 {
+		return fmt.Errorf("Release metadata or detached signature is empty")
+	}
+	gpgv, err := exec.LookPath("gpgv")
+	if err != nil {
+		return fmt.Errorf("gpgv is required to verify APT repository metadata")
+	}
+	keyrings, err := aptTrustedKeyringsForChannel(channel)
+	if err != nil {
+		return err
+	}
+	if len(keyrings) == 0 {
+		return fmt.Errorf("no keyring is configured for this repository; use channel install --keyring PATH or set SNOWMAN_KEYRING_<CHANNEL>")
+	}
+	tempDir, err := os.MkdirTemp("", "snowman-apt-verify-")
+	if err != nil {
+		return fmt.Errorf("cannot create signature verification workspace: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	releasePath := filepath.Join(tempDir, "Release")
+	signaturePath := filepath.Join(tempDir, "Release.gpg")
+	if err := os.WriteFile(releasePath, release, 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(signaturePath, signature, 0o600); err != nil {
+		return err
+	}
+	args := []string{"--status-fd=1"}
+	for _, keyring := range keyrings {
+		args = append(args, "--keyring", keyring)
+	}
+	args = append(args, signaturePath, releasePath)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gpgv, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(output))
+		if message == "" {
+			message = err.Error()
+		}
+		return fmt.Errorf("APT Release signature verification failed: %s", message)
+	}
+	return nil
+}
+
+// ChannelKeyringPath returns the configured or environment-overridden keyring path for channel.
+func ChannelKeyringPath(channel domain.Channel) string {
+	envSuffix := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' {
+			return r - 32
+		}
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, channel.Name)
+	path := strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING_" + envSuffix))
+	if path == "" {
+		path = strings.TrimSpace(channel.Keyring)
+	}
+	path = os.ExpandEnv(path)
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
+func aptTrustedKeyringsForChannel(channel domain.Channel) ([]string, error) {
+	path := ChannelKeyringPath(channel)
+	if path == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("repository keyring path must be absolute: %s", path)
+	}
+	return collectAPTKeyrings([]string{path})
+}
+
+func collectAPTKeyrings(patterns []string) ([]string, error) {
+	keyrings := []string{}
+	seen := map[string]bool{}
+	for _, candidate := range patterns {
+		matches := []string{}
+		info, statErr := os.Stat(candidate)
+		if statErr == nil && info.IsDir() {
+			var globErr error
+			matches, globErr = filepath.Glob(filepath.Join(candidate, "*.gpg"))
+			if globErr != nil {
+				return nil, fmt.Errorf("invalid keyring directory %q: %w", candidate, globErr)
+			}
+		} else if statErr == nil && info.Mode().IsRegular() {
+			matches = []string{candidate}
+		} else if statErr != nil {
+			return nil, fmt.Errorf("repository keyring %q is unavailable: %w", candidate, statErr)
+		}
+		for _, match := range matches {
+			resolved, err := filepath.Abs(match)
+			if err != nil || seen[resolved] {
+				continue
+			}
+			fileInfo, err := os.Stat(match)
+			if err != nil || !fileInfo.Mode().IsRegular() || fileInfo.Size() == 0 {
+				continue
+			}
+			seen[resolved] = true
+			keyrings = append(keyrings, match)
+		}
+	}
+	return keyrings, nil
+}
+
+func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix string, release Release) ([]byte, error) {
+	candidates := []struct {
+		suffix string
+		kind   string
+	}{
+		{".gz", "gz"},
+		{".bz2", "bz2"},
+		{"", "plain"},
+		{".xz", "xz"},
+	}
+	var lastErr error
+	for _, candidate := range candidates {
+		relative := prefix + candidate.suffix
+		digest, listed := release.SHA256[relative]
+		if !listed {
+			continue
+		}
+		indexURL := base.ResolveReference(&url.URL{Path: "dists/" + distribution + "/" + relative}).String()
+		raw, err := FetchBytesLimited(ctx, indexURL, maxAPTIndexCompressed)
+		if err != nil {
+			lastErr = err
+			if isApplicationError(err, "not_found") {
+				continue
+			}
+			return nil, err
+		}
+		if int64(len(raw)) != digest.Size {
+			return nil, apperrors.New("invalid_repository", "Packages index size does not match Release metadata: "+relative)
+		}
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) != digest.SHA256 {
+			return nil, apperrors.New("checksum_mismatch", "APT index "+relative)
+		}
+		decoded, err := decompressAPTIndex(ctx, raw, candidate.kind)
+		if err != nil {
+			return nil, apperrors.New("invalid_repository", "cannot decompress "+relative+": "+err.Error())
+		}
+		return decoded, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, apperrors.New("not_found", "APT Packages index "+prefix)
+}
+
+func decompressAPTIndex(ctx context.Context, raw []byte, kind string) ([]byte, error) {
+	var reader io.Reader
+	switch kind {
+	case "plain":
+		reader = bytes.NewReader(raw)
+	case "gz":
+		gz, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		defer gz.Close()
+		reader = gz
+	case "bz2":
+		reader = bzip2.NewReader(bytes.NewReader(raw))
+	case "xz":
+		return deb.RunXZDecompress(ctx, raw, maxAPTIndexDecompressed)
+	default:
+		return nil, fmt.Errorf("unsupported compression %q", kind)
+	}
+	output, err := io.ReadAll(io.LimitReader(reader, maxAPTIndexDecompressed+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(output)) > maxAPTIndexDecompressed {
+		return nil, fmt.Errorf("decompressed Packages index exceeds size limit")
+	}
+	return output, nil
+}
+
+func parseAPTDate(value string) (time.Time, error) {
+	for _, layout := range []string{
+		time.RFC1123,
+		time.RFC1123Z,
+		"Mon, 2 Jan 2006 15:04:05 MST",
+		"Mon, 2 Jan 2006 15:04:05 -0700",
+	} {
+		parsed, err := time.Parse(layout, value)
+		if err == nil {
+			return parsed, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported timestamp format")
+}
+
+// ParseAPTRelease parses an APT Release file into structured metadata.
+func ParseAPTRelease(raw string) (Release, error) {
+	fields, err := deb.ParseControlFieldsStrict(raw)
+	if err != nil {
+		return Release{}, err
+	}
+	result := Release{
+		Architectures: strings.Fields(fields["architectures"]),
+		Components:    strings.Fields(fields["components"]),
+		SHA256:        map[string]IndexDigest{},
+	}
+	for fieldName, destination := range map[string]*time.Time{"date": &result.Date, "valid-until": &result.ValidUntil} {
+		value := strings.TrimSpace(fields[fieldName])
+		if value == "" {
+			continue
+		}
+		parsed, parseErr := parseAPTDate(value)
+		if parseErr != nil {
+			return Release{}, fmt.Errorf("invalid %s timestamp: %w", fieldName, parseErr)
+		}
+		*destination = parsed
+	}
+	if !result.Date.IsZero() && !result.ValidUntil.IsZero() && result.ValidUntil.Before(result.Date) {
+		return Release{}, fmt.Errorf("Valid-Until precedes Date")
+	}
+	if len(result.Architectures) == 0 || len(result.Components) == 0 {
+		return Release{}, fmt.Errorf("Release metadata must declare Architectures and Components")
+	}
+	for _, arch := range result.Architectures {
+		if !ValidDebianArchitecture(arch) {
+			return Release{}, fmt.Errorf("invalid architecture in Release metadata: %q", arch)
+		}
+	}
+	for _, component := range result.Components {
+		if !ValidToken(component) {
+			return Release{}, fmt.Errorf("invalid component in Release metadata: %q", component)
+		}
+	}
+	rawSHA := fields["sha256"]
+	if rawSHA != "" {
+		for _, line := range strings.Split(rawSHA, "\n") {
+			parts := strings.Fields(line)
+			if len(parts) == 0 {
+				continue
+			}
+			if len(parts) != 3 {
+				return Release{}, fmt.Errorf("invalid SHA256 entry")
+			}
+			size, parseErr := strconv.ParseInt(parts[1], 10, 64)
+			if parseErr != nil || size <= 0 || len(parts[0]) != 64 || !ValidRelativePath(parts[2]) {
+				return Release{}, fmt.Errorf("invalid SHA256 entry")
+			}
+			if _, decodeErr := hex.DecodeString(parts[0]); decodeErr != nil {
+				return Release{}, fmt.Errorf("invalid SHA256 digest")
+			}
+			if _, duplicate := result.SHA256[parts[2]]; duplicate {
+				return Release{}, fmt.Errorf("duplicate SHA256 path %q", parts[2])
+			}
+			result.SHA256[parts[2]] = IndexDigest{SHA256: strings.ToLower(parts[0]), Size: size}
+		}
+	}
+	if len(result.SHA256) == 0 {
+		return Release{}, fmt.Errorf("Release metadata has no SHA256 index hashes")
+	}
+	return result, nil
+}
+
+// ValidateReleaseFreshness checks Release Date and Valid-Until against now.
+func ValidateReleaseFreshness(release Release, now time.Time) error {
+	if release.Date.IsZero() {
+		return fmt.Errorf("APT Release metadata is missing its signed Date")
+	}
+	if release.Date.After(now.Add(10 * time.Minute)) {
+		return fmt.Errorf("APT Release metadata Date is too far in the future")
+	}
+	if now.Sub(release.Date) > maxAPTReleaseAge {
+		return fmt.Errorf("APT Release metadata is older than the maximum age of %s", maxAPTReleaseAge)
+	}
+	if !release.ValidUntil.IsZero() && !now.Before(release.ValidUntil) {
+		return fmt.Errorf("APT Release metadata has expired")
+	}
+	return nil
+}
+
+// ParseAPTPackages parses an APT Packages index into RepositoryVersion entries.
+func ParseAPTPackages(raw []byte) ([]domain.RepositoryVersion, error) {
+	paragraphs := deb.SplitControlParagraphs(string(raw))
+	result := make([]domain.RepositoryVersion, 0, len(paragraphs))
+	for _, paragraph := range paragraphs {
+		fields, fieldErr := deb.ParseControlFieldsStrict(paragraph)
+		if fieldErr != nil {
+			return nil, fieldErr
+		}
+		name := fields["package"]
+		ver := fields["version"]
+		architecture := fields["architecture"]
+		filename := fields["filename"]
+		sha := strings.ToLower(strings.TrimSpace(fields["sha256"]))
+		if name == "" && ver == "" && filename == "" {
+			continue
+		}
+		if !version.IsValidPackageName(name) || !version.ParseDebian(ver).Valid {
+			return nil, fmt.Errorf("invalid Package or Version field: %q %q", name, ver)
+		}
+		if architecture == "" || !ValidDebianArchitecture(architecture) {
+			return nil, fmt.Errorf("invalid Architecture field for %s", name)
+		}
+		if !ValidRelativePath(filename) {
+			return nil, fmt.Errorf("invalid Filename field for %s", name)
+		}
+		size, sizeErr := strconv.ParseInt(strings.TrimSpace(fields["size"]), 10, 64)
+		if sizeErr != nil || size <= 0 {
+			return nil, fmt.Errorf("missing or invalid Size field for %s", name)
+		}
+		if len(sha) != 64 {
+			return nil, fmt.Errorf("missing or invalid SHA256 field for %s", name)
+		}
+		if _, err := hex.DecodeString(sha); err != nil {
+			return nil, fmt.Errorf("invalid SHA256 field for %s", name)
+		}
+		result = append(result, domain.RepositoryVersion{
+			File: filename, SHA256: sha, Size: size,
+			Architecture: architecture, Dependencies: combineDependencyFields(fields["pre-depends"], fields["depends"]),
+			Conflicts:   combineDependencyFields(fields["conflicts"], fields["breaks"]),
+			Description: strings.TrimSpace(fields["description"]), Provides: strings.TrimSpace(fields["provides"]),
+			Debian: true,
+		})
+		// Package names are held in the map key; keep it alongside this record
+		// in an unexported side field until the caller adds the entry.
+		result[len(result)-1].Package = name
+		result[len(result)-1].Version = ver
+	}
+	return result, nil
+}
+
+func combineDependencyFields(preDepends, depends string) string {
+	values := []string{}
+	if strings.TrimSpace(preDepends) != "" {
+		values = append(values, preDepends)
+	}
+	if strings.TrimSpace(depends) != "" {
+		values = append(values, depends)
+	}
+	return strings.Join(values, ", ")
+}
+
+// ValidToken validates an APT distribution or component token.
+func ValidToken(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, ch := range value {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("+.-_", ch)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidDebianArchitecture validates a Debian architecture identifier.
+func ValidDebianArchitecture(value string) bool {
+	if value == "all" {
+		return true
+	}
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidRelativePath reports whether value is a safe repository-relative path.
+func ValidRelativePath(value string) bool {
+	if value == "" || strings.Contains(value, "\\") || strings.HasPrefix(value, "/") {
+		return false
+	}
+	for _, part := range strings.Split(value, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func containsString(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func isApplicationError(err error, code string) bool {
+	typed, ok := apperrors.As(err)
+	return ok && typed.Code == code
+}

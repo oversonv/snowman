@@ -1,0 +1,267 @@
+package version
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+var (
+	pep440Pattern           = regexp.MustCompile(`(?i)^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:(?:[-_.]?)(a|b|c|rc|alpha|beta|pre|preview)(?:[-_.]?(\d+))?)?(?:(?:-(\d+))|(?:[-_.]?(post|rev|r)(?:[-_.]?(\d+))?))?(?:[-_.]?(dev)(?:[-_.]?(\d+))?)?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$`)
+	pep440LocalSplitPattern = regexp.MustCompile(`[-_.]`)
+)
+
+type PEPVersion struct {
+	Epoch   string
+	Release []string
+	PreRank int
+	PreNum  string
+	Post    *string
+	Dev     *string
+	Local   []string
+	Valid   bool
+}
+
+// ParsePEP440 parses a PEP 440 version string.
+func ParsePEP440(value string) PEPVersion {
+	if value != strings.TrimSpace(value) {
+		return PEPVersion{}
+	}
+	m := pep440Pattern.FindStringSubmatch(value)
+	if m == nil {
+		return PEPVersion{}
+	}
+	v := PEPVersion{Epoch: m[1], Release: strings.Split(m[2], "."), PreRank: 3, PreNum: "0", Valid: true}
+	if v.Epoch == "" {
+		v.Epoch = "0"
+	}
+	if m[3] != "" {
+		switch strings.ToLower(m[3]) {
+		case "a", "alpha":
+			v.PreRank = 0
+		case "b", "beta":
+			v.PreRank = 1
+		default:
+			v.PreRank = 2
+		}
+		if m[4] != "" {
+			v.PreNum = m[4]
+		}
+	} else if m[8] != "" {
+		v.PreRank = -1
+	}
+	post := m[5]
+	if post == "" && m[6] != "" {
+		post = m[7]
+		if post == "" {
+			post = "0"
+		}
+	}
+	if post != "" {
+		v.Post = &post
+	}
+	if m[8] != "" {
+		dev := m[9]
+		if dev == "" {
+			dev = "0"
+		}
+		v.Dev = &dev
+	}
+	if m[10] != "" {
+		for _, part := range pep440LocalSplitPattern.Split(strings.ToLower(m[10]), -1) {
+			v.Local = append(v.Local, part)
+		}
+	}
+	return v
+}
+
+// IsValid reports whether v is a valid PEP 440 or Debian version.
+func IsValid(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] > 0x7f {
+			return false
+		}
+	}
+	return ParsePEP440(v).Valid || ParseDebian(v).Valid
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// CompareNumericStrings compares two unsigned decimal digit strings numerically.
+func CompareNumericStrings(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if a == "" {
+		a = "0"
+	}
+	if b == "" {
+		b = "0"
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func compareOptionalNumber(a, b *string, absentLow bool) int {
+	if a == nil && b == nil {
+		return 0
+	}
+	if a == nil {
+		if absentLow {
+			return -1
+		}
+		return 1
+	}
+	if b == nil {
+		if absentLow {
+			return 1
+		}
+		return -1
+	}
+	return CompareNumericStrings(*a, *b)
+}
+
+// CompareParsedPEP440 compares two already-parsed PEP 440 versions.
+func CompareParsedPEP440(va, vb PEPVersion) int {
+	if c := CompareNumericStrings(va.Epoch, vb.Epoch); c != 0 {
+		return c
+	}
+	max := len(va.Release)
+	if len(vb.Release) > max {
+		max = len(vb.Release)
+	}
+	for i := 0; i < max; i++ {
+		x, y := "0", "0"
+		if i < len(va.Release) {
+			x = va.Release[i]
+		}
+		if i < len(vb.Release) {
+			y = vb.Release[i]
+		}
+		if c := CompareNumericStrings(x, y); c != 0 {
+			return c
+		}
+	}
+	if va.PreRank < vb.PreRank {
+		return -1
+	}
+	if va.PreRank > vb.PreRank {
+		return 1
+	}
+	if c := CompareNumericStrings(va.PreNum, vb.PreNum); c != 0 {
+		return c
+	}
+	if c := compareOptionalNumber(va.Post, vb.Post, true); c != 0 {
+		return c
+	}
+	if c := compareOptionalNumber(va.Dev, vb.Dev, false); c != 0 {
+		return c
+	}
+	if len(va.Local) == 0 && len(vb.Local) != 0 {
+		return -1
+	}
+	if len(va.Local) != 0 && len(vb.Local) == 0 {
+		return 1
+	}
+	for i := 0; i < len(va.Local) && i < len(vb.Local); i++ {
+		x, y := va.Local[i], vb.Local[i]
+		xNumeric := isASCIIDigits(x)
+		yNumeric := isASCIIDigits(y)
+		var c int
+		if xNumeric && yNumeric {
+			c = CompareNumericStrings(x, y)
+		} else if xNumeric {
+			c = 1
+		} else if yNumeric {
+			c = -1
+		} else {
+			c = strings.Compare(x, y)
+		}
+		if c != 0 {
+			return c
+		}
+	}
+	if len(va.Local) < len(vb.Local) {
+		return -1
+	}
+	if len(va.Local) > len(vb.Local) {
+		return 1
+	}
+	return 0
+}
+
+// ComparePEP440 compares two PEP 440 version strings.
+func ComparePEP440(a, b string) (int, error) {
+	va, vb := ParsePEP440(a), ParsePEP440(b)
+	if !va.Valid || !vb.Valid {
+		return 0, fmt.Errorf("invalid PEP 440 version comparison: %q, %q", a, b)
+	}
+	return CompareParsedPEP440(va, vb), nil
+}
+
+// Equal reports whether versions a and b are equal.
+func Equal(a, b string) bool {
+	cmp, err := Compare(a, b)
+	return err == nil && cmp == 0
+}
+
+// IsPEP440Prerelease reports whether value is a PEP 440 prerelease or dev version.
+func IsPEP440Prerelease(value string) bool {
+	v := ParsePEP440(value)
+	return v.Valid && (v.PreRank < 3 || v.Dev != nil)
+}
+
+// SameRelease reports whether two PEP 440 versions share the same epoch and release segments.
+func SameRelease(a, b PEPVersion) bool {
+	if CompareNumericStrings(a.Epoch, b.Epoch) != 0 {
+		return false
+	}
+	max := len(a.Release)
+	if len(b.Release) > max {
+		max = len(b.Release)
+	}
+	for i := 0; i < max; i++ {
+		x, y := "0", "0"
+		if i < len(a.Release) {
+			x = a.Release[i]
+		}
+		if i < len(b.Release) {
+			y = b.Release[i]
+		}
+		if CompareNumericStrings(x, y) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchesReleasePrefix reports whether version matches the first count release segments of prefix.
+func MatchesReleasePrefix(version string, prefix PEPVersion, count int) (bool, error) {
+	candidate := ParsePEP440(version)
+	if !candidate.Valid || !prefix.Valid || count < 1 || len(candidate.Release) < count || len(prefix.Release) < count {
+		return false, fmt.Errorf("invalid PEP 440 release prefix")
+	}
+	if CompareNumericStrings(candidate.Epoch, prefix.Epoch) != 0 {
+		return false, nil
+	}
+	for i := 0; i < count; i++ {
+		if CompareNumericStrings(candidate.Release[i], prefix.Release[i]) != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}

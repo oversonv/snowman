@@ -39,7 +39,7 @@
 
 - [x] Create two signed-repository DEB fixtures for `demo` versions 1.0.0 and 2.0.0, with distinguishable executable output.
 - [x] Isolate HOME and PREFIX, configure the loopback channel, and install version 1.0.0 through `runCLI`.
-- [x] Capture the generation ID whose enabled root is `demo==1.0.0`.
+- [x] Capture the generation ID whose enabled root is `demo#1.0.0`.
 - [x] Install version 2.0.0, remove it, disable the APT endpoint, and run `profiles rollback` to the saved generation.
 - [x] Assert the restored profile closure selects version 1.0.0, its artifact passes Store verification, and the managed command prints the version 1 marker.
 - [x] Assert rollback makes no request to the disabled repository endpoint.

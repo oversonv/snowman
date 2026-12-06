@@ -38,6 +38,6 @@ Add one focused test in `apt_test.go`. Install version 1.0.0 through `runCLI`, s
 ## Implementation Calls
 
 - Build each fixture DEB with the existing `makeDebFixture` helper and serve both through an instrumented `newTestRepositoryWithRequestHook` fixture.
-- Use `listProfileGenerations` to identify the generation whose root is `demo==1.0.0`; avoid parsing human-readable output.
+- Use `listProfileGenerations` to identify the generation whose root is `demo#1.0.0`; avoid parsing human-readable output.
 - Invoke `runCLI` for user-facing mutations and use internal readers only for precise state assertions.
 - Use `exec.LookPath("sh")` for the fixture shebang so it is valid on Termux and Linux.

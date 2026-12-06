@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -144,7 +145,7 @@ func TestParseAPTReleaseAndPackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsString(release.Architectures, "aarch64") || !containsString(release.Components, "main") {
+	if !slices.Contains(release.Architectures, "aarch64") || !slices.Contains(release.Components, "main") {
 		t.Fatalf("Release metadata fields were not parsed: %#v", release)
 	}
 }
@@ -465,8 +466,8 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 	if err := saveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"env", "install", "termux:neofetch==latest"}); code != 0 {
-		t.Fatalf("CLI env install termux:neofetch==latest exited with code %d", code)
+	if code := runCLI([]string{"env", "install", "termux#neofetch#latest"}); code != 0 {
+		t.Fatalf("CLI env install termux#neofetch#latest exited with code %d", code)
 	}
 
 	db, err := loadDatabase(paths.Database)
@@ -534,7 +535,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if err := saveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"env", "install", "termux:demo==1.0.0"}); code != 0 {
+	if code := runCLI([]string{"env", "install", "termux#demo#1.0.0"}); code != 0 {
 		t.Fatalf("install version 1.0.0 exited with code %d", code)
 	}
 
@@ -544,18 +545,18 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	}
 	var previousGeneration string
 	for _, generation := range generations {
-		if len(generation.Enabled) == 1 && generation.Enabled[0] == "demo==1.0.0" {
+		if len(generation.Enabled) == 1 && generation.Enabled[0] == "demo#1.0.0" {
 			previousGeneration = generation.ID
 			break
 		}
 	}
 	if previousGeneration == "" {
-		t.Fatalf("generation for demo==1.0.0 not found: %#v", generations)
+		t.Fatalf("generation for demo#1.0.0 not found: %#v", generations)
 	}
-	if code := runCLI([]string{"env", "install", "termux:demo==2.0.0"}); code != 0 {
+	if code := runCLI([]string{"env", "install", "termux#demo#2.0.0"}); code != 0 {
 		t.Fatalf("install version 2.0.0 exited with code %d", code)
 	}
-	if code := runCLI([]string{"env", "remove", "demo==2.0.0"}); code != 0 {
+	if code := runCLI([]string{"env", "remove", "demo#2.0.0"}); code != 0 {
 		t.Fatalf("remove version 2.0.0 exited with code %d", code)
 	}
 
@@ -571,7 +572,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(profile.Enabled) != 1 || profile.Enabled[0] != "demo==1.0.0" {
+	if len(profile.Enabled) != 1 || profile.Enabled[0] != "demo#1.0.0" {
 		t.Fatalf("rollback did not restore version 1 declaration: %#v", profile.Enabled)
 	}
 	activeGeneration, err := readCurrentGeneration(paths, profile.ProfileName)

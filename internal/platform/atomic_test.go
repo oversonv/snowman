@@ -1,4 +1,4 @@
-package snowman
+package platform
 
 import (
 	"errors"
@@ -22,7 +22,7 @@ func TestSyncTreePersistsFilesAndDirectoriesBottomUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	var files, dirs []string
-	err := syncTree(root, func(path string) error {
+	err := SyncTree(root, func(path string) error {
 		files = append(files, path)
 		return nil
 	}, func(path string) error {
@@ -47,8 +47,8 @@ func TestSyncTreeReturnsFileSyncFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	injected := errors.New("injected file sync failure")
-	err := syncTree(root, func(string) error { return injected }, func(string) error { return nil })
+	err := SyncTree(root, func(string) error { return injected }, func(string) error { return nil })
 	if !errors.Is(err, injected) {
-		t.Fatalf("syncTree error = %v; want injected sync error", err)
+		t.Fatalf("SyncTree error = %v; want injected sync error", err)
 	}
 }

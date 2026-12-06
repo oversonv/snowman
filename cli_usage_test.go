@@ -46,7 +46,7 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"  doctor",
 		"  clean",
 		"  env search [--installed] [query...]",
-		"  env info [repo:]<name>[==version]",
+		"  env info [channel#]<name>[#version]",
 		"  profiles use <name>",
 		"  store gc",
 		"Aliases:",

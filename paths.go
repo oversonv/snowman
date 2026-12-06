@@ -1,178 +1,33 @@
 package snowman
 
-import (
-	"fmt"
-	"os"
-	"path/filepath"
+import "github.com/oversonv/snowman/internal/platform"
+
+const (
+	runtimeGOOS   = platform.GOOS
+	runtimeGOARCH = platform.GOARCH
 )
 
-type AppPaths struct {
-	Home           string
-	Root           string
-	LegacyRoot     string
-	SystemRoot     bool
-	Store          string
-	Cache          string
-	Bin            string
-	LegacyLocalBin string
-	Set            string
-	Settings       string
-	Channels       string
-	Profiles       string
-	ProfilesLock   string
-	CurrentProfile string
-	Database       string
-	Transaction    string
-	Staging        string
-	Lock           string
-	LegacyChannels string
-	LegacyBin      string
+type AppPaths = platform.AppPaths
+
+func acquireLock(path string) (func(), error) {
+	return platform.AcquireLock(path)
 }
 
-func fetchPathHome() (string, error) { return os.UserHomeDir() }
-
-func pathsForHome(home string) AppPaths {
-	return pathsForHomeForPlatformAsRoot(home, runtimeGOOS, os.Getenv("PREFIX"), os.Geteuid() == 0)
-}
-
-// pathsForHomeForPlatform preserves the unprivileged layout for tests and
-// callers that do not have identity information.
+func fetchPathHome() (string, error)    { return platform.FetchHome() }
+func pathsForHome(home string) AppPaths { return platform.PathsForHome(home) }
 func pathsForHomeForPlatform(home, goos, prefix string) AppPaths {
-	return pathsForHomeForPlatformAsRoot(home, goos, prefix, false)
+	return platform.PathsForPlatform(home, goos, prefix)
 }
-
 func pathsForHomeForPlatformAsRoot(home, goos, prefix string, isRoot bool) AppPaths {
-	root := filepath.Join(home, "snow")
-	bin := filepath.Join(home, ".local", "bin")
-	legacyRoot := ""
-	legacyLocalBin := ""
-	systemRoot := false
-	if goos == "linux" && isRoot {
-		root = "/snow"
-		bin = systemBinDirectory()
-		legacyRoot = filepath.Join(home, "snow")
-		legacyLocalBin = filepath.Join(home, ".local", "bin")
-		systemRoot = true
-	}
-	legacyBin := filepath.Join(root, "bin")
-	if goos == "android" {
-		bin = ""
-		if filepath.IsAbs(prefix) {
-			bin = filepath.Join(filepath.Clean(prefix), "bin")
-		}
-	}
-	set := filepath.Join(root, "set")
-	return AppPaths{
-		Home:           home,
-		Root:           root,
-		LegacyRoot:     legacyRoot,
-		SystemRoot:     systemRoot,
-		Store:          filepath.Join(root, "store"),
-		Cache:          filepath.Join(root, "cache"),
-		Bin:            bin,
-		LegacyLocalBin: legacyLocalBin,
-		Set:            set,
-		Settings:       filepath.Join(set, "settings.toml"),
-		Channels:       filepath.Join(set, "channels.json"),
-		Profiles:       filepath.Join(root, "profiles"),
-		ProfilesLock:   filepath.Join(root, "profiles", "profiles.lock"),
-		CurrentProfile: filepath.Join(root, "profiles", ".current"),
-		Database:       filepath.Join(set, "store.json"),
-		Transaction:    filepath.Join(set, "transaction.json"),
-		Staging:        filepath.Join(root, "staging"),
-		Lock:           filepath.Join(set, "snowman.lock"),
-		LegacyChannels: filepath.Join(set, "channels.json"),
-		LegacyBin:      legacyBin,
-	}
+	return platform.PathsForPlatformAsRoot(home, goos, prefix, isRoot)
 }
-
-func systemBinDirectory() string {
-	resolved, err := filepath.EvalSymlinks("/bin")
-	if err == nil && filepath.IsAbs(resolved) {
-		return filepath.Clean(resolved)
-	}
-	return "/bin"
-}
-
-// prepareWritablePaths falls back to per-user storage when the root filesystem
-// or system command directory cannot be written.
+func systemBinDirectory() string { return platform.SystemBinDirectory() }
 func prepareWritablePaths(paths AppPaths) AppPaths {
-	if !paths.SystemRoot {
-		return paths
-	}
-	return prepareWritablePathsWithAccess(paths, directoryWritable("/"), directoryWritable(paths.Bin))
+	return platform.PrepareWritablePaths(paths)
 }
-
 func prepareWritablePathsWithAccess(paths AppPaths, rootWritable, binWritable bool) AppPaths {
-	if !paths.SystemRoot {
-		return paths
-	}
-	if !rootWritable {
-		return pathsForHomeForPlatformAsRoot(paths.Home, "linux", "", false)
-	}
-	if !binWritable {
-		paths.Bin = paths.LegacyLocalBin
-	}
-	return paths
+	return platform.PrepareWritablePathsWithAccess(paths, rootWritable, binWritable)
 }
-
-func directoryWritable(path string) bool {
-	file, err := os.CreateTemp(path, ".snowman-write-check-*")
-	if err != nil {
-		return false
-	}
-	name := file.Name()
-	if err := file.Close(); err != nil {
-		_ = os.Remove(name)
-		return false
-	}
-	return os.Remove(name) == nil
-}
-
-// acquirePathsLock holds the previous data-root lock while moving ~/snow to
-// /snow. The lock file moves with the directory, so older Snowman processes
-// continue to synchronize with the new path.
 func acquirePathsLock(paths AppPaths) (func(), error) {
-	lockPath := paths.Lock
-	migrate := paths.SystemRoot && paths.LegacyRoot != "" && filepath.Clean(paths.LegacyRoot) != filepath.Clean(paths.Root)
-	if migrate {
-		legacyInfo, legacyErr := os.Lstat(paths.LegacyRoot)
-		if legacyErr == nil {
-			if !legacyInfo.IsDir() || legacyInfo.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("old Snowman data path is not a real directory: %s", paths.LegacyRoot)
-			}
-			if _, err := os.Lstat(paths.Root); err == nil {
-				return nil, fmt.Errorf("both %s and %s contain Snowman data; resolve the two data directories before continuing", paths.LegacyRoot, paths.Root)
-			} else if !os.IsNotExist(err) {
-				return nil, err
-			}
-			lockPath = filepath.Join(paths.LegacyRoot, "set", "snowman.lock")
-		} else if !os.IsNotExist(legacyErr) {
-			return nil, legacyErr
-		}
-	}
-	unlock, err := acquireLock(lockPath)
-	if err != nil {
-		return nil, err
-	}
-	if migrate {
-		if _, err := os.Lstat(paths.LegacyRoot); err == nil {
-			if err := os.Rename(paths.LegacyRoot, paths.Root); err != nil {
-				unlock()
-				return nil, err
-			}
-			if err := syncDirectory(filepath.Dir(paths.Root)); err != nil {
-				unlock()
-				return nil, err
-			}
-			if err := syncDirectory(filepath.Dir(paths.LegacyRoot)); err != nil {
-				unlock()
-				return nil, err
-			}
-		} else if !os.IsNotExist(err) {
-			unlock()
-			return nil, err
-		}
-	}
-	return unlock, nil
+	return platform.AcquirePathsLock(paths)
 }
