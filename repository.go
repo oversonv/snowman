@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,8 +47,16 @@ const (
 	maxPackagePayloadSize    = int64(512 << 20)
 )
 
+var defaultFallbackDNSServers = []string{
+	"8.8.8.8:53",
+	"1.1.1.1:53",
+	"8.8.4.4:53",
+	"9.9.9.9:53",
+}
+
 var repositoryHTTPClient = &http.Client{
-	Timeout: 60 * time.Second,
+	Timeout:   60 * time.Second,
+	Transport: newRepositoryHTTPTransport(),
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return fmt.Errorf("stopped after 10 redirects")
@@ -60,6 +70,110 @@ var repositoryHTTPClient = &http.Client{
 		}
 		return nil
 	},
+}
+
+func newRepositoryHTTPTransport() *http.Transport {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Resolver:  newRepositoryDNSResolver(),
+	}
+	transport.DialContext = dialer.DialContext
+	return transport
+}
+
+func newRepositoryDNSResolver() *net.Resolver {
+	return newDNSResolverWithConfig("/etc/resolv.conf", termuxResolvConfPaths(os.Getenv("PREFIX")), runtimeGOOS)
+}
+
+func newDNSResolverWithConfig(systemResolvConf string, candidateResolvConfs []string, goos string) *net.Resolver {
+	var dialer net.Dialer
+	var counter uint64
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			target := address
+			if !isReadableFile(systemResolvConf) {
+				if servers := resolveFallbackDNSServers(candidateResolvConfs, goos); len(servers) > 0 {
+					idx := atomic.AddUint64(&counter, 1) - 1
+					target = servers[int(idx%uint64(len(servers)))]
+				}
+			}
+			return dialer.DialContext(ctx, network, target)
+		},
+	}
+}
+
+func termuxResolvConfPaths(prefix string) []string {
+	var paths []string
+	if filepath.IsAbs(prefix) {
+		paths = append(paths, filepath.Join(filepath.Clean(prefix), "etc", "resolv.conf"))
+	}
+	const defaultTermuxResolvConf = "/data/data/com.termux/files/usr/etc/resolv.conf"
+	if len(paths) == 0 || paths[0] != defaultTermuxResolvConf {
+		paths = append(paths, defaultTermuxResolvConf)
+	}
+	return paths
+}
+
+func isReadableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+func resolveFallbackDNSServers(candidateResolvConfs []string, goos string) []string {
+	for _, path := range candidateResolvConfs {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if servers := parseResolvConfNameservers(string(data)); len(servers) > 0 {
+			return servers
+		}
+	}
+	if goos == "android" || len(candidateResolvConfs) > 0 {
+		return append([]string(nil), defaultFallbackDNSServers...)
+	}
+	return nil
+}
+
+func parseResolvConfNameservers(content string) []string {
+	var servers []string
+	seen := make(map[string]struct{})
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := rawLine
+		if idx := strings.IndexAny(line, "#;"); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		ip := net.ParseIP(fields[1])
+		if ip == nil {
+			continue
+		}
+		hostPort := net.JoinHostPort(fields[1], "53")
+		if _, exists := seen[hostPort]; exists {
+			continue
+		}
+		seen[hostPort] = struct{}{}
+		servers = append(servers, hostPort)
+	}
+	return servers
 }
 
 func fetchBytesLimited(rawURL string, maxBytes int64) ([]byte, error) {

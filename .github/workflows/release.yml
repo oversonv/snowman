@@ -30,4 +30,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/snowman-linux-amd64 dist/snowman-linux-arm64 dist/snowman-android-arm64 dist/SHA256SUMS --title "Snowman $GITHUB_REF_NAME" --notes-file "releases/${GITHUB_REF_NAME#v}.md" --prerelease
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            gh release create "$GITHUB_REF_NAME" dist/snowman-linux-amd64 dist/snowman-linux-arm64 dist/snowman-android-arm64 dist/SHA256SUMS --title "Snowman $GITHUB_REF_NAME" --notes-file "releases/${GITHUB_REF_NAME#v}.md" --prerelease
+          else
+            gh release create "$GITHUB_REF_NAME" dist/snowman-linux-amd64 dist/snowman-linux-arm64 dist/snowman-android-arm64 dist/SHA256SUMS --title "Snowman $GITHUB_REF_NAME" --notes-file "releases/${GITHUB_REF_NAME#v}.md"
+          fi

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.0.0--beta.4-7c3aed?style=for-the-badge" alt="Snowman 1.0.0 beta.4">
+  <img src="https://img.shields.io/badge/Snowman-1.0.0-7c3aed?style=for-the-badge" alt="Snowman 1.0.0">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
 </p>
 
@@ -19,13 +19,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.0-beta.4">Release</a> ·
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.0">Release</a> ·
   <a href="https://github.com/oversonv/snowman/blob/main/LICENSE">License</a> ·
   <a href="https://github.com/oversonv/snowman/issues">Issues</a>
 </p>
 
-> [!WARNING]
-> **1.0.0-beta** is an early release. It supports x86_64 and ARM64 Linux, plus ARM64 Android/Termux. Read the [package compatibility notes](#package-compatibility) before using packages that rely on maintainer scripts.
+> [!NOTE]
+> **Snowman 1.0.0** supports x86_64 and ARM64 Linux, plus ARM64 Android/Termux. Read the [package compatibility notes](#package-compatibility) before using packages that rely on maintainer scripts.
 
 ## Why Snowman?
 
@@ -41,11 +41,11 @@ System package managers own the system. Snowman keeps package payloads under `/s
 
 ## Install
 
-The release includes Linux x86_64 and ARM64 binaries, plus an Android/Termux ARM64 binary. Install the beta with:
+The release includes Linux x86_64 and ARM64 binaries, plus an Android/Termux ARM64 binary. Install with:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh \
-  | SNOWMAN_VERSION=v1.0.0-beta.4 sh
+  | SNOWMAN_VERSION=v1.0.0 sh
 ```
 
 On Termux, the installer places the binary in `$PREFIX/bin` and Snowman data in `$HOME/snow`. On Linux, root installs use `/bin/snowman` and `/snow`; if the system directories are not writable, Snowman falls back to `$HOME/.local/bin` and `$HOME/snow`. Non-root installs use those home directories directly.
