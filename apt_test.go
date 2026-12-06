@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +31,16 @@ func gzipBytes(t *testing.T, raw []byte) []byte {
 	return out.Bytes()
 }
 
+var (
+	aptTestKeyOnce    sync.Once
+	aptTestKeyGPG     string
+	aptTestKeyHome    string
+	aptTestKeyring    string
+	aptTestKeyErr     error
+	aptTestSignMu     sync.Mutex
+	aptTestSignSeq    int64
+)
+
 func signAPTTestRelease(t *testing.T, release []byte) []byte {
 	t.Helper()
 	gpg, err := exec.LookPath("gpg")
@@ -41,28 +52,46 @@ func signAPTTestRelease(t *testing.T, release []byte) []byte {
 		t.Skip("gpgv is unavailable; signed APT fixture tests skipped")
 	}
 	_ = gpgv
-	home := t.TempDir()
-	generate := exec.Command(gpg, "--batch", "--homedir", home, "--passphrase", "", "--quick-generate-key", "Snowman APT Test <snowman-test@example.invalid>", "ed25519", "sign", "0")
-	if output, err := generate.CombinedOutput(); err != nil {
-		t.Fatalf("generate ephemeral APT signing key: %v: %s", err, output)
+	aptTestKeyOnce.Do(func() {
+		aptTestKeyGPG = gpg
+		home, mkErr := os.MkdirTemp("", "snowman-apt-test-key-")
+		if mkErr != nil {
+			aptTestKeyErr = mkErr
+			return
+		}
+		aptTestKeyHome = home
+		generate := exec.Command(gpg, "--batch", "--homedir", home, "--passphrase", "", "--quick-generate-key", "Snowman APT Test <snowman-test@example.invalid>", "ed25519", "sign", "0")
+		if output, genErr := generate.CombinedOutput(); genErr != nil {
+			aptTestKeyErr = fmt.Errorf("generate ephemeral APT signing key: %v: %s", genErr, output)
+			return
+		}
+		publicKey, expErr := exec.Command(gpg, "--batch", "--homedir", home, "--export").Output()
+		if expErr != nil {
+			aptTestKeyErr = fmt.Errorf("export ephemeral APT test key: %v", expErr)
+			return
+		}
+		keyring := filepath.Join(home, "test-keyring.gpg")
+		if writeErr := os.WriteFile(keyring, publicKey, 0o600); writeErr != nil {
+			aptTestKeyErr = writeErr
+			return
+		}
+		aptTestKeyring = keyring
+	})
+	if aptTestKeyErr != nil {
+		t.Fatal(aptTestKeyErr)
 	}
-	publicKey, err := exec.Command(gpg, "--batch", "--homedir", home, "--export").Output()
-	if err != nil {
-		t.Fatalf("export ephemeral APT test key: %v", err)
+	for _, channel := range []string{"TERMUX", "MAIN", "FIRST", "SECOND", "MODIFIED", "OFFLINE", "ROOT", "X11", "UNSIGNED", "XZ"} {
+		t.Setenv("SNOWMAN_KEYRING_"+channel, aptTestKeyring)
 	}
-	keyring := filepath.Join(home, "test-keyring.gpg")
-	if err := os.WriteFile(keyring, publicKey, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, channel := range []string{"TERMUX", "MAIN", "MODIFIED", "OFFLINE", "ROOT", "X11", "UNSIGNED", "XZ"} {
-		t.Setenv("SNOWMAN_KEYRING_"+channel, keyring)
-	}
-	releasePath := filepath.Join(home, "Release")
-	signaturePath := filepath.Join(home, "Release.gpg")
+	aptTestSignMu.Lock()
+	defer aptTestSignMu.Unlock()
+	seq := atomic.AddInt64(&aptTestSignSeq, 1)
+	releasePath := filepath.Join(aptTestKeyHome, fmt.Sprintf("Release-%d", seq))
+	signaturePath := filepath.Join(aptTestKeyHome, fmt.Sprintf("Release-%d.gpg", seq))
 	if err := os.WriteFile(releasePath, release, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sign := exec.Command(gpg, "--batch", "--yes", "--homedir", home, "--detach-sign", "--output", signaturePath, releasePath)
+	sign := exec.Command(aptTestKeyGPG, "--batch", "--yes", "--homedir", aptTestKeyHome, "--detach-sign", "--output", signaturePath, releasePath)
 	if output, err := sign.CombinedOutput(); err != nil {
 		t.Fatalf("sign APT Release fixture: %v: %s", err, output)
 	}

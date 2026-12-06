@@ -395,11 +395,7 @@ func findRepositoryVersionCached(settings Settings, requestedName, version, pref
 		}
 	}
 	if lastErr != nil && !sawValidIndex {
-		var repositoryErr *applicationError
-		if errors.As(lastErr, &repositoryErr) {
-			return "", Channel{}, "", RepositoryVersion{}, appError(repositoryErr.code, "")
-		}
-		return "", Channel{}, "", RepositoryVersion{}, appError("invalid_repository", "")
+		return "", Channel{}, "", RepositoryVersion{}, lastErr
 	}
 	detail := requestedName + " " + version
 	if len(availableVersions) > 0 {

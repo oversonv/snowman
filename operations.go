@@ -903,7 +903,6 @@ func envInstallManyForProfileWithProgress(paths AppPaths, specs []string, profil
 	profileDB := databaseForProfile(db, settings)
 	plan := newPackagePlan()
 	plan.ParallelDownload = true
-	plan.ParallelDownload = true
 	if onStart != nil {
 		onStart()
 	}
@@ -1130,6 +1129,11 @@ func envRemoveManyForProfileWithProgress(paths AppPaths, specs []string, profile
 	closure, err := closureFromEnabled(paths, newSettings, available)
 	if err != nil {
 		return err
+	}
+	for key, installed := range targets {
+		if _, stillRequired := closure[key]; stillRequired {
+			return appError("package_required", installed.Name+"=="+installed.Version+" is required by another installed package")
+		}
 	}
 	plan := newPackagePlan()
 	plan.ParallelDownload = true
@@ -1492,7 +1496,6 @@ func updateProfileWithPlan(paths AppPaths, name string, makeCurrent bool, onPlan
 	profileDB := databaseForProfile(db, settings)
 	plan := newPackagePlan()
 	plan.ParallelDownload = true
-	plan.ParallelDownload = true
 	for _, spec := range settings.Enabled {
 		packageName, oldVersion, err := parsePackageVersion(spec)
 		if err != nil {
@@ -1522,6 +1525,24 @@ func updateProfileWithPlan(paths AppPaths, name string, makeCurrent bool, onPlan
 	}
 	if onPlan != nil {
 		onPlan(packageUpdatePlan{Changes: packagePlanChanges(paths, profileDB.Packages, plan), ResolvedCount: len(settings.Enabled)})
+	}
+	if currentPlanControl().dryRun {
+		return nil
+	}
+	changes := packagePlanChanges(paths, profileDB.Packages, plan)
+	if plan.Resolved != nil {
+		for key, pkg := range profileDB.Packages {
+			if _, retained := plan.Resolved[key]; !retained {
+				changes = append(changes, PackageTransactionItem{Package: pkg, Action: "Remove"})
+			}
+		}
+	}
+	if err := confirmTransactionChanges(changes); err != nil {
+		return err
+	}
+	plan.Confirmed = true
+	if err := downloadPendingPackages(plan); err != nil {
+		return err
 	}
 	return commitPackagePlan(paths, db, plan, settings, newSettings, active, newActive, makeCurrent)
 }

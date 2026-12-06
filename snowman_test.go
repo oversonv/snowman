@@ -1382,6 +1382,10 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 			t.Fatalf("prune %s generations: %v", profile, err)
 		}
 	}
+	db, err = loadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := runStoreGC(paths, db, false); err != nil {
 		t.Fatalf("collect Store after pruning generations: %v", err)
 	}
