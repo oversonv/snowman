@@ -12,6 +12,7 @@ type AppPaths struct {
 	LegacyRoot     string
 	SystemRoot     bool
 	Store          string
+	Cache          string
 	Bin            string
 	LegacyLocalBin string
 	Set            string
@@ -67,6 +68,7 @@ func pathsForHomeForPlatformAsRoot(home, goos, prefix string, isRoot bool) AppPa
 		LegacyRoot:     legacyRoot,
 		SystemRoot:     systemRoot,
 		Store:          filepath.Join(root, "store"),
+		Cache:          filepath.Join(root, "cache"),
 		Bin:            bin,
 		LegacyLocalBin: legacyLocalBin,
 		Set:            set,

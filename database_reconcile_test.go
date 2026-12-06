@@ -9,6 +9,9 @@ import (
 
 func TestCleanMissingUnreferencedArtifacts(t *testing.T) {
 	store := t.TempDir()
+	if err := os.Mkdir(filepath.Join(filepath.Dir(store), "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	present := "present"
 	if err := os.Mkdir(filepath.Join(store, present), 0o755); err != nil {
 		t.Fatal(err)

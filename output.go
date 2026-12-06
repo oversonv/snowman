@@ -37,6 +37,9 @@ func terminalColorsEnabled(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
+func uvText(value string) string   { return styleUsage(value, colorUsageLightGray, uvColorsEnabled()) }
+func uvAccent(value string) string { return styleUsage(value, colorUsageBlue, uvColorsEnabled()) }
+
 func uvDim(value string) string {
 	if uvColorsEnabled() {
 		return "\033[2m" + value + resetColor
@@ -235,11 +238,28 @@ func renderResolvedTo(writer io.Writer, count int, elapsed time.Duration) {
 		fmt.Fprintln(writer, uvDim("No packages to resolve."))
 		return
 	}
-	fmt.Fprintf(writer, "%s %s %s %s\n", "Resolved", packageCountLabel(count), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
+	fmt.Fprintf(writer, "%s %s %s %s\n", uvAccent("Resolved"), uvText(packageCountLabel(count)), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
 }
 
 func renderPackageChanges(packages []PackageTransactionItem, elapsed time.Duration) {
 	renderPackageChangesTo(os.Stdout, packages, elapsed)
+}
+
+func renderDryRunChangesTo(writer io.Writer, packages []PackageTransactionItem) {
+	if len(packages) == 0 {
+		return
+	}
+	ordered := append([]PackageTransactionItem(nil), packages...)
+	sort.Slice(ordered, func(i, j int) bool {
+		return strings.ToLower(ordered[i].Package.Name) < strings.ToLower(ordered[j].Package.Name)
+	})
+	fmt.Fprintf(writer, "%s %s:\n", uvAccent("Would apply changes to"), uvText(packageCountLabel(len(ordered))))
+	for _, item := range ordered {
+		fmt.Fprintln(writer, uvPackageChange(item.Action, item.Package))
+	}
+	if dl := totalDownloadSize(ordered); dl > 0 {
+		fmt.Fprintf(writer, "%s %s\n", uvAccent("Download size:"), uvText(formatHumanBytes(dl)))
+	}
 }
 
 func renderPackageChangesTo(writer io.Writer, packages []PackageTransactionItem, elapsed time.Duration) {
@@ -260,7 +280,7 @@ func renderPackageChangesTo(writer io.Writer, packages []PackageTransactionItem,
 			break
 		}
 	}
-	fmt.Fprintf(writer, "%s %s %s %s\n", verb, packageCountLabel(len(ordered)), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
+	fmt.Fprintf(writer, "%s %s %s %s\n", uvAccent(verb), uvText(packageCountLabel(len(ordered))), uvDim("in"), uvDim(formatOperationDuration(elapsed)))
 	for _, item := range ordered {
 		fmt.Fprintln(writer, uvPackageChange(item.Action, item.Package))
 	}
@@ -275,9 +295,9 @@ func renderInstallNoopTo(writer io.Writer, plan packageInstallPlan) {
 		for _, root := range plan.Roots {
 			switch {
 			case root.HadPrevious && root.Root.Dir == root.Previous.Dir && !root.ExplicitlyAdded:
-				fmt.Fprintf(writer, "%s %s\n", "Already up to date:", uvPackageRef(root.Root.Name, root.Root.Version))
+				fmt.Fprintf(writer, "%s %s\n", uvAccent("Already up to date:"), uvPackageRef(root.Root.Name, root.Root.Version))
 			case root.HadPrevious && root.Root.Dir == root.Previous.Dir:
-				fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", "Added", uvPackageRef(root.Root.Name, root.Root.Version))
+				fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvAccent("Added"), uvPackageRef(root.Root.Name, root.Root.Version))
 			default:
 				fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(root.Root.Name, root.Root.Version))
 			}
@@ -285,11 +305,11 @@ func renderInstallNoopTo(writer io.Writer, plan packageInstallPlan) {
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir && !plan.ExplicitlyAdded {
-		fmt.Fprintf(writer, "%s %s\n", "Already up to date:", uvPackageRef(plan.Root.Name, plan.Root.Version))
+		fmt.Fprintf(writer, "%s %s\n", uvAccent("Already up to date:"), uvPackageRef(plan.Root.Name, plan.Root.Version))
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir {
-		fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", "Added", uvPackageRef(plan.Root.Name, plan.Root.Version))
+		fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvAccent("Added"), uvPackageRef(plan.Root.Name, plan.Root.Version))
 		return
 	}
 	fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(plan.Root.Name, plan.Root.Version))
@@ -313,7 +333,7 @@ func renderEnvironmentUpdateResult(plan envUpdatePlan, elapsed time.Duration) {
 		profileLabel = "profile " + plan.Profile
 	}
 	if plan.TargetCount == 0 {
-		fmt.Printf("%s %s in %s.\n", uvDim("No enabled packages from channel"), plan.Channel, profileLabel)
+		fmt.Printf("%s %s in %s.\n", uvDim("No enabled packages from channel"), uvText(plan.Channel), uvText(profileLabel))
 	} else if len(plan.Changes) > 0 {
 		renderPackageChanges(plan.Changes, elapsed)
 	} else if len(plan.Frozen) > 0 || len(plan.Unavailable) > 0 {
@@ -334,22 +354,22 @@ func renderSimpleSuccess(action, name, version string) {
 	if version != "" {
 		item = uvPackageRef(name, version)
 	}
-	fmt.Printf("%s %s\n", action, item)
+	fmt.Printf("%s %s\n", uvAccent(action), item)
 }
 
 func renderActionSuccess(action, subject, detail string) {
 	if detail == "" {
-		fmt.Printf("%s %s\n", action, subject)
+		fmt.Printf("%s %s\n", uvAccent(action), uvText(subject))
 		return
 	}
-	fmt.Printf("%s %s %s\n", action, subject, uvDim(detail))
+	fmt.Printf("%s %s %s\n", uvAccent(action), uvText(subject), uvDim(detail))
 }
 
 func renderPackageListing(lines []string) {
 	for _, line := range lines {
 		parts := strings.SplitN(line, "==", 2)
 		if len(parts) != 2 {
-			fmt.Println(line)
+			fmt.Println(uvText(line))
 			continue
 		}
 		name := parts[0]
@@ -371,20 +391,20 @@ func renderChannelFetch(entry Channel, status ChannelStatus) {
 	if finalURL == "" {
 		finalURL = entry.URL
 	}
-	fmt.Printf("%s %s\n", uvDim("Channel"), entry.Name)
-	fmt.Printf("%s %s\n", uvDim("URL"), entry.URL)
+	fmt.Printf("%s %s\n", uvDim("Channel"), uvText(entry.Name))
+	fmt.Printf("%s %s\n", uvDim("URL"), uvText(entry.URL))
 	statusCode := fmt.Sprintf("%d", status.Status)
 	if status.Status >= 200 && status.Status < 400 {
 		statusCode = uvStatusLabel(statusCode)
 	} else {
 		statusCode = uvErrorLabel(statusCode)
 	}
-	fmt.Printf("%s %s %s\n", uvDim("Status"), statusCode, status.Reason)
-	fmt.Printf("%s %s\n", uvDim("Type"), status.ContentType)
-	fmt.Printf("%s %s\n", uvDim("Packages"), fmt.Sprintf("%d", status.PackageCount))
-	fmt.Printf("%s %s\n", uvDim("Fetched in"), formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond))
+	fmt.Printf("%s %s %s\n", uvDim("Status"), uvText(statusCode), uvText(status.Reason))
+	fmt.Printf("%s %s\n", uvDim("Type"), uvText(status.ContentType))
+	fmt.Printf("%s %s\n", uvDim("Packages"), uvText(fmt.Sprintf("%d", status.PackageCount)))
+	fmt.Printf("%s %s\n", uvDim("Fetched in"), uvText(formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond)))
 	if finalURL != entry.URL {
-		fmt.Printf("%s %s\n", uvDim("Final URL"), finalURL)
+		fmt.Printf("%s %s\n", uvDim("Final URL"), uvText(finalURL))
 	}
 }
 
@@ -402,7 +422,7 @@ func reportError(err error) int {
 	}
 	logDebugError(currentCLIDebugLogger(), err)
 	if errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, "Interrupted.")
+		fmt.Fprintln(os.Stderr, uvText("Interrupted."))
 		return 130
 	}
 	var appErr *applicationError
@@ -415,6 +435,11 @@ func reportError(err error) int {
 		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.userMessage())
 	}
 	if usageErrorCodes[appErr.code] {
+		if terminalColorsEnabled(os.Stderr) {
+			fmt.Fprintf(os.Stderr, "\033[%smhint: run 'snowman help' for usage%s\n", colorUsageLightGray, resetColor)
+		} else {
+			fmt.Fprintln(os.Stderr, "hint: run 'snowman help' for usage")
+		}
 		return 2
 	}
 	return 1
@@ -462,31 +487,44 @@ func formatUsage(colored bool) string {
 	b.WriteByte(' ')
 	b.WriteString(styleUsage("snowman", colorUsageWhiteBold, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("[-h] [--version] [--debug] [--profile NAME]", colorUsageLightGray, colored))
+	b.WriteString(styleUsage("[-h] [-n] [-y] [--refresh] [--json] [--version] [--debug] [--profile NAME]", colorUsageLightGray, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("<group> <action> [argument]", colorUsageBlue, colored))
+	b.WriteString(styleUsage("<command> [argument]", colorUsageBlue, colored))
 	b.WriteString("\n\n")
 
 	commands := []usageEntry{
 		{name: "help"},
 		{name: "version"},
-		{name: "env install", args: "<repo:name==version>..."},
-		{name: "env remove", args: "<name==version|latest>..."},
+		{name: "doctor"},
+		{name: "clean"},
+		{name: "completion", args: "<bash|zsh|fish>"},
+		{name: "env install", args: "[repo:]<name>[==version]..."},
+		{name: "env remove", args: "<name>[==version|latest]..."},
 		{name: "env list"},
-		{name: "env freeze", args: "<name==version>"},
-		{name: "env unfreeze", args: "<name==version>"},
+		{name: "env search", args: "[--installed] [query...]"},
+		{name: "env shellenv", args: "<bash|zsh|fish>"},
+		{name: "env info", args: "[repo:]<name>[==version]"},
+		{name: "env files", args: "<name>[==version]"},
+		{name: "env owns", args: "<command|path>"},
+		{name: "env why", args: "<name>[==version]"},
+		{name: "env freeze", args: "<name>[==version]"},
+		{name: "env unfreeze", args: "<name>[==version]"},
 		{name: "env frozen"},
-		{name: "env update", args: "<channel>:<package|all>==latest"},
-		{name: "channel install", args: "<url>..."},
+		{name: "env update", args: "[channel:][package|all][==latest]"},
+		{name: "channel install", args: "[--keyring path] <url>..."},
 		{name: "channel remove", args: "<name>..."},
 		{name: "channel list"},
-		{name: "channel fetch", args: "<name>"},
+		{name: "channel fetch", args: "[name|all]"},
 		{name: "profiles list"},
 		{name: "profiles install", args: "<name>"},
+		{name: "profiles default", args: "<name>"},
 		{name: "profiles remove", args: "<name>"},
+		{name: "profiles use", args: "<name>"},
 		{name: "profiles generations", args: "<name>"},
-		{name: "profiles rollback", args: "<name> <generation-id>"},
+		{name: "profiles rollback", args: "<name> [generation-number|id]"},
+		{name: "profiles prune", args: "<name> [keep-count>=1]"},
 		{name: "profiles update", args: "[name]"},
+		{name: "store gc"},
 	}
 
 	b.WriteString(styleUsage("Commands:", colorUsageBlueBold, colored))
@@ -497,19 +535,25 @@ func formatUsage(colored bool) string {
 	b.WriteByte('\n')
 
 	aliases := []usageEntry{
-		{name: "env i", args: "<repo:name==version>", desc: "alias for install"},
-		{name: "env r", args: "<name==version|latest>", desc: "alias for remove"},
-		{name: "env u", args: "<channel>:<package|all>==latest", desc: "alias for update"},
-		{name: "env l", desc: "alias for list"},
-		{name: "env f", args: "<name==version>", desc: "alias for freeze"},
-		{name: "env uf", args: "<name==version>", desc: "alias for unfreeze"},
-		{name: "env lf", desc: "alias for frozen"},
+		{name: "install, i", args: "<spec>...", desc: "alias for env install"},
+		{name: "remove, r", args: "<spec>...", desc: "alias for env remove"},
+		{name: "update, u", args: "[spec]", desc: "alias for env update"},
+		{name: "list, l", desc: "alias for env list"},
+		{name: "search, s", args: "[--installed] [query...]", desc: "alias for env search"},
+		{name: "info, show", args: "<spec>", desc: "alias for env info"},
+		{name: "files", args: "<spec>", desc: "alias for env files"},
+		{name: "owns", args: "<command|path>", desc: "alias for env owns"},
+		{name: "why, rdepends", args: "<spec>", desc: "alias for env why"},
+		{name: "freeze, f", args: "<spec>", desc: "alias for env freeze"},
+		{name: "unfreeze, uf", args: "<spec>", desc: "alias for env unfreeze"},
+		{name: "frozen, lf", desc: "alias for env frozen"},
+		{name: "profiles switch", args: "<name>", desc: "alias for profiles use"},
 	}
 
 	b.WriteString(styleUsage("Aliases:", colorUsageBlueBold, colored))
 	b.WriteByte('\n')
 	for _, entry := range aliases {
-		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 39, colored))
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 26, colored))
 	}
 	b.WriteByte('\n')
 
@@ -520,6 +564,12 @@ func formatUsage(colored bool) string {
 
 	flags := []usageEntry{
 		{name: "-h, --help", desc: "show this message and exit"},
+		{name: "-n, --dry-run", desc: "preview supported package changes without writing state"},
+		{name: "-y, --yes", desc: "skip interactive confirmation prompts"},
+		{name: "--refresh", desc: "bypass cached repository indexes"},
+		{name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
+		{name: "--installed", desc: "filter search results to installed packages"},
+		{name: "--json", desc: "emit JSON for supported read-only queries"},
 		{name: "--version", desc: "show version and exit"},
 		{name: "--debug", desc: "write diagnostic details to ~/snow/logs/debug.log"},
 	}
@@ -535,4 +585,142 @@ func formatUsage(colored bool) string {
 
 func renderUsage(file *os.File) {
 	fmt.Fprintln(file, formatUsage(terminalColorsEnabled(file)))
+}
+
+func formatGroupUsage(topic string, colored bool) string {
+	group := strings.ToLower(strings.TrimSpace(topic))
+	if canonical := topLevelEnvShortcuts[group]; canonical != "" {
+		group = "env"
+	}
+	var entries []usageEntry
+	switch group {
+	case "env":
+		entries = []usageEntry{
+			{name: "env install", args: "[repo:]<name>[==version]..."},
+			{name: "env remove", args: "<name>[==version|latest]..."},
+			{name: "env list"},
+			{name: "env search", args: "[--installed] [query...]"},
+			{name: "env shellenv", args: "<bash|zsh|fish>"},
+			{name: "env info", args: "[repo:]<name>[==version]"},
+			{name: "env files", args: "<name>[==version]"},
+			{name: "env owns", args: "<command|path>"},
+			{name: "env why", args: "<name>[==version]"},
+			{name: "env freeze", args: "<name>[==version]"},
+			{name: "env unfreeze", args: "<name>[==version]"},
+			{name: "env frozen"},
+			{name: "env update", args: "[channel:][package|all][==latest]"},
+		}
+	case "channel":
+		entries = []usageEntry{
+			{name: "channel install", args: "[--keyring path] <url>..."},
+			{name: "channel remove", args: "<name>..."},
+			{name: "channel list"},
+			{name: "channel fetch", args: "[name|all]"},
+		}
+	case "profiles":
+		entries = []usageEntry{
+			{name: "profiles list"},
+			{name: "profiles install", args: "<name>"},
+			{name: "profiles default", args: "<name>"},
+			{name: "profiles remove", args: "<name>"},
+			{name: "profiles use", args: "<name>"},
+			{name: "profiles generations", args: "<name>"},
+			{name: "profiles rollback", args: "<name> [generation-number|id]"},
+			{name: "profiles prune", args: "<name> [keep-count>=1]"},
+			{name: "profiles update", args: "[name]"},
+		}
+	case "store":
+		entries = []usageEntry{
+			{name: "store gc"},
+			{name: "clean"},
+		}
+	default:
+		return formatUsage(colored)
+	}
+	var b strings.Builder
+	b.WriteString(styleUsage("Usage:", colorUsageBlueBold, colored))
+	b.WriteByte(' ')
+	b.WriteString(styleUsage("snowman", colorUsageWhiteBold, colored))
+	b.WriteByte(' ')
+	b.WriteString(styleUsage(group+" <action> [argument]", colorUsageBlue, colored))
+	b.WriteString("\n\n")
+	b.WriteString(styleUsage("Commands:", colorUsageBlueBold, colored))
+	b.WriteByte('\n')
+	for _, entry := range entries {
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 0, colored))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func formatHumanBytes(size int64) string {
+	const (
+		kib = 1024
+		mib = 1024 * kib
+	)
+	switch {
+	case size >= mib:
+		return fmt.Sprintf("%.2f MiB", float64(size)/float64(mib))
+	case size >= kib:
+		return fmt.Sprintf("%.1f KiB", float64(size)/float64(kib))
+	default:
+		return fmt.Sprintf("%d B", size)
+	}
+}
+
+func renderSearchResults(results []SearchResult) {
+	colored := uvColorsEnabled()
+	if len(results) == 0 {
+		fmt.Println(styleUsage("No matching packages found.", colorUsageLightGray, colored))
+		return
+	}
+	for _, item := range results {
+		header := fmt.Sprintf("%s/%s %s",
+			styleUsage(item.Channel, colorUsageBlue, colored),
+			styleUsage(item.Name, colorUsageWhiteBold, colored),
+			styleUsage(item.Version, colorUsageLightGray, colored),
+		)
+		if item.Installed {
+			header += " " + styleUsage("[installed]", colorUsageBlueBold, colored)
+		}
+		fmt.Println(header)
+		if item.Description != "" {
+			fmt.Printf("  %s\n", styleUsage(item.Description, colorUsageLightGray, colored))
+		}
+	}
+}
+
+func renderPackageInfo(info PackageInfo) {
+	colored := uvColorsEnabled()
+	printField := func(label, value string) {
+		if value == "" {
+			return
+		}
+		fmt.Printf("%s %s\n", styleUsage(fmt.Sprintf("%-14s", label+":"), colorUsageBlueBold, colored), styleUsage(value, colorUsageWhiteBold, colored))
+	}
+	printField("Package", info.Name)
+	printField("Version", info.Version)
+	printField("Channel", info.Channel)
+	printField("Architecture", info.Architecture)
+	if info.Size > 0 {
+		printField("Size", formatHumanBytes(info.Size))
+	}
+	if info.InstalledVersion != "" {
+		printField("Status", "installed ("+info.InstalledVersion+")")
+	} else {
+		printField("Status", "available")
+	}
+	printField("Depends", info.Dependencies)
+	if len(info.HostDependencies) > 0 {
+		printField("Host deps", strings.Join(info.HostDependencies, ", "))
+	}
+	printField("Provides", info.Provides)
+	if len(info.AvailableVersions) > 0 {
+		printField("Versions", strings.Join(info.AvailableVersions, ", "))
+	}
+	if info.Description != "" {
+		fmt.Printf("%s\n", styleUsage("Description:", colorUsageBlueBold, colored))
+		for _, line := range strings.Split(info.Description, "\n") {
+			fmt.Printf("  %s\n", styleUsage(strings.TrimSpace(line), colorUsageLightGray, colored))
+		}
+	}
 }

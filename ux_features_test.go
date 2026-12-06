@@ -1,0 +1,271 @@
+package snowman
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestUserMessageIncludesDetail(t *testing.T) {
+	err := appError("unknown_flag", "--bogus").(*applicationError)
+	msg := err.userMessage()
+	if !strings.Contains(msg, "--bogus") {
+		t.Fatalf("userMessage() = %q, want it to include detail --bogus", msg)
+	}
+}
+
+func TestSimplifiedSpecParsers(t *testing.T) {
+	repo, name, ver, err := parseInstallSpec("neofetch")
+	if err != nil || repo != "" || name != "neofetch" || ver != "latest" {
+		t.Fatalf("parseInstallSpec(neofetch) = (%q,%q,%q,%v)", repo, name, ver, err)
+	}
+	repo, name, ver, err = parseInstallSpec("termux:neofetch")
+	if err != nil || repo != "termux" || name != "neofetch" || ver != "latest" {
+		t.Fatalf("parseInstallSpec(termux:neofetch) = (%q,%q,%q,%v)", repo, name, ver, err)
+	}
+	repo, name, ver, err = parseInstallSpec("neofetch==7.1.0")
+	if err != nil || repo != "" || name != "neofetch" || ver != "7.1.0" {
+		t.Fatalf("parseInstallSpec(neofetch==7.1.0) = (%q,%q,%q,%v)", repo, name, ver, err)
+	}
+
+	rName, rVer, err := parseRemoveSpec("neofetch")
+	if err != nil || rName != "neofetch" || rVer != "latest" {
+		t.Fatalf("parseRemoveSpec(neofetch) = (%q,%q,%v)", rName, rVer, err)
+	}
+
+	fName, fVer, err := parseFreezeSpec("neofetch")
+	if err != nil || fName != "neofetch" || fVer != "" {
+		t.Fatalf("parseFreezeSpec(neofetch) = (%q,%q,%v)", fName, fVer, err)
+	}
+
+	uRepo, uSel, err := parseUpdateSpec("")
+	if err != nil || uRepo != "" || uSel != "all" {
+		t.Fatalf("parseUpdateSpec(\"\") = (%q,%q,%v)", uRepo, uSel, err)
+	}
+	uRepo, uSel, err = parseUpdateSpec("neofetch")
+	if err != nil || uRepo != "" || uSel != "neofetch" {
+		t.Fatalf("parseUpdateSpec(neofetch) = (%q,%q,%v)", uRepo, uSel, err)
+	}
+}
+
+func TestParseArgumentsNewFlags(t *testing.T) {
+	opts, err := parseArguments([]string{"--profile=work", "-n", "-y", "--refresh", "install", "neofetch"})
+	if err != nil {
+		t.Fatalf("parseArguments failed: %v", err)
+	}
+	if opts.profile != "work" || !opts.dryRun || !opts.yes || !opts.refresh {
+		t.Fatalf("unexpected options: %+v", opts)
+	}
+	if len(opts.positional) != 2 || opts.positional[0] != "install" || opts.positional[1] != "neofetch" {
+		t.Fatalf("unexpected positional: %#v", opts.positional)
+	}
+}
+
+func TestRepositoryDiskCacheAndProvides(t *testing.T) {
+	cacheDir := t.TempDir()
+	ch := Channel{Name: "main", URL: "https://example.invalid/apt"}
+	idx := RepositoryIndex{
+		Debian: true,
+		Packages: map[string]map[string]RepositoryVersion{
+			"gawk": {
+				"5.3.0": {
+					Package:     "gawk",
+					Version:     "5.3.0",
+					File:        "pool/gawk.deb",
+					SHA256:      strings.Repeat("a", 64),
+					Provides:    "awk",
+					Description: "GNU awk pattern scanning language",
+					Debian:      true,
+				},
+			},
+		},
+	}
+	buildProvidesIndex(&idx)
+	if providers := idx.Provides["awk"]; len(providers) != 1 || providers[0] != "gawk" {
+		t.Fatalf("unexpected Provides index: %#v", idx.Provides)
+	}
+
+	saveRepositoryIndexToDiskCache(cacheDir, ch, idx)
+	loaded, ok := loadRepositoryIndexFromDiskCache(cacheDir, ch)
+	if !ok {
+		t.Fatal("expected disk cache hit")
+	}
+	if len(loaded.Packages["gawk"]) != 1 || len(loaded.Provides["awk"]) != 1 {
+		t.Fatalf("cached index mismatch: %#v", loaded)
+	}
+}
+
+func TestDryRunInstallMakesNoChanges(t *testing.T) {
+	artifact := makeTestPackage(t, "neofetch", "1.2.3", nil, []byte("#!/bin/sh\necho hi\n"))
+	server := newTestRepository(t, map[string][]byte{"neofetch": artifact})
+	defer server.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	paths := pathsForHome(home)
+	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
+	if err := saveSettings(paths.Settings, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI([]string{"--dry-run", "install", "neofetch"})
+	})
+	if code != 0 {
+		t.Fatalf("dry-run install exit code = %d, want 0; out=%s", code, stdout)
+	}
+	if !strings.Contains(stdout, "[dry-run] No changes were made.") {
+		t.Fatalf("expected dry-run notice in output, got: %s", stdout)
+	}
+
+	reloaded, err := loadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Enabled) != 0 {
+		t.Fatalf("dry-run modified enabled packages: %#v", reloaded.Enabled)
+	}
+}
+
+func TestStoreGCAndDoctorCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	paths := pathsForHome(home)
+	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(paths.Store, "orphan-pkg-1.0")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphan, "data"), []byte("12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI([]string{"store", "gc"})
+	})
+	if code != 0 {
+		t.Fatalf("store gc exit code = %d, want 0; out=%s", code, stdout)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan store dir to be removed, stat err=%v", err)
+	}
+}
+
+func TestDryRunDoesNotDownloadDeb(t *testing.T) {
+	artifact := makeTestPackage(t, "neofetch", "1.2.3", nil, []byte("#!/bin/sh\necho hi\n"))
+	debRequested := false
+	server := newTestRepositoryWithRequestHook(t, map[string][]byte{"neofetch": artifact}, func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, ".deb") {
+			debRequested = true
+		}
+		return false
+	})
+	defer server.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	paths := pathsForHome(home)
+	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
+	if err := saveSettings(paths.Settings, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI([]string{"--dry-run", "install", "neofetch"})
+	})
+	if code != 0 {
+		t.Fatalf("dry-run install exit code = %d, want 0; out=%s", code, stdout)
+	}
+	if debRequested {
+		t.Fatal("dry-run should not download .deb archive")
+	}
+	if strings.Contains(stdout, "Installation Complete") || strings.Contains(stdout, "Installed ") {
+		t.Fatalf("dry-run output should not claim installation completed: %s", stdout)
+	}
+	if !strings.Contains(stdout, "Would apply changes to") {
+		t.Fatalf("dry-run output missing 'Would apply changes to': %s", stdout)
+	}
+}
+
+func TestGroupHelpAndHelpTopic(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI([]string{"profiles"})
+	})
+	if code != 2 || !strings.Contains(stderr, "profiles list") {
+		t.Fatalf("runCLI(profiles) = (%d, %q)", code, stderr)
+	}
+
+	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI([]string{"help", "profiles"})
+	})
+	if code != 0 || !strings.Contains(stdout, "profiles rollback") {
+		t.Fatalf("runCLI(help profiles) = (%d, %q)", code, stdout)
+	}
+}
+
+func TestCheckPackageConflicts(t *testing.T) {
+	plan := newPackagePlan()
+	plan.Resolved["vim"] = InstalledPackage{Name: "vim", Version: "9.0.0"}
+	err := checkPackageConflicts("neovim", "vim", plan, Database{})
+	if err == nil || !isApplicationError(err, "dependency_conflict") {
+		t.Fatalf("expected dependency_conflict error, got %v", err)
+	}
+}
+
+func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
+	artifact := makeTestPackage(t, "hello", "1.0.0", nil, []byte("#!/bin/sh\necho hello\n"))
+	server := newTestRepository(t, map[string][]byte{"hello": artifact})
+	defer server.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	paths := pathsForHome(home)
+	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI([]string{"-y", "install", "hello"}); code != 0 {
+		t.Fatalf("install hello failed with code %d", code)
+	}
+
+	for _, argv := range [][]string{
+		{"files", "hello"},
+		{"--json", "files", "hello"},
+		{"owns", "hello"},
+		{"--json", "owns", "hello"},
+		{"why", "hello"},
+		{"--json", "why", "hello"},
+		{"--json", "list"},
+		{"--json", "channel", "list"},
+		{"--json", "profiles", "list"},
+		{"--json", "search", "--installed"},
+	} {
+		code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+			return runCLI(argv)
+		})
+		if code != 0 {
+			t.Fatalf("%v exit code = %d, want 0; out=%s", argv, code, stdout)
+		}
+		if strings.TrimSpace(stdout) == "" {
+			t.Fatalf("%v produced empty stdout", argv)
+		}
+	}
+}
+
+func TestShellCompletionCLI(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+			return runCLI([]string{"completion", shell})
+		})
+		if code != 0 || !strings.Contains(stdout, "snowman") {
+			t.Fatalf("completion %s = (%d, %q)", shell, code, stdout)
+		}
+	}
+	if code := runCLI([]string{"completion", "powershell"}); code == 0 {
+		t.Fatal("expected unsupported shell to fail")
+	}
+}

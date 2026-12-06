@@ -387,14 +387,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.0.0-beta.3" || metadata.Status != "beta" || metadata.Data != "2026-12-04" {
+	if metadata.Name != "snowman" || metadata.Version != "1.0.0-beta.4" || metadata.Status != "beta" || metadata.Data != "2026-12-06" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.0.0-beta.3\nstatus: beta\ndata: 2026-12-04\n"
+	want := "name: snowman\nversion: 1.0.0-beta.4\nstatus: beta\ndata: 2026-12-06\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
@@ -842,7 +842,7 @@ func TestCLIValidatesInstallSpecBeforeLoadingSettings(t *testing.T) {
 	if err := os.WriteFile(paths.Settings, []byte("enabled = true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range []string{"repo.name", "inavlidrepo_:hh", "inavlidrepo_:hh=5", "inavlidrepo_:hh=5.00"} {
+	for _, spec := range []string{":hh", "main:hh==", "invalid/repo:hh", "inavlidrepo_:hh=5", "inavlidrepo_:hh=5.00"} {
 		if code := runCLI([]string{"env", "install", spec}); code != 2 {
 			t.Errorf("runCLI(%q) exit code = %d, want 2", spec, code)
 		}
@@ -880,8 +880,8 @@ func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 }
 
 func TestEnvUpdateAliasIsRegistered(t *testing.T) {
-	if commandArgumentCounts["env update"] != 1 || commandArgumentCounts["set update"] != 0 {
-		t.Fatal("env update must require a channel and selector, with no implicit all-channel update")
+	if commandArgumentCounts["env update"] != 0 || commandArgumentCounts["set update"] != 0 {
+		t.Fatal("env update should allow optional selector while set update remains unregistered")
 	}
 	options, err := parseArguments([]string{"env", "update", "termux:all==latest", "--profile", "work"})
 	if err != nil || options.handled || options.debug || options.profile != "work" || !sameStrings(options.positional, []string{"env", "update", "termux:all==latest"}) {

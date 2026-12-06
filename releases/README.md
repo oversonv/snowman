@@ -1,6 +1,6 @@
 # Release assets
 
-`v1.0.0-beta.3` publishes these binaries:
+`v1.0.0-beta.4` publishes these binaries:
 
 | Asset | Target |
 |---|---|

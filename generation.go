@@ -280,3 +280,27 @@ func generationManifestChange(paths AppPaths, generation ProfileGeneration) (tra
 	}
 	return captureTransactionFileChange(path, content, 0o644, false)
 }
+
+// artifactReferencedByGenerations reports whether any retained generation needs
+// an artifact, including generations that are not currently active.
+func artifactReferencedByGenerations(paths AppPaths, artifactID string) (bool, error) {
+	profiles, err := listProfileFilenames(paths)
+	if err != nil {
+		return false, wrapAppError("io_error", "list profiles while checking generation references", err)
+	}
+	for _, profile := range profiles {
+		name := strings.TrimSuffix(profile, ".toml")
+		generations, _, err := listProfileGenerations(paths, name)
+		if err != nil {
+			return false, err
+		}
+		for _, generation := range generations {
+			for _, referenced := range generation.Closure {
+				if referenced == artifactID {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}

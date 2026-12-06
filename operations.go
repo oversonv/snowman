@@ -4,8 +4,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 )
+
+type pendingPackageDownload struct {
+	ChannelURL string
+	Name       string
+	Version    string
+	Entry      RepositoryVersion
+	Repo       string
+}
 
 type packagePlan struct {
 	Artifacts          map[string]PackageArtifact
@@ -16,12 +26,24 @@ type packagePlan struct {
 	Replace            map[string]bool
 	Indexes            map[string]RepositoryIndex
 	DownloadSizes      map[string]int64
+	PendingDownloads   map[string]pendingPackageDownload
 	RemoveArtifacts    []InstalledPackage
 	VerifiedDirs       map[string]error
+	ParallelDownload   bool
+	Confirmed          bool
 }
 
 func newPackagePlan() *packagePlan {
-	return &packagePlan{Artifacts: map[string]PackageArtifact{}, Resolved: map[string]InstalledPackage{}, Resolving: map[string]bool{}, Replace: map[string]bool{}, Indexes: map[string]RepositoryIndex{}, DownloadSizes: map[string]int64{}, VerifiedDirs: map[string]error{}}
+	return &packagePlan{
+		Artifacts:        map[string]PackageArtifact{},
+		Resolved:         map[string]InstalledPackage{},
+		Resolving:        map[string]bool{},
+		Replace:          map[string]bool{},
+		Indexes:          map[string]RepositoryIndex{},
+		DownloadSizes:    map[string]int64{},
+		PendingDownloads: map[string]pendingPackageDownload{},
+		VerifiedDirs:     map[string]error{},
+	}
 }
 
 func clonePackagePlan(source *packagePlan) *packagePlan {
@@ -34,6 +56,11 @@ func clonePackagePlan(source *packagePlan) *packagePlan {
 	for key, value := range source.DownloadSizes {
 		clone.DownloadSizes[key] = value
 	}
+	for key, value := range source.PendingDownloads {
+		clone.PendingDownloads[key] = value
+	}
+	clone.ParallelDownload = source.ParallelDownload
+	clone.Confirmed = source.Confirmed
 	for key, value := range source.Resolved {
 		clone.Resolved[key] = value
 	}
@@ -56,6 +83,7 @@ func clonePackagePlan(source *packagePlan) *packagePlan {
 func commitResolvedPlan(destination, source *packagePlan) {
 	destination.Artifacts = source.Artifacts
 	destination.DownloadSizes = source.DownloadSizes
+	destination.PendingDownloads = source.PendingDownloads
 	destination.Resolved = source.Resolved
 	destination.Frozen = source.Frozen
 	destination.ActivateGeneration = source.ActivateGeneration
@@ -110,6 +138,9 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 		return appError("version_not_found", name+" "+version)
 	}
 	version = resolvedVersion
+	if conflictErr := checkPackageConflicts(name, entry.Conflicts, plan, db); conflictErr != nil {
+		return conflictErr
+	}
 
 	installed, installedExists := db.Packages[key]
 	useInstalled := false
@@ -136,6 +167,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 	plan.Resolving[key] = true
 	var artifact *PackageArtifact
 	var cachedArtifact *InstalledPackage
+	var plannedPkg *InstalledPackage
 	dependencies := []string{}
 	if useInstalled {
 		dependencies = append(dependencies, installed.Dependencies...)
@@ -157,6 +189,31 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 		}
 		if cachedArtifact != nil {
 			dependencies = append(dependencies, cachedArtifact.Dependencies...)
+		} else if currentPlanControl().dryRun || (plan.ParallelDownload && entry.Debian) {
+			parsedDeps, depErr := parseDebDependencies(entry.Dependencies)
+			if depErr != nil {
+				delete(plan.Resolving, key)
+				return appError("invalid_repository", depErr.Error())
+			}
+			dependencies = append(dependencies, parsedDeps...)
+			plan.DownloadSizes[key] = entry.Size
+			if !currentPlanControl().dryRun {
+				plan.PendingDownloads[key] = pendingPackageDownload{
+					ChannelURL: channel.URL,
+					Name:       name,
+					Version:    version,
+					Entry:      entry,
+					Repo:       repo,
+				}
+			}
+			plannedPkg = &InstalledPackage{
+				Name:         name,
+				Version:      version,
+				Hash:         entry.SHA256,
+				Dir:          packageDirectory(entry.SHA256, name, version),
+				Source:       repo,
+				Dependencies: append([]string{}, dependencies...),
+			}
 		} else {
 			resolved, downloadErr := downloadRepositoryPackage(channel.URL, name, version, entry, repo)
 			if downloadErr != nil {
@@ -185,9 +242,113 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 		plan.Resolved[key] = installedPackageFromArtifact(*artifact)
 	} else if cachedArtifact != nil {
 		plan.Resolved[key] = *cachedArtifact
+	} else if plannedPkg != nil {
+		plan.Resolved[key] = *plannedPkg
 	} else if useInstalled {
 		plan.Resolved[key] = installed
 	}
+	if resolved, ok := plan.Resolved[key]; ok && entry.Description != "" {
+		resolved.Description = entry.Description
+		resolved.Architecture = entry.Architecture
+		resolved.Size = entry.Size
+		resolved.Provides = entry.Provides
+		plan.Resolved[key] = resolved
+	}
+	return nil
+}
+
+func checkPackageConflicts(name, conflictsField string, plan *packagePlan, db Database) error {
+	if strings.TrimSpace(conflictsField) == "" {
+		return nil
+	}
+	groups, err := parseDebDependencies(conflictsField)
+	if err != nil {
+		return nil
+	}
+	selfKey := normalizePackageName(name)
+	for _, group := range groups {
+		alts, altErr := parseDependencyGroup(group)
+		if altErr != nil {
+			continue
+		}
+		for _, alt := range alts {
+			cKey := normalizePackageName(alt[0])
+			if cKey == selfKey {
+				continue
+			}
+			constraint := alt[1]
+			if resolved, ok := plan.Resolved[cKey]; ok {
+				if satisfied, err := versionSatisfies(resolved.Version, constraint); err == nil && satisfied {
+					return appError("dependency_conflict", name+" conflicts with "+resolved.Name+"=="+resolved.Version)
+				}
+			}
+			if installed, ok := db.Packages[cKey]; ok {
+				if satisfied, err := versionSatisfies(installed.Version, constraint); err == nil && satisfied {
+					return appError("dependency_conflict", name+" conflicts with installed "+installed.Name+"=="+installed.Version)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func downloadPendingPackages(plan *packagePlan) error {
+	if len(plan.PendingDownloads) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(plan.PendingDownloads))
+	for k := range plan.PendingDownloads {
+		keys = append(keys, k)
+	}
+	sortStrings(keys)
+
+	workers := 4
+	if len(keys) < workers {
+		workers = len(keys)
+	}
+	jobs := make(chan string, len(keys))
+	for _, k := range keys {
+		jobs <- k
+	}
+	close(jobs)
+
+	var mu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for k := range jobs {
+				mu.Lock()
+				failed := firstErr != nil
+				mu.Unlock()
+				if failed {
+					return
+				}
+				item := plan.PendingDownloads[k]
+				resolved, downloadErr := downloadRepositoryPackage(item.ChannelURL, item.Name, item.Version, item.Entry, item.Repo)
+				if downloadErr == nil && item.Entry.Architecture != "" && !strings.EqualFold(goArchitectureForDebian(item.Entry.Architecture), resolved.Manifest.Architecture) {
+					downloadErr = appError("invalid_package", "DEB Architecture does not match the APT Packages index")
+				}
+				mu.Lock()
+				if downloadErr != nil {
+					if firstErr == nil {
+						firstErr = downloadErr
+					}
+				} else {
+					plan.Artifacts[k] = resolved
+					plan.Resolved[k] = installedPackageFromArtifact(resolved)
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	plan.PendingDownloads = map[string]pendingPackageDownload{}
 	return nil
 }
 
@@ -285,6 +446,24 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if err := currentCLIContext().Err(); err != nil {
 		return err
 	}
+	ctrl := currentPlanControl()
+	if ctrl.dryRun {
+		return nil
+	}
+	if !ctrl.yes && !plan.Confirmed {
+		profileDB := databaseForProfile(db, oldSettings)
+		changes := packagePlanChanges(paths, profileDB.Packages, plan)
+		if plan.Resolved != nil {
+			for key, pkg := range profileDB.Packages {
+				if _, retained := plan.Resolved[key]; !retained {
+					changes = append(changes, PackageTransactionItem{Package: pkg, Action: "Remove"})
+				}
+			}
+		}
+		if err := confirmTransactionChanges(changes); err != nil {
+			return err
+		}
+	}
 	if err := normalizeSettings(&newSettings); err != nil {
 		return err
 	}
@@ -292,6 +471,16 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	loadedChanged := switchLoaded && oldActive.ProfileName != newActive.ProfileName
 	activeChanged := encodeProfileTOML(oldActive.Enabled) != encodeProfileTOML(newActive.Enabled) || oldActive.ProfileName != newActive.ProfileName
 	closureChanged := db.SchemaVersion < databaseSchemaVersion
+	metadataChanged := false
+	if plan.Resolved != nil {
+		for _, pkg := range plan.Resolved {
+			old, exists := db.Artifacts[pkg.Dir]
+			if !exists || old.Description != pkg.Description || old.Architecture != pkg.Architecture || old.Size != pkg.Size || old.Provides != pkg.Provides {
+				metadataChanged = true
+				break
+			}
+		}
+	}
 	if plan.Resolved != nil && newSettings.ProfileName != "" {
 		oldClosure := db.ProfileClosures[newSettings.ProfileName]
 		if len(oldClosure) != len(plan.Resolved) {
@@ -330,7 +519,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if plan.ActivateGeneration != "" && plan.ActivateGeneration != activeGeneration {
 		closureChanged = true
 	}
-	if len(plan.Artifacts) == 0 && !profileChanged && !closureChanged && !frozenChanged && !loadedChanged && !activeChanged {
+	if len(plan.Artifacts) == 0 && !profileChanged && !closureChanged && !metadataChanged && !frozenChanged && !loadedChanged && !activeChanged {
 		return nil
 	}
 	if err := ensureDirectory(paths.Store, 0o755); err != nil {
@@ -404,6 +593,13 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 			if dir != requested.Dir || normalizePackageName(artifact.Name) != normalizePackageName(requested.Name) || artifactReferencedByClosure(newDB.ProfileClosures, dir) {
 				continue
 			}
+			retainedByHistory, historyErr := artifactReferencedByGenerations(paths, dir)
+			if historyErr != nil {
+				return historyErr
+			}
+			if retainedByHistory {
+				continue
+			}
 			if _, err := os.Lstat(filepath.Join(paths.Store, dir)); err == nil {
 				removedDirs[dir] = artifact
 			} else if !os.IsNotExist(err) {
@@ -430,11 +626,6 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		return err
 	}
 	fileChanges := []transactionFileChange{}
-	prunedGenerations, pruneErr := obsoleteGenerationChanges(paths, removedDirs)
-	if pruneErr != nil {
-		return pruneErr
-	}
-	fileChanges = append(fileChanges, prunedGenerations...)
 	if plan.ActivateGeneration != "" {
 		newSettings.GenerationID = plan.ActivateGeneration
 		if newActive.ProfilePath == newSettings.ProfilePath {
@@ -507,45 +698,6 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		return appError("transaction_failed", err.Error())
 	}
 	return nil
-}
-
-func obsoleteGenerationChanges(paths AppPaths, removed map[string]InstalledPackage) ([]transactionFileChange, error) {
-	if len(removed) == 0 {
-		return nil, nil
-	}
-	profiles, err := listProfileFilenames(paths)
-	if err != nil {
-		return nil, wrapAppError("io_error", "list profiles while removing Store artifacts", err)
-	}
-	changes := []transactionFileChange{}
-	for _, profile := range profiles {
-		generations, _, err := listProfileGenerations(paths, strings.TrimSuffix(profile, ".toml"))
-		if err != nil {
-			return nil, err
-		}
-		for _, generation := range generations {
-			usesRemovedArtifact := false
-			for _, artifactID := range generation.Closure {
-				if _, exists := removed[artifactID]; exists {
-					usesRemovedArtifact = true
-					break
-				}
-			}
-			if !usesRemovedArtifact {
-				continue
-			}
-			path, err := generationPath(paths, generation.Profile, generation.ID)
-			if err != nil {
-				return nil, err
-			}
-			change, err := captureTransactionFileChange(path, nil, 0o644, true)
-			if err != nil {
-				return nil, wrapAppError("io_error", "stage obsolete profile generation", err)
-			}
-			changes = append(changes, change)
-		}
-	}
-	return changes, nil
 }
 
 func validateInstalledDependencies(db Database) error {
@@ -626,13 +778,58 @@ func envInstall(paths AppPaths, spec string) error {
 }
 
 type packageInstallPlan struct {
-	Changes         []PackageTransactionItem
-	Roots           []packageInstallRoot
-	Root            InstalledPackage
-	Previous        InstalledPackage
-	HadPrevious     bool
-	ExplicitlyAdded bool
-	ResolvedCount   int
+	Changes          []PackageTransactionItem
+	Roots            []packageInstallRoot
+	Root             InstalledPackage
+	Previous         InstalledPackage
+	HadPrevious      bool
+	ExplicitlyAdded  bool
+	ResolvedCount    int
+	HostDependencies []string
+}
+
+func hostDependenciesForPlan(plan *packagePlan, profileDB Database) []string {
+	found := map[string]bool{}
+	for _, artifact := range plan.Artifacts {
+		for _, group := range artifact.Manifest.Dependencies {
+			alternatives, err := parseDependencyGroup(group)
+			if err != nil {
+				continue
+			}
+			satisfied := false
+			for _, alt := range alternatives {
+				if pkg, ok := plan.Resolved[normalizePackageName(alt[0])]; ok {
+					if ok, _ := versionSatisfies(pkg.Version, alt[1]); ok {
+						satisfied = true
+						break
+					}
+				}
+				if pkg, ok := profileDB.Packages[normalizePackageName(alt[0])]; ok {
+					if ok, _ := versionSatisfies(pkg.Version, alt[1]); ok {
+						satisfied = true
+						break
+					}
+				}
+			}
+			if satisfied {
+				continue
+			}
+			for _, alt := range alternatives {
+				if version, ok := systemPackageVersion(alt[0]); ok {
+					if sat, _ := versionSatisfies(version, alt[1]); sat {
+						found[alt[0]+"=="+version] = true
+						break
+					}
+				}
+			}
+		}
+	}
+	result := make([]string, 0, len(found))
+	for dep := range found {
+		result = append(result, dep)
+	}
+	sort.Strings(result)
+	return result
 }
 
 type packageInstallRoot struct {
@@ -669,7 +866,7 @@ func envInstallManyForProfileWithProgress(paths AppPaths, specs []string, profil
 	requests := make([]packageInstallRequest, 0, len(specs))
 	requestByName := map[string]packageInstallRequest{}
 	for _, spec := range specs {
-		repo, name, version, err := parseRepoPackageSpec(spec)
+		repo, name, version, err := parseInstallSpec(spec)
 		if err != nil {
 			return err
 		}
@@ -705,6 +902,8 @@ func envInstallManyForProfileWithProgress(paths AppPaths, specs []string, profil
 	}
 	profileDB := databaseForProfile(db, settings)
 	plan := newPackagePlan()
+	plan.ParallelDownload = true
+	plan.ParallelDownload = true
 	if onStart != nil {
 		onStart()
 	}
@@ -748,6 +947,7 @@ func envInstallManyForProfileWithProgress(paths AppPaths, specs []string, profil
 			return err
 		}
 	}
+	changes := packagePlanChanges(paths, profileDB.Packages, plan)
 	if onPlan != nil {
 		resolvedCount := len(plan.Resolved)
 		if resolvedCount == 0 {
@@ -776,7 +976,7 @@ func envInstallManyForProfileWithProgress(paths AppPaths, specs []string, profil
 			firstRoot = rootResults[0]
 		}
 		onPlan(packageInstallPlan{
-			Changes:         packagePlanChanges(paths, profileDB.Packages, plan),
+			Changes:         changes,
 			Roots:           rootResults,
 			Root:            firstRoot.Root,
 			Previous:        firstRoot.Previous,
@@ -784,6 +984,16 @@ func envInstallManyForProfileWithProgress(paths AppPaths, specs []string, profil
 			ExplicitlyAdded: firstRoot.ExplicitlyAdded,
 			ResolvedCount:   resolvedCount,
 		})
+	}
+	if currentPlanControl().dryRun {
+		return nil
+	}
+	if err := confirmTransactionChanges(changes); err != nil {
+		return err
+	}
+	plan.Confirmed = true
+	if err := downloadPendingPackages(plan); err != nil {
+		return err
 	}
 	newActive := active
 	if active.ProfilePath == settings.ProfilePath {
@@ -891,7 +1101,7 @@ func envRemoveManyForProfileWithProgress(paths AppPaths, specs []string, profile
 	available := packagesForProfile(db, settings.ProfileName)
 	targets := map[string]InstalledPackage{}
 	for _, spec := range specs {
-		name, version, parseErr := parsePackageVersionWithLatest(spec, true)
+		name, version, parseErr := parseRemoveSpec(spec)
 		if parseErr != nil {
 			return parseErr
 		}
@@ -922,6 +1132,7 @@ func envRemoveManyForProfileWithProgress(paths AppPaths, specs []string, profile
 		return err
 	}
 	plan := newPackagePlan()
+	plan.ParallelDownload = true
 	plan.Resolved = closure
 	for _, installed := range targets {
 		plan.RemoveArtifacts = append(plan.RemoveArtifacts, installed)
@@ -1015,7 +1226,7 @@ func setFreeze(paths AppPaths, spec string, frozen bool) error {
 }
 
 func setFreezeForProfile(paths AppPaths, spec, profile string, frozen bool) error {
-	name, version, err := parsePackageVersion(spec)
+	name, version, err := parseFreezeSpec(spec)
 	if err != nil {
 		return err
 	}
@@ -1032,7 +1243,12 @@ func setFreezeForProfile(paths AppPaths, spec, profile string, frozen bool) erro
 	}
 	key := normalizePackageName(name)
 	p, ok := packagesForProfile(db, settings.ProfileName)[key]
-	if !ok || !versionsEqual(p.Version, version) {
+	if !ok {
+		return appError("package_not_installed", spec)
+	}
+	if version == "" {
+		version = p.Version
+	} else if !versionsEqual(p.Version, version) {
 		return appError("package_not_installed", spec)
 	}
 	currentlyFrozen := versionsEqual(db.ProfileFrozen[settings.ProfileName][key], version)
@@ -1047,6 +1263,7 @@ func setFreezeForProfile(paths AppPaths, spec, profile string, frozen bool) erro
 		return err
 	}
 	plan := newPackagePlan()
+	plan.ParallelDownload = true
 	plan.Resolved = packagesForProfile(db, settings.ProfileName)
 	plan.Frozen = map[string]string{}
 	for packageName, packageVersion := range db.ProfileFrozen[settings.ProfileName] {
@@ -1090,7 +1307,7 @@ func updateEnvironmentWithPlan(paths AppPaths, spec string, onStart func(), onPl
 }
 
 func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, onStart func(), onPlan func(envUpdatePlan)) error {
-	repo, selector, err := parseEnvUpdateSpec(spec)
+	repo, selector, err := parseUpdateSpec(spec)
 	if err != nil {
 		return err
 	}
@@ -1106,9 +1323,10 @@ func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, o
 		return err
 	}
 	profileDB := databaseForProfile(db, settings)
-	channel, exists := repositoryChannel(settings, repo)
-	if !exists {
-		return appError("channel_not_found", repo)
+	if repo != "" {
+		if _, exists := repositoryChannel(settings, repo); !exists {
+			return appError("channel_not_found", repo)
+		}
 	}
 	selected := map[string]InstalledPackage{}
 	selectedKey := normalizePackageName(selector)
@@ -1122,7 +1340,7 @@ func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, o
 			continue
 		}
 		if strings.EqualFold(selector, "all") {
-			if pkg.Source == repo {
+			if repo == "" || pkg.Source == repo {
 				selected[normalizePackageName(name)] = pkg
 			}
 		} else if normalizePackageName(name) == selectedKey {
@@ -1133,7 +1351,11 @@ func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, o
 		return appError("package_not_installed", selector+" in the currently loaded profile")
 	}
 
-	result := envUpdatePlan{Channel: repo, Selector: selector, Profile: strings.TrimSuffix(settings.ProfileName, ".toml"), TargetCount: len(selected)}
+	channelLabel := repo
+	if channelLabel == "" {
+		channelLabel = "all"
+	}
+	result := envUpdatePlan{Channel: channelLabel, Selector: selector, Profile: strings.TrimSuffix(settings.ProfileName, ".toml"), TargetCount: len(selected)}
 	if len(selected) == 0 {
 		if onPlan != nil {
 			onPlan(result)
@@ -1159,17 +1381,26 @@ func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, o
 		onStart()
 	}
 	plan := newPackagePlan()
-	index, err := loadRepositoryIndexCached(channel, plan.Indexes)
-	if err != nil {
-		return err
-	}
+	plan.ParallelDownload = true
 	newSettings := cloneSettings(settings)
 	for _, key := range updateKeys {
 		installed := selected[key]
+		pkgRepo := repo
+		if pkgRepo == "" {
+			pkgRepo = installed.Source
+		}
+		channel, exists := repositoryChannel(settings, pkgRepo)
+		if !exists {
+			return appError("channel_not_found", pkgRepo)
+		}
+		index, err := loadRepositoryIndexCached(channel, plan.Indexes)
+		if err != nil {
+			return err
+		}
 		entry, latest, found := latestRepositoryVersion(index.Packages[key])
 		if !found {
 			if !strings.EqualFold(selector, "all") {
-				return appError("version_not_found", installed.Name+" latest in channel "+repo)
+				return appError("version_not_found", installed.Name+" latest in channel "+pkgRepo)
 			}
 			result.Unavailable = append(result.Unavailable, installed)
 			continue
@@ -1181,7 +1412,7 @@ func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, o
 		if comparison <= 0 {
 			continue
 		}
-		if err := resolvePackage(paths, settings, profileDB, plan, repo, installed.Name, latest, false); err != nil {
+		if err := resolvePackage(paths, settings, profileDB, plan, pkgRepo, installed.Name, latest, false); err != nil {
 			return err
 		}
 		if err := setEnabledPackage(&newSettings, installed.Name, latest); err != nil {
@@ -1208,6 +1439,16 @@ func updateEnvironmentForProfileWithPlan(paths AppPaths, spec, profile string, o
 	}
 	if onPlan != nil {
 		onPlan(result)
+	}
+	if currentPlanControl().dryRun {
+		return nil
+	}
+	if err := confirmTransactionChanges(result.Changes); err != nil {
+		return err
+	}
+	plan.Confirmed = true
+	if err := downloadPendingPackages(plan); err != nil {
+		return err
 	}
 	active, err := loadSettings(paths)
 	if err != nil {
@@ -1250,6 +1491,8 @@ func updateProfileWithPlan(paths AppPaths, name string, makeCurrent bool, onPlan
 	}
 	profileDB := databaseForProfile(db, settings)
 	plan := newPackagePlan()
+	plan.ParallelDownload = true
+	plan.ParallelDownload = true
 	for _, spec := range settings.Enabled {
 		packageName, oldVersion, err := parsePackageVersion(spec)
 		if err != nil {

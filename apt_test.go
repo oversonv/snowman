@@ -54,7 +54,9 @@ func signAPTTestRelease(t *testing.T, release []byte) []byte {
 	if err := os.WriteFile(keyring, publicKey, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SNOWMAN_KEYRING", keyring)
+	for _, channel := range []string{"TERMUX", "MAIN", "MODIFIED", "OFFLINE", "ROOT", "X11", "UNSIGNED", "XZ"} {
+		t.Setenv("SNOWMAN_KEYRING_"+channel, keyring)
+	}
 	releasePath := filepath.Join(home, "Release")
 	signaturePath := filepath.Join(home, "Release.gpg")
 	if err := os.WriteFile(releasePath, release, 0o600); err != nil {

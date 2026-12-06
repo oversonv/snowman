@@ -6,12 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -21,15 +24,19 @@ type RepositoryVersion struct {
 	File         string `json:"file"`
 	SHA256       string `json:"sha256"`
 	Size         int64  `json:"size,omitempty"`
-	Package      string `json:"-"`
-	Version      string `json:"-"`
+	Package      string `json:"package,omitempty"`
+	Version      string `json:"version,omitempty"`
 	Architecture string `json:"architecture,omitempty"`
 	Dependencies string `json:"dependencies,omitempty"`
-	Debian       bool   `json:"-"`
+	Conflicts    string `json:"conflicts,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Provides     string `json:"provides,omitempty"`
+	Debian       bool   `json:"debian,omitempty"`
 }
 
 type RepositoryIndex struct {
 	Packages map[string]map[string]RepositoryVersion `json:"-"`
+	Provides map[string][]string                     `json:"-"`
 	Debian   bool                                    `json:"-"`
 }
 
@@ -99,8 +106,128 @@ func fetchBytesLimitedWithContext(ctx context.Context, rawURL string, maxBytes i
 	return data, nil
 }
 
+const repositoryCacheTTL = 15 * time.Minute
+
+type cliRepoCacheConfig struct {
+	cacheDir     string
+	forceRefresh bool
+}
+
+type cliRepoCacheKey struct{}
+
+type cachedRepositoryIndex struct {
+	ChannelURL string                                  `json:"channel_url"`
+	Keyring    string                                  `json:"keyring,omitempty"`
+	FetchedAt  time.Time                               `json:"fetched_at"`
+	Debian     bool                                    `json:"debian"`
+	Packages   map[string]map[string]RepositoryVersion `json:"packages"`
+}
+
+func buildProvidesIndex(index *RepositoryIndex) {
+	if index == nil {
+		return
+	}
+	provides := map[string][]string{}
+	seen := map[string]map[string]bool{}
+	for pkgKey, versions := range index.Packages {
+		for _, entry := range versions {
+			if strings.TrimSpace(entry.Provides) == "" {
+				continue
+			}
+			for _, raw := range strings.Split(entry.Provides, ",") {
+				token := strings.TrimSpace(raw)
+				if token == "" {
+					continue
+				}
+				if idx := strings.IndexAny(token, " ("); idx >= 0 {
+					token = token[:idx]
+				}
+				vKey := normalizePackageName(token)
+				if vKey == "" || vKey == pkgKey {
+					continue
+				}
+				if seen[vKey] == nil {
+					seen[vKey] = map[string]bool{}
+				}
+				if !seen[vKey][pkgKey] {
+					seen[vKey][pkgKey] = true
+					provides[vKey] = append(provides[vKey], pkgKey)
+				}
+			}
+		}
+	}
+	for vKey := range provides {
+		sort.Strings(provides[vKey])
+	}
+	index.Provides = provides
+}
+
+func repositoryDiskCachePath(cacheDir string, channel Channel) string {
+	sum := sha256.Sum256([]byte(repositoryIndexCacheKey(channel)))
+	return filepath.Join(cacheDir, hex.EncodeToString(sum[:16])+".json")
+}
+
+func loadRepositoryIndexFromDiskCache(cacheDir string, channel Channel) (RepositoryIndex, bool) {
+	if cacheDir == "" {
+		return RepositoryIndex{}, false
+	}
+	raw, err := os.ReadFile(repositoryDiskCachePath(cacheDir, channel))
+	if err != nil {
+		return RepositoryIndex{}, false
+	}
+	var cached cachedRepositoryIndex
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return RepositoryIndex{}, false
+	}
+	if cached.ChannelURL != channel.URL || cached.Keyring != aptChannelKeyringPath(channel) || time.Since(cached.FetchedAt) > repositoryCacheTTL {
+		return RepositoryIndex{}, false
+	}
+	index := RepositoryIndex{
+		Packages: cached.Packages,
+		Debian:   cached.Debian,
+	}
+	if index.Packages == nil {
+		index.Packages = map[string]map[string]RepositoryVersion{}
+	}
+	buildProvidesIndex(&index)
+	return index, true
+}
+
+func saveRepositoryIndexToDiskCache(cacheDir string, channel Channel, index RepositoryIndex) {
+	if cacheDir == "" {
+		return
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return
+	}
+	payload, err := json.Marshal(cachedRepositoryIndex{
+		ChannelURL: channel.URL,
+		Keyring:    aptChannelKeyringPath(channel),
+		FetchedAt:  time.Now().UTC(),
+		Debian:     index.Debian,
+		Packages:   index.Packages,
+	})
+	if err != nil {
+		return
+	}
+	_ = atomicWriteFile(repositoryDiskCachePath(cacheDir, channel), payload, 0o644)
+}
+
 func loadRepositoryIndex(channel Channel) (RepositoryIndex, error) {
-	return loadAPTRepositoryIndex(channel)
+	cfg, _ := currentCLIContext().Value(cliRepoCacheKey{}).(cliRepoCacheConfig)
+	if cfg.cacheDir != "" && !cfg.forceRefresh {
+		if index, ok := loadRepositoryIndexFromDiskCache(cfg.cacheDir, channel); ok {
+			return index, nil
+		}
+	}
+	index, err := loadAPTRepositoryIndex(channel)
+	if err != nil {
+		return RepositoryIndex{}, err
+	}
+	if cfg.cacheDir != "" && !currentPlanControl().dryRun {
+		saveRepositoryIndexToDiskCache(cfg.cacheDir, channel, index)
+	}
+	return index, nil
 }
 
 func resolveRepositoryFile(baseURL, file string) (string, error) {
@@ -220,7 +347,7 @@ func repositoryChannel(settings Settings, name string) (Channel, bool) {
 
 func repositoryIndexCacheKey(channel Channel) string {
 	channel = defaultAPTChannel(channel)
-	return strings.Join([]string{channel.Name, channel.URL, channel.Distribution, channel.Component, channel.Architecture}, "\x00")
+	return strings.Join([]string{channel.Name, channel.URL, channel.Distribution, channel.Component, channel.Architecture, aptChannelKeyringPath(channel)}, "\x00")
 }
 
 func loadRepositoryIndexCached(channel Channel, cache map[string]RepositoryIndex) (RepositoryIndex, error) {
@@ -243,6 +370,7 @@ func findRepositoryVersionCached(settings Settings, requestedName, version, pref
 	ordered := orderedChannels(settings, preferred)
 	var lastErr error
 	sawValidIndex := false
+	availableVersions := []string{}
 	for _, ch := range ordered {
 		index, err := loadRepositoryIndexCached(ch, cache)
 		if err != nil {
@@ -251,6 +379,9 @@ func findRepositoryVersionCached(settings Settings, requestedName, version, pref
 		}
 		sawValidIndex = true
 		versions := index.Packages[normalizePackageName(requestedName)]
+		for ver := range versions {
+			availableVersions = append(availableVersions, ver)
+		}
 		var entry RepositoryVersion
 		var candidate string
 		var ok bool
@@ -270,7 +401,17 @@ func findRepositoryVersionCached(settings Settings, requestedName, version, pref
 		}
 		return "", Channel{}, "", RepositoryVersion{}, appError("invalid_repository", "")
 	}
-	return "", Channel{}, "", RepositoryVersion{}, appError("version_not_found", requestedName+" "+version)
+	detail := requestedName + " " + version
+	if len(availableVersions) > 0 {
+		sortStrings(availableVersions)
+		if len(availableVersions) > 5 {
+			availableVersions = availableVersions[len(availableVersions)-5:]
+		}
+		detail += "; available: " + strings.Join(availableVersions, ", ")
+	} else {
+		detail += "; package not found in configured channels"
+	}
+	return "", Channel{}, "", RepositoryVersion{}, appError("version_not_found", detail)
 }
 
 func lookupRepositoryVersion(versions map[string]RepositoryVersion, wanted string) (RepositoryVersion, string, bool) {
@@ -351,6 +492,11 @@ func selectRepositoryVersionCached(settings Settings, name, constraint, preferre
 		}
 		sawValidIndex = true
 		versions := index.Packages[normalizePackageName(name)]
+		if len(versions) == 0 && len(index.Provides) > 0 {
+			if providers := index.Provides[normalizePackageName(name)]; len(providers) > 0 {
+				versions = index.Packages[providers[0]]
+			}
+		}
 		versionNames := make([]string, 0, len(versions))
 		for version := range versions {
 			versionNames = append(versionNames, version)
@@ -542,4 +688,217 @@ func packageMetadataHashes(raw []byte) (string, string, error) {
 	manifestSum := sha256.Sum256(manifest)
 	checksumsSum := sha256.Sum256(checksums)
 	return hex.EncodeToString(manifestSum[:]), hex.EncodeToString(checksumsSum[:]), nil
+}
+
+type SearchResult struct {
+	Channel     string `json:"channel"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description,omitempty"`
+	Installed   bool   `json:"installed"`
+}
+
+type PackageInfo struct {
+	Channel           string   `json:"channel"`
+	Name              string   `json:"name"`
+	Version           string   `json:"version"`
+	Architecture      string   `json:"architecture"`
+	Size              int64    `json:"size"`
+	Dependencies      string   `json:"dependencies,omitempty"`
+	HostDependencies  []string `json:"host_dependencies,omitempty"`
+	Provides          string   `json:"provides,omitempty"`
+	Description       string   `json:"description,omitempty"`
+	InstalledVersion  string   `json:"installed_version,omitempty"`
+	AvailableVersions []string `json:"available_versions,omitempty"`
+}
+
+func searchRepositoryPackages(settings Settings, db Database, query string, installedOnly bool) ([]SearchResult, error) {
+	terms := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+	if len(terms) == 0 && !installedOnly {
+		return nil, appError("missing_args", "search query cannot be empty")
+	}
+	installed := packagesForProfile(db, settings.ProfileName)
+	if installedOnly {
+		results := make([]SearchResult, 0, len(installed))
+		keys := make([]string, 0, len(installed))
+		for key := range installed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			pkg := installed[key]
+			haystack := strings.ToLower(pkg.Name + "\n" + pkg.Description)
+			matched := true
+			for _, term := range terms {
+				if !strings.Contains(haystack, term) {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				results = append(results, SearchResult{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Description: strings.TrimSpace(strings.SplitN(pkg.Description, "\n", 2)[0]), Installed: true})
+			}
+		}
+		return results, nil
+	}
+	cache := map[string]RepositoryIndex{}
+	results := []SearchResult{}
+	var lastErr error
+	sawValidIndex := false
+	for _, ch := range settings.Channels {
+		index, err := loadRepositoryIndexCached(ch, cache)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		sawValidIndex = true
+		for key, versions := range index.Packages {
+			entry, ver, ok := latestRepositoryVersion(versions)
+			if !ok {
+				continue
+			}
+			displayName := entry.Package
+			if displayName == "" {
+				displayName = key
+			}
+			_, isInstalled := installed[key]
+			if installedOnly && !isInstalled {
+				continue
+			}
+			haystack := strings.ToLower(displayName + "\n" + entry.Description)
+			matched := true
+			for _, term := range terms {
+				if !strings.Contains(haystack, term) {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				firstLineDesc := strings.SplitN(entry.Description, "\n", 2)[0]
+				results = append(results, SearchResult{
+					Channel:     ch.Name,
+					Name:        displayName,
+					Version:     ver,
+					Description: strings.TrimSpace(firstLineDesc),
+					Installed:   isInstalled,
+				})
+			}
+		}
+	}
+	if lastErr != nil && !sawValidIndex {
+		return nil, lastErr
+	}
+	needle := ""
+	if len(terms) > 0 {
+		needle = terms[0]
+	}
+	sort.Slice(results, func(i, j int) bool {
+		iExact := strings.EqualFold(results[i].Name, needle)
+		jExact := strings.EqualFold(results[j].Name, needle)
+		if iExact != jExact {
+			return iExact
+		}
+		if results[i].Name != results[j].Name {
+			return results[i].Name < results[j].Name
+		}
+		return results[i].Channel < results[j].Channel
+	})
+	return results, nil
+}
+
+func inspectInstalledPackage(settings Settings, packages map[string]InstalledPackage, pkg InstalledPackage) PackageInfo {
+	hostDeps := []string{}
+	for _, group := range pkg.Dependencies {
+		alts, err := parseDependencyGroup(group)
+		if err != nil {
+			continue
+		}
+		satisfiedByProfile := false
+		for _, alt := range alts {
+			if candidate, ok := packages[normalizePackageName(alt[0])]; ok {
+				if sat, _ := versionSatisfies(candidate.Version, alt[1]); sat {
+					satisfiedByProfile = true
+					break
+				}
+			}
+		}
+		if satisfiedByProfile {
+			continue
+		}
+		for _, alt := range alts {
+			if version, ok := systemPackageVersion(alt[0]); ok {
+				if sat, _ := versionSatisfies(version, alt[1]); sat {
+					hostDeps = append(hostDeps, alt[0]+"=="+version)
+					break
+				}
+			}
+		}
+	}
+	sort.Strings(hostDeps)
+	return PackageInfo{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Architecture: pkg.Architecture, Size: pkg.Size, Dependencies: strings.Join(pkg.Dependencies, ", "), HostDependencies: hostDeps, Provides: pkg.Provides, Description: pkg.Description, InstalledVersion: pkg.Version}
+}
+
+func inspectRepositoryPackage(settings Settings, db Database, spec string) (PackageInfo, error) {
+	repo, name, version, err := parseInstallSpec(spec)
+	if err != nil {
+		return PackageInfo{}, err
+	}
+	if repo == "" {
+		if pkg, ok := packagesForProfile(db, settings.ProfileName)[normalizePackageName(name)]; ok && (version == "" || strings.EqualFold(version, "latest") || versionsEqual(pkg.Version, version)) {
+			return inspectInstalledPackage(settings, packagesForProfile(db, settings.ProfileName), pkg), nil
+		}
+	}
+	cache := map[string]RepositoryIndex{}
+	chName, _, resolvedVer, entry, err := findRepositoryVersionCached(settings, name, version, repo, cache)
+	if err != nil {
+		return PackageInfo{}, err
+	}
+	key := normalizePackageName(name)
+	available := []string{}
+	if ch, ok := repositoryChannel(settings, chName); ok {
+		if idx, idxErr := loadRepositoryIndexCached(ch, cache); idxErr == nil {
+			for v := range idx.Packages[key] {
+				available = append(available, v)
+			}
+			sort.Strings(available)
+		}
+	}
+	displayName := entry.Package
+	if displayName == "" {
+		displayName = name
+	}
+	installedVer := ""
+	if pkg, ok := packagesForProfile(db, settings.ProfileName)[key]; ok {
+		installedVer = pkg.Version
+	}
+	var hostDeps []string
+	if entry.Dependencies != "" {
+		if depGroups, depErr := parseDebDependencies(entry.Dependencies); depErr == nil {
+			for _, depGroup := range depGroups {
+				if alts, altErr := parseDependencyGroup(depGroup); altErr == nil {
+					for _, alt := range alts {
+						if hostVer, ok := systemPackageVersion(alt[0]); ok {
+							if sat, satErr := versionSatisfies(hostVer, alt[1]); satErr == nil && sat {
+								hostDeps = append(hostDeps, alt[0]+"=="+hostVer)
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return PackageInfo{
+		Channel:           chName,
+		Name:              displayName,
+		Version:           resolvedVer,
+		Architecture:      entry.Architecture,
+		Size:              entry.Size,
+		Dependencies:      entry.Dependencies,
+		HostDependencies:  hostDeps,
+		Provides:          entry.Provides,
+		Description:       entry.Description,
+		InstalledVersion:  installedVer,
+		AvailableVersions: available,
+	}, nil
 }

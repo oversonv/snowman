@@ -21,6 +21,7 @@ type Channel struct {
 	Distribution string `json:"distribution,omitempty"`
 	Component    string `json:"component,omitempty"`
 	Architecture string `json:"architecture,omitempty"`
+	Keyring      string `json:"keyring,omitempty"`
 }
 
 type Settings struct {
@@ -35,12 +36,19 @@ type Settings struct {
 func defaultSettings() Settings {
 	channels := []Channel{}
 	if runtimeGOOS == "android" {
-		channels = append(channels, Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main"})
+		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
+		if prefix == "" {
+			prefix = "/data/data/com.termux/files/usr"
+		}
+		channels = append(channels, Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main", Keyring: filepath.Join(prefix, "share", "termux-keyring")})
 	}
 	return Settings{Channels: channels, Enabled: []string{}}
 }
 
 func loadSettings(paths AppPaths) (Settings, error) {
+	if currentPlanControl().dryRun {
+		return loadSettingsReadOnly(paths, "")
+	}
 	if err := ensureConfiguration(paths); err != nil {
 		return Settings{}, err
 	}
@@ -52,6 +60,9 @@ func loadSettings(paths AppPaths) (Settings, error) {
 }
 
 func loadDefaultSettings(paths AppPaths) (Settings, error) {
+	if currentPlanControl().dryRun {
+		return loadSettingsReadOnly(paths, "@default")
+	}
 	if err := ensureConfiguration(paths); err != nil {
 		return Settings{}, err
 	}
@@ -63,6 +74,9 @@ func loadDefaultSettings(paths AppPaths) (Settings, error) {
 }
 
 func loadNamedSettings(paths AppPaths, name string) (Settings, error) {
+	if currentPlanControl().dryRun {
+		return loadSettingsReadOnly(paths, name)
+	}
 	if err := ensureConfiguration(paths); err != nil {
 		return Settings{}, err
 	}
@@ -76,6 +90,97 @@ func loadNamedSettings(paths AppPaths, name string) (Settings, error) {
 // loadEnvironmentSettings selects the profile targeted by env commands.
 // An omitted name means the currently loaded profile; an explicit name does
 // not change which profile is loaded.
+func loadSettingsReadOnly(paths AppPaths, requested string) (Settings, error) {
+	var legacy Settings
+	legacyExists := false
+	if raw, readErr := os.ReadFile(paths.Settings); readErr == nil {
+		legacyExists = true
+		if strings.TrimSpace(string(raw)) != "enabled = true" {
+			legacy, readErr = parseSettingsTOML(string(raw))
+			if readErr != nil {
+				return Settings{}, appError("invalid_config", readErr.Error())
+			}
+		} else {
+			legacy = defaultSettings()
+		}
+	} else if !os.IsNotExist(readErr) {
+		return Settings{}, readErr
+	}
+	channels, exists, err := readChannels(paths.Channels)
+	if err != nil {
+		return Settings{}, err
+	}
+	if !exists {
+		channels = defaultSettings().Channels
+	}
+	if legacyExists {
+		channels = mergeChannels(channels, legacy.Channels)
+	}
+	channelSettings := Settings{Channels: channels, Enabled: []string{}}
+	if err := normalizeSettings(&channelSettings); err != nil {
+		return Settings{}, err
+	}
+	channels = channelSettings.Channels
+
+	filename := strings.TrimSpace(requested)
+	if filename == "" || filename == "@default" {
+		if filename == "" {
+			if raw, readErr := os.ReadFile(paths.CurrentProfile); readErr == nil {
+				filename = strings.TrimSpace(string(raw))
+			} else if !os.IsNotExist(readErr) {
+				return Settings{}, readErr
+			}
+		}
+		if filename == "" || filename == "@default" {
+			filename = ""
+			locked, lockExists, lockErr := readOptionalProfileLock(paths)
+			if lockErr != nil {
+				return Settings{}, lockErr
+			}
+			if lockExists {
+				filename = locked
+			} else if profiles, listErr := listProfileFilenames(paths); listErr == nil && len(profiles) > 0 {
+				filename = newestProfile(paths, profiles)
+			} else if listErr != nil && !os.IsNotExist(listErr) {
+				return Settings{}, listErr
+			}
+		}
+	}
+	if filename == "" {
+		filename = "default.toml"
+	}
+	if !strings.HasSuffix(filename, ".toml") {
+		filename += ".toml"
+	}
+	path, err := profilePath(paths, filename)
+	if err != nil {
+		return Settings{}, err
+	}
+	raw, readErr := os.ReadFile(path)
+	enabled := []string{}
+	if readErr == nil {
+		enabled, err = parseProfileTOML(string(raw))
+		if err != nil {
+			return Settings{}, appError("invalid_config", filename+": "+err.Error())
+		}
+	} else if !os.IsNotExist(readErr) {
+		return Settings{}, readErr
+	}
+	if legacyExists {
+		enabled = mergeProfileEnabled(enabled, legacy.Enabled)
+	}
+	settings := Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}
+	if raw, markerErr := os.ReadFile(filepath.Join(paths.Profiles, strings.TrimSuffix(filename, ".toml"), ".generation")); markerErr == nil {
+		settings.GenerationID = strings.TrimSpace(string(raw))
+	} else if !os.IsNotExist(markerErr) {
+		return Settings{}, markerErr
+	}
+	if err := normalizeSettings(&settings); err != nil {
+		return Settings{}, err
+	}
+	return settings, nil
+}
+
 func loadEnvironmentSettings(paths AppPaths, name string) (Settings, error) {
 	if strings.TrimSpace(name) == "" {
 		return loadSettings(paths)
@@ -537,13 +642,32 @@ func normalizeSettings(settings *Settings) error {
 	for _, channel := range settings.Channels {
 		channel.Name = strings.TrimSpace(channel.Name)
 		channel.URL = strings.TrimSpace(channel.URL)
+		channel.Keyring = os.ExpandEnv(strings.TrimSpace(channel.Keyring))
+		if strings.HasPrefix(channel.Keyring, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				channel.Keyring = filepath.Join(home, channel.Keyring[2:])
+			}
+		}
 		channel = defaultAPTChannel(channel)
 		parsedURL, urlErr := url.Parse(channel.URL)
+		if channel.Keyring == "" && runtimeGOOS == "android" && strings.EqualFold(channel.Name, "termux") && urlErr == nil && strings.HasSuffix(strings.ToLower(parsedURL.Hostname()), ".termux.dev") {
+			prefix := strings.TrimSpace(os.Getenv("PREFIX"))
+			if prefix == "" {
+				prefix = "/data/data/com.termux/files/usr"
+			}
+			channel.Keyring = filepath.Join(prefix, "share", "termux-keyring")
+		}
 		if !channelNamePattern.MatchString(channel.Name) || urlErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 			return appError("invalid_config", "channels require a valid name and a clean HTTP(S) repository URL")
 		}
 		if !validAPTToken(channel.Distribution) || !validAPTToken(channel.Component) || !validDebianArchitecture(channel.Architecture) {
 			return appError("invalid_config", "channel distribution, component, or architecture is invalid")
+		}
+		if channel.Keyring != "" {
+			if !filepath.IsAbs(channel.Keyring) {
+				return appError("invalid_config", "channel keyring path must be absolute")
+			}
+			channel.Keyring = filepath.Clean(channel.Keyring)
 		}
 		if seenChannels[channel.Name] {
 			continue
@@ -607,6 +731,7 @@ func encodeSettingsTOML(settings Settings) string {
 			Distribution: ch.Distribution,
 			Component:    ch.Component,
 			Architecture: ch.Architecture,
+			Keyring:      ch.Keyring,
 		})
 	}
 	enabled := append([]string{}, settings.Enabled...)
@@ -630,6 +755,7 @@ type channelTOMLDocument struct {
 	Distribution string  `toml:"distribution"`
 	Component    string  `toml:"component"`
 	Architecture string  `toml:"architecture"`
+	Keyring      string  `toml:"keyring"`
 }
 
 type settingsTOMLDocument struct {
@@ -805,6 +931,7 @@ func parseSettingsTOML(input string) (Settings, error) {
 				Distribution: ch.Distribution,
 				Component:    ch.Component,
 				Architecture: ch.Architecture,
+				Keyring:      ch.Keyring,
 			})
 		}
 	}
@@ -842,6 +969,10 @@ func deriveChannelName(repoURL string) string {
 }
 
 func channelInstallMany(paths AppPaths, repoURLs []string) error {
+	return channelInstallManyWithKeyring(paths, repoURLs, "")
+}
+
+func channelInstallManyWithKeyring(paths AppPaths, repoURLs []string, keyring string) error {
 	if len(repoURLs) == 0 {
 		return appError("missing_args", "at least one channel URL is required")
 	}
@@ -871,7 +1002,7 @@ func channelInstallMany(paths AppPaths, repoURLs []string) error {
 		}
 		known[name] = repoURL
 		requested[name] = true
-		toAdd = append(toAdd, defaultAPTChannel(Channel{Name: name, URL: repoURL}))
+		toAdd = append(toAdd, defaultAPTChannel(Channel{Name: name, URL: repoURL, Keyring: strings.TrimSpace(keyring)}))
 	}
 	settings.Channels = append(settings.Channels, toAdd...)
 	if err := normalizeSettings(&settings); err != nil {

@@ -199,6 +199,7 @@ func loadAPTRepositoryIndex(channel Channel) (RepositoryIndex, error) {
 	if !loadedAny || !loadedNative {
 		return RepositoryIndex{}, appError("not_found", "APT Packages indexes for "+channel.Architecture)
 	}
+	buildProvidesIndex(&result)
 	return result, nil
 }
 
@@ -217,12 +218,12 @@ func verifyAPTReleaseSignatureWithContext(parent context.Context, release, signa
 	if err != nil {
 		return fmt.Errorf("gpgv is required to verify APT repository metadata")
 	}
-	keyrings, err := aptTrustedKeyrings()
+	keyrings, err := aptTrustedKeyringsForChannel(channel)
 	if err != nil {
 		return err
 	}
 	if len(keyrings) == 0 {
-		return fmt.Errorf("no trusted APT keyrings found; install the repository keyring or set SNOWMAN_KEYRING")
+		return fmt.Errorf("no keyring is configured for this repository; use channel install --keyring PATH or set SNOWMAN_KEYRING_<CHANNEL>")
 	}
 	tempDir, err := os.MkdirTemp("", "snowman-apt-verify-")
 	if err != nil {
@@ -256,30 +257,41 @@ func verifyAPTReleaseSignatureWithContext(parent context.Context, release, signa
 	return nil
 }
 
-func aptTrustedKeyrings() ([]string, error) {
-	var patterns []string
-	if custom := strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING")); custom != "" {
-		patterns = append(patterns, custom)
-	} else {
-		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
-		if runtimeGOOS == "android" {
-			if prefix == "" {
-				prefix = "/data/data/com.termux/files/usr"
-			}
-			patterns = append(patterns,
-				filepath.Join(prefix, "share", "termux-keyring"),
-				filepath.Join(prefix, "etc", "apt", "trusted.gpg.d"),
-				filepath.Join(prefix, "etc", "apt", "trusted.gpg"),
-			)
-		} else {
-			patterns = append(patterns,
-				"/etc/apt/trusted.gpg.d",
-				"/etc/apt/trusted.gpg",
-				"/usr/share/keyrings",
-			)
+func aptChannelKeyringPath(channel Channel) string {
+	envSuffix := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' {
+			return r - 32
+		}
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, channel.Name)
+	path := strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING_" + envSuffix))
+	if path == "" {
+		path = strings.TrimSpace(channel.Keyring)
+	}
+	path = os.ExpandEnv(path)
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, path[2:])
 		}
 	}
+	return path
+}
 
+func aptTrustedKeyringsForChannel(channel Channel) ([]string, error) {
+	path := aptChannelKeyringPath(channel)
+	if path == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("repository keyring path must be absolute: %s", path)
+	}
+	return collectAPTKeyrings([]string{path})
+}
+
+func collectAPTKeyrings(patterns []string) ([]string, error) {
 	keyrings := []string{}
 	seen := map[string]bool{}
 	for _, candidate := range patterns {
@@ -293,12 +305,8 @@ func aptTrustedKeyrings() ([]string, error) {
 			}
 		} else if statErr == nil && info.Mode().IsRegular() {
 			matches = []string{candidate}
-		} else {
-			var globErr error
-			matches, globErr = filepath.Glob(candidate)
-			if globErr != nil {
-				return nil, fmt.Errorf("invalid keyring path %q: %w", candidate, globErr)
-			}
+		} else if statErr != nil {
+			return nil, fmt.Errorf("repository keyring %q is unavailable: %w", candidate, statErr)
 		}
 		for _, match := range matches {
 			resolved, err := filepath.Abs(match)
@@ -525,6 +533,8 @@ func parseAPT_Packages(raw []byte) ([]RepositoryVersion, error) {
 		result = append(result, RepositoryVersion{
 			File: filename, SHA256: sha, Size: size,
 			Architecture: architecture, Dependencies: combineDependencyFields(fields["pre-depends"], fields["depends"]),
+			Conflicts:   combineDependencyFields(fields["conflicts"], fields["breaks"]),
+			Description: strings.TrimSpace(fields["description"]), Provides: strings.TrimSpace(fields["provides"]),
 			Debian: true,
 		})
 		// Package names are held in the map key; keep it alongside this record

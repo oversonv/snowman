@@ -39,16 +39,23 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		t.Fatalf("plain usage should not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Usage: snowman [-h] [--version] [--debug] [--profile NAME] <group> <action> [argument]",
+		"Usage: snowman [-h] [-n] [-y] [--refresh] [--json] [--version] [--debug] [--profile NAME] <command> [argument]",
 		"Commands:",
 		"  help",
 		"  version",
+		"  doctor",
+		"  clean",
+		"  env search [--installed] [query...]",
+		"  env info [repo:]<name>[==version]",
+		"  profiles use <name>",
+		"  store gc",
 		"Aliases:",
-		"  env i <repo:name==version>             alias for install",
+		"  install, i <spec>...      alias for env install",
 		"Options:",
 		"  --profile NAME  target an environment profile",
 		"Flags:",
 		"  -h, --help      show this message and exit",
+		"  -n, --dry-run   preview supported package changes without writing state",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("plain usage missing %q", want)

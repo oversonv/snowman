@@ -22,6 +22,10 @@ type InstalledPackage struct {
 	ChecksumsHash string            `json:"checksums_hash"`
 	Dir           string            `json:"dir"`
 	Source        string            `json:"source"`
+	Description   string            `json:"description,omitempty"`
+	Architecture  string            `json:"architecture,omitempty"`
+	Size          int64             `json:"size,omitempty"`
+	Provides      string            `json:"provides,omitempty"`
 	Dependencies  []string          `json:"dependencies"`
 	Files         []string          `json:"files"`
 	Entrypoints   []string          `json:"entrypoints"`
@@ -145,8 +149,13 @@ func cleanMissingUnreferencedArtifacts(storePath string, db *Database) bool {
 		return false
 	}
 	missing := map[string]bool{}
+	root := filepath.Dir(storePath)
+	paths := AppPaths{Root: root, Store: storePath, Profiles: filepath.Join(root, "profiles")}
 	for id := range db.Artifacts {
 		if artifactReferencedByClosure(db.ProfileClosures, id) {
+			continue
+		}
+		if referenced, err := artifactReferencedByGenerations(paths, id); err != nil || referenced {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(storePath, id)); os.IsNotExist(err) {
