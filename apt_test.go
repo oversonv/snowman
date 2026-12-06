@@ -11,13 +11,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func containsStringValue(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
 
 func gzipBytes(t *testing.T, raw []byte) []byte {
 	t.Helper()
@@ -145,7 +153,7 @@ func TestParseAPTReleaseAndPackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(release.Architectures, "aarch64") || !slices.Contains(release.Components, "main") {
+	if !containsStringValue(release.Architectures, "aarch64") || !containsStringValue(release.Components, "main") {
 		t.Fatalf("Release metadata fields were not parsed: %#v", release)
 	}
 }
