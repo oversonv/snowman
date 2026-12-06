@@ -354,17 +354,26 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := envRemove(paths, "demo==2.0.0"); err == nil {
 		t.Fatal("dependency package should not be removable")
 	}
-	settings.Enabled = []string{"demo==1.0.0"}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := setFreeze(paths, "demo==2.0.0", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := setFreeze(paths, "demo==2.0.0", true); err != nil {
+	activeProfile, err := loadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(encodeProfileTOML([]string{"child==1.0.0", "demo==1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := setUpdate(paths); err == nil {
 		t.Fatal("set update must respect freeze")
 	}
+	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(encodeProfileTOML(activeProfile.Enabled)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := setFreeze(paths, "demo==2.0.0", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(encodeProfileTOML([]string{"child==1.0.0", "demo==1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := setUpdate(paths); err != nil {
@@ -1299,20 +1308,23 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 		t.Fatalf("set update did not restore valid package permissions: %v", err)
 	}
 
-	settings, err = loadSettings(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings.Enabled = []string{"neofetch==2.0.0"}
-	if err := saveSettings(paths.Settings, settings); err != nil {
-		t.Fatal(err)
-	}
 	if err := envRemove(paths, "neofetch==1.0.0"); err != nil {
 		t.Fatalf("remove failed: %v", err)
 	}
 	assertEnabled(false)
 	assertLink(false)
-	if _, err := os.Stat(filepath.Join(paths.Store, currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir)); !os.IsNotExist(err) {
+	removedDir := currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir
+	if _, err := pruneProfileGenerations(paths, "default", 1); err != nil {
+		t.Fatalf("prune generations: %v", err)
+	}
+	db, err = loadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runStoreGC(paths, db, false); err != nil {
+		t.Fatalf("run store GC: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, removedDir)); !os.IsNotExist(err) {
 		t.Fatalf("removed package still exists in Store: %v", err)
 	}
 	// Reinstalling the exact same version must restore the target state and
