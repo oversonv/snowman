@@ -1,181 +1,210 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Snowman-1.0.1-7c3aed?style=for-the-badge" alt="Snowman 1.0.1">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
+  <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
 
-<h1 align="center">❄️ Snowman ⛄</h1>
+<h1 align="center">❄️ Snowman</h1>
 
 <p align="center">
-  A profile-based package manager for Linux and Android/Termux. ❄️ ⛄<br>
-  Install signed Debian packages into isolated environments, with exact versions and recoverable transactions.
-</p>
-
-<p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#profiles">Profiles</a> ·
-  <a href="#commands">Commands</a> ·
-  <a href="docs/ARCHITECTURE.md">Architecture</a>
+  A profile-based Debian package manager for Linux and Android/Termux.
 </p>
 
 <p align="center">
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.1">Release</a> ·
-  <a href="https://github.com/oversonv/snowman/blob/main/LICENSE">License</a> ·
-  <a href="https://github.com/oversonv/snowman/issues">Issues</a>
+  <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.1">Release v1.0.1</a>
 </p>
 
-> [!NOTE]
-> **Snowman 1.0.1** supports x86_64 and ARM64 Linux, plus ARM64 Android/Termux. Read the [package compatibility notes](#package-compatibility) before using packages that rely on maintainer scripts.
+---
 
-## Why Snowman?
+<a id="english"></a>
+## 🇺🇸 English
 
-System package managers own the system. Snowman keeps package payloads under `/snow/store` for root on Linux and `$HOME/snow/store` for non-root Linux and Termux. It publishes only the selected profile's commands and never modifies Termux's `dpkg` database.
+Snowman installs Debian `.deb` packages into its own Store instead of registering them in the host's package database. It keeps package environments in separate profiles and exposes commands from the active profile through your `PATH`.
 
-| Capability | What it means |
+### Why Snowman?
+
+- **Profiles:** keep separate package sets for different tasks.
+- **Rollback:** restore a saved profile generation without downloading packages again, as long as its Store artifacts are retained.
+- **Verified repositories:** check signed APT metadata and SHA-256 hashes with `gpgv`.
+- **Recoverable operations:** journal package changes so interrupted transactions can be recovered.
+- **Termux support:** publish commands in `$PREFIX/bin` and read installed host packages to satisfy dependencies.
+
+Snowman works alongside the host package manager. It does not install, remove, or upgrade host packages.
+
+### Install
+
+The `v1.0.1` release provides:
+
+| Binary | Platform |
 |---|---|
-| **Profiles** | Keep separate package sets for different tasks; switch the commands exposed on `PATH`. |
-| **Exact closures** | Resolve each profile to pinned package versions and verified Store artifacts. |
-| **Signed APT metadata** | Verify repository `Release` files with `gpgv`, then check package hashes before extraction. |
-| **Recoverable changes** | Stage installs and removals in a journaled transaction; recover unfinished work on the next command. |
-| **Termux-aware** | Publish command links in `$PREFIX/bin` and recognize dependencies already provided by Termux. |
+| `snowman-linux-amd64` | Linux x86_64 |
+| `snowman-linux-arm64` | Linux ARM64 |
+| `snowman-android-arm64` | Android / Termux ARM64 |
 
-## Install
-
-The release includes Linux x86_64 and ARM64 binaries, plus an Android/Termux ARM64 binary. Install with:
+Install with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh \
-  | SNOWMAN_VERSION=v1.0.1 sh
+curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-On Termux, the installer places the binary in `$PREFIX/bin` and Snowman data in `$HOME/snow`. On Linux, root installs use `/bin/snowman` and `/snow`; if the system directories are not writable, Snowman falls back to `$HOME/.local/bin` and `$HOME/snow`. Non-root installs use those home directories directly.
+The installer requires `curl` or `wget`. **It does not currently verify the downloaded binary against `SHA256SUMS`.** For manual verification, download the matching checksum file and run `sha256sum -c SHA256SUMS` in the directory containing all listed release binaries.
 
-Snowman requires the `gpgv` and `xz` executables for signed APT metadata and XZ-compressed package indexes or archives. On Termux, install them with `pkg install gpgv xz` if they are not already present.
-
-## Quick start
+APT signature verification requires `gpgv`; XZ-compressed indexes or package archives require `xz`. On Termux:
 
 ```sh
-snowman --version
-snowman channel list
+pkg install gpgv xz
+```
+
+### Quick start
+
+**Termux** — the official `termux-main` channel is configured by default:
+
+```sh
+snowman env search neofetch
 snowman env install termux#neofetch#latest
 snowman env list
 ```
 
-On Android, Snowman can configure the official Termux repository automatically. On Linux, add a signed APT repository first:
+**Linux** — add an APT channel and its trusted keyring first:
 
 ```sh
-snowman channel install --keyring ~/.config/keys/example-archive.gpg https://packages.example.org/apt/stable
-snowman channel fetch stable
+snowman channel install --keyring "$HOME/.config/keys/archive.gpg" \\
+  https://packages.example.org/apt/stable
 snowman env install stable#tool#1.2.3
 ```
 
-Use the repository's channel name in package specs. `latest` selects its newest available version; pin an exact version when you need a repeatable environment.
+Replace the example URL, keyring, and package with values from a repository you trust. The channel name is derived from the last path component of the repository URL (`stable` above).
 
-## Profiles
+### Profiles
 
-A profile is an independent set of requested package roots. Snowman resolves those roots and their dependencies into a concrete closure. `profiles.lock` selects the fallback profile used if the active profile is removed; `.current` identifies the profile whose commands are exposed on `PATH`.
+A profile contains explicitly requested packages and their resolved dependencies. Profiles share the Store but keep separate package closures.
 
 ```sh
 snowman profiles install work
 snowman --profile work env install termux#eza#latest
-snowman profiles use work       # load saved versions; no repository lookup
-snowman profiles default work   # choose the fallback profile
-snowman profiles list           # shows active and default profiles
-snowman profiles update work    # reconcile exact roots and load the profile
-snowman --profile work env update termux#all#latest
+snowman profiles use work
 snowman profiles generations work
 snowman profiles rollback work 2
-snowman profiles prune work 5   # keep the current and four recent generations
+```
+
+`profiles use` switches to an existing profile without upgrading it. `profiles default` changes the fallback profile; it does not switch the active one. `env update` upgrades enabled packages, while `profiles update` reconciles a profile with its already pinned versions.
+
+Remove old generation history and reclaim unreferenced Store files with:
+
+```sh
+snowman profiles prune work 5
 snowman store gc
 ```
 
-The profile selector targets an individual `env` operation without switching the loaded environment. `profiles use work` switches the active profile and its command links without contacting repositories or changing pinned package versions. `profiles default work` changes the fallback selected by `profiles.lock` if the active profile is later removed; it does not switch the active profile. `profiles update work` reconciles the exact pinned roots with repository metadata and loads that profile; it does not upgrade versions. Use `env update` to upgrade package roots. An update of one root may also change its dependency closure. Use `env update termux#all#latest` to update all selected roots from one channel; frozen roots are skipped. Snowman does not perform a host-wide full upgrade.
+### Compatibility and security
 
-Every successful profile change records a generation. `profiles generations` lists them with short numbers; `profiles rollback work 2` restores a generation offline. Old generations and their Store artifacts remain available until explicitly pruned. `profiles prune work 5` retains five generations including the current one, while `store gc` removes artifacts no longer referenced by any profile or retained generation.
+Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, but rejects packages that use maintainer scripts or triggers. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
 
-## Install, update, and remove
+Packages run with the permissions of the user who launches them. The Store and profiles are not a security sandbox.
 
-```sh
-# Install one or more packages into the loaded profile
-snowman env install termux#figlet#2.2.5-3 termux#eza#latest
+### Commands and links
 
-# Update selected roots from one channel
-snowman env update termux#all#latest
-snowman env update termux#eza#latest
+Run `snowman --help` or `snowman help GROUP` for the full command list. Main groups: `env`, `channel`, `profiles`, and `store`. Shell completions are available with `snowman completion bash|zsh|fish`. Supported read-only queries also accept `--json`.
 
-# Freeze an exact root version
-snowman env freeze eza#0.23.5
-snowman env unfreeze eza#0.23.5
+- [Architecture](docs/ARCHITECTURE.md)
+- [Releases](https://github.com/oversonv/snowman/releases)
+- [Issues](https://github.com/oversonv/snowman/issues)
+- [MIT License](LICENSE)
 
-# Remove package roots from the profile
-snowman env remove figlet#latest eza#latest
-```
+---
 
-Removing a root recomputes the profile closure and unlinks commands no longer provided by it. Store artifacts stay available while any active profile or retained generation references them. `store gc` removes unreferenced artifacts after history is pruned. The removal and profile update happen in one recoverable transaction.
+<a id="русский"></a>
+## 🇷🇺 Русский
 
-Short aliases are available: `i` install, `r` remove, `u` update, `l` list, `f` freeze, `uf` unfreeze, and `lf` list frozen packages.
+Snowman устанавливает Debian-пакеты `.deb` в собственное хранилище Store, не регистрируя их в базе системного пакетного менеджера. Пакеты можно разделять по профилям, а команды активного профиля становятся доступны через `PATH`.
 
-## Repositories and trust
+### Зачем нужен Snowman?
 
-Repository settings live in `$HOME/snow/set/channels.json`. Snowman supports Debian APT repositories: it verifies each signed `Release` file using only the keyring assigned to that channel, then validates the selected `Packages` index against its signed size and SHA-256. Downloaded package archives are checked against the index hash before extraction. Add third-party channels with `channel install --keyring PATH URL`; existing channels can set a `keyring` path in `channels.json`. `SNOWMAN_KEYRING_<CHANNEL>` is a per-channel environment override (for example `SNOWMAN_KEYRING_TERMUX`). Global host keyrings are not trusted implicitly.
+- **Профили:** отдельные наборы пакетов для разных задач.
+- **Откат:** восстановление сохранённого состояния профиля без повторного скачивания пакетов, пока нужные файлы остаются в Store.
+- **Проверка репозиториев:** проверка подписанных APT-метаданных и SHA-256 через `gpgv`.
+- **Восстановление операций:** журналирование изменений для восстановления после прерванных транзакций.
+- **Интеграция с Termux:** публикация команд в `$PREFIX/bin` и чтение списка системных пакетов для разрешения зависимостей.
 
-Snowman reads the Termux or Debian-based Linux package database only to detect dependencies already installed by the host. It never changes that database or replaces `pkg`/APT.
+Snowman работает рядом с системным пакетным менеджером и не устанавливает, не удаляет и не обновляет системные пакеты.
 
-## Package compatibility
+### Установка
 
-Snowman parses Debian `.deb` archives and supports `Depends`, `Pre-Depends`, dependency alternatives and version constraints, architecture restrictions, regular files, directories, supported symlinks, regular-file hardlinks, and package checksums. `env search --installed` and installed `env info` use local profile metadata and work without repository access. `env info channel#package` requests repository metadata. `env owns COMMAND` resolves profile commands by name; paths must match an actual Snowman launcher or stored payload path.
+В релизе `v1.0.1` доступны бинарники:
 
-Maintainer scripts, triggers, conffile semantics, `Provides`, conflict/replacement rules, `Recommends`, `Suggests`, and complete Multi-Arch behavior are not implemented. Package `share/` files stay in the isolated Store and are listed by `env files`. To expose man pages and shell completions from the current profile without copying them into host package directories, add the matching hook to your shell startup file: `eval "$(snowman env shellenv bash)"` in `.bashrc` after loading `bash-completion`, `eval "$(snowman env shellenv zsh)"` in `.zshrc` before `compinit`, or `snowman env shellenv fish | source` in `config.fish`. The hook builds `MANPATH` and shell completion paths from the active profile's generation. Re-run it in an existing shell after `profiles use` or a package change. Packages requiring unsupported features are rejected rather than partially installed.
-
-## State layout
-
-```text
-$HOME/snow/
-├── store/          verified package payloads
-├── staging/        transaction staging and recovery data
-├── set/
-│   ├── channels.json
-│   ├── store.json
-│   └── transaction.json
-└── profiles/
-    ├── profiles.lock
-    ├── .current
-    ├── <name>.toml
-    └── <name>/generations/
-```
-
-On Linux, root publishes the binary and enabled command links in `/bin` (or its resolved system bin directory) and stores package data in `/snow`. If those system paths cannot be written, it uses `$HOME/.local/bin` and `$HOME/snow`. Non-root Linux users use the home paths. Existing owned links from the previous `$HOME/.local/bin` and `$HOME/snow/bin` layouts are migrated. On Termux, command links are published in `$PREFIX/bin` and package data remains in `$HOME/snow`.
-
-Snowman reconciles only links it owns; unrelated commands and links are left alone.
-
-## Commands
-
-Run `snowman --help` for the complete syntax. Main command groups:
-
-| Group | Actions |
+| Бинарник | Платформа |
 |---|---|
-| `env` | `install`, `remove`, `list`, `search`, `info`, `files`, `owns`, `why`, `shellenv`, `update`, `freeze`, `unfreeze`, `frozen` |
-| `channel` | `install`, `remove`, `list`, `fetch` |
-| `profiles` | `list`, `install`, `remove`, `use`, `default`, `update`, `generations`, `rollback`, `prune` |
+| `snowman-linux-amd64` | Linux x86_64 |
+| `snowman-linux-arm64` | Linux ARM64 |
+| `snowman-android-arm64` | Android / Termux ARM64 |
 
-`--profile NAME` selects a target profile for `env` commands without switching the loaded profile. `--dry-run` previews package changes for `env install`, `env remove`, `env update`, and Store cleanup; it is rejected for mutating commands without a preview implementation. `--json` is supported by `env list/search/info/files/owns/why/frozen`, `channel list`, `profiles list/generations`, and `--version`; other commands reject it instead of silently printing human text. `--keyring PATH` is accepted by `channel install` to bind a trusted keyring to the new channel.
-
-## Build and test
-
-Requirements: Go 1.20+, `gpgv`, and `xz` for XZ-compressed data.
+Установка:
 
 ```sh
-go test ./...
-go vet ./...
-go build -o snowman ./cmd/snowman
+curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-Build the release targets from the project root:
+Установщику нужен `curl` или `wget`. **Сейчас он не сверяет скачанный бинарник с `SHA256SUMS`.** Для ручной проверки скачайте файл контрольных сумм и выполните `sha256sum -c SHA256SUMS` в каталоге со всеми перечисленными бинарниками релиза.
+
+Для проверки подписей APT нужен `gpgv`; для XZ-сжатых индексов и архивов пакетов — `xz`. В Termux:
 
 ```sh
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o releases/snowman-linux-amd64 ./cmd/snowman
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o releases/snowman-linux-arm64 ./cmd/snowman
-GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o releases/snowman-android-arm64 ./cmd/snowman
+pkg install gpgv xz
 ```
 
-See [`releases/README.md`](releases/README.md) for asset names and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for implementation details.
+### Быстрый старт
+
+**Termux** — официальный канал `termux-main` настроен по умолчанию:
+
+```sh
+snowman env search neofetch
+snowman env install termux#neofetch#latest
+snowman env list
+```
+
+**Linux** — сначала добавьте APT-канал и доверенный ключ для него:
+
+```sh
+snowman channel install --keyring "$HOME/.config/keys/archive.gpg" \\
+  https://packages.example.org/apt/stable
+snowman env install stable#tool#1.2.3
+```
+
+Замените демонстрационные URL, ключ и имя пакета реальными данными доверенного репозитория. Имя канала определяется по последнему компоненту пути URL (`stable` в примере).
+
+### Профили
+
+Профиль хранит явно запрошенные пакеты и разрешённые для них зависимости. Профили используют общее хранилище Store, но имеют независимые наборы пакетов.
+
+```sh
+snowman profiles install work
+snowman --profile work env install termux#eza#latest
+snowman profiles use work
+snowman profiles generations work
+snowman profiles rollback work 2
+```
+
+`profiles use` переключает профиль без обновления пакетов. `profiles default` меняет профиль по умолчанию, но не активный профиль. `env update` обновляет включённые пакеты, а `profiles update` приводит профиль в соответствие с уже закреплёнными версиями.
+
+Удалить старую историю поколений и освободить место от неиспользуемых файлов Store можно так:
+
+```sh
+snowman profiles prune work 5
+snowman store gc
+```
+
+### Совместимость и безопасность
+
+Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, но отклоняет пакеты с maintainer scripts и triggers. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
+
+Пакеты запускаются с правами пользователя, который их запускает. Store и профили не являются песочницей.
+
+### Команды и ссылки
+
+Полный список команд: `snowman --help` или `snowman help GROUP`. Основные группы: `env`, `channel`, `profiles` и `store`. Генерация автодополнения: `snowman completion bash|zsh|fish`. Поддерживаемые read-only запросы также принимают `--json`.
+
+- [Архитектура](docs/ARCHITECTURE.md)
+- [Релизы](https://github.com/oversonv/snowman/releases)
+- [Проблемы и предложения](https://github.com/oversonv/snowman/issues)
+- [Лицензия MIT](LICENSE)
