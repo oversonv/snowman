@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="snowman.jpg" alt="Snowman logo" width="180">
+  <img src="snowman.png" alt="Snowman logo" width="180">
 </p>
 
 <p align="center">
