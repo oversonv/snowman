@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="snowman.jpg" alt="Snowman logo" width="180">
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/Snowman-1.0.1-7c3aed?style=for-the-badge" alt="Snowman 1.0.1">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
