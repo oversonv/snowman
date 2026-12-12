@@ -58,6 +58,7 @@ type cliOptions struct {
 	dryRun           bool
 	yes              bool
 	refresh          bool
+	checkOnly        bool
 	installed        bool
 	jsonOutput       bool
 	keyring          string
@@ -175,6 +176,14 @@ func parseArguments(argv []string) (cliOptions, error) {
 				return options, err
 			}
 			options.yes = true
+		case "--check":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			options.checkOnly = true
 		case "--refresh":
 			if hasInline {
 				return options, appError("invalid_args", token)
@@ -270,7 +279,7 @@ func runCLI(argv []string) (exitCode int) {
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
 			return reportError(appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
-		if len(positional) < 2 {
+	if len(positional) < 2 {
 			return reportError(appError("missing_args", "expected shell name: bash, zsh, or fish"))
 		}
 		if len(positional) > 2 {
@@ -314,6 +323,8 @@ func runCLI(argv []string) (exitCode int) {
 		positional = []string{"system", "doctor"}
 	} else if len(positional) == 1 && positional[0] == "clean" {
 		positional = []string{"system", "clean"}
+	} else if len(positional) >= 1 && positional[0] == "self-update" {
+		positional = append([]string{"system"}, positional...)
 	} else if action, isShortcut := topLevelEnvShortcuts[positional[0]]; isShortcut {
 		expanded := make([]string, 0, len(positional)+1)
 		expanded = append(expanded, "env", action)
@@ -1093,6 +1104,31 @@ func runCLI(argv []string) (exitCode int) {
 			}
 			return dispatchProfileCommand(command, args, paths, execOpts, readOnly)
 		case "store", "system":
+			if command == "system self-update" {
+				if arg != "" && arg != "--check" {
+					return reportError(appError("invalid_args", "self-update accepts only --check"))
+				}
+				report, err := runSelfUpdate(arg == "--check" || options.checkOnly, options.dryRun)
+				if err != nil {
+					return reportError(err)
+				}
+				if options.jsonOutput {
+					if err := renderJSONOutput(report); err != nil {
+						return reportError(err)
+					}
+					return 0
+				}
+				fmt.Fprintf(os.Stdout, "current: %s\n", report.Current)
+				fmt.Fprintf(os.Stdout, "latest: %s\n", report.Latest)
+				if report.InstalledPath != "" {
+					fmt.Fprintf(os.Stdout, "updated: %s -> %s\n", report.Current, report.Latest)
+				} else if report.UpdateAvail {
+					fmt.Fprintf(os.Stdout, "update available: %s (run without --check to install)\n", report.Latest)
+				} else {
+					fmt.Fprintln(os.Stdout, "already up to date")
+				}
+				return 0
+			}
 			if command == "system doctor" {
 				report := collectDoctorReport(paths, db, settings)
 				if options.jsonOutput {
