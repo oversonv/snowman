@@ -50,13 +50,30 @@ func packageRuntimeLibraries(paths AppPaths, packages map[string]InstalledPackag
 	return result
 }
 
+func androidSystemLibraryDir() string {
+	switch runtimeGOARCH {
+	case "arm64", "amd64":
+		return "/system/lib64"
+	default:
+		return "/system/lib"
+	}
+}
+
 func launcherContent(executable string, libraryDirs []string) []byte {
 	loader := "/bin/sh"
 	if runtimeGOOS == "android" {
 		loader = "/system/bin/sh"
 	}
 	content := "#!" + loader + "\n"
-	if len(libraryDirs) > 0 {
+	if runtimeGOOS == "android" {
+		sysLib := androidSystemLibraryDir()
+		if len(libraryDirs) > 0 {
+			content += "SNOWMAN_LIBRARY_PATH=" + shellQuote(strings.Join(libraryDirs, ":")) + "\n"
+			content += "if [ -n \"${LD_LIBRARY_PATH:-}\" ]; then\n  LD_LIBRARY_PATH=" + shellQuote(sysLib) + ":\"$SNOWMAN_LIBRARY_PATH:$LD_LIBRARY_PATH\"\nelse\n  LD_LIBRARY_PATH=" + shellQuote(sysLib) + ":\"$SNOWMAN_LIBRARY_PATH\"\nfi\nexport LD_LIBRARY_PATH\n"
+		} else {
+			content += "if [ -n \"${LD_LIBRARY_PATH:-}\" ]; then\n  case \":$LD_LIBRARY_PATH:\" in\n    *:" + sysLib + ":*) ;;\n    *) LD_LIBRARY_PATH=" + shellQuote(sysLib) + ":\"$LD_LIBRARY_PATH\" ;;\n  esac\n  export LD_LIBRARY_PATH\nfi\n"
+		}
+	} else if len(libraryDirs) > 0 {
 		content += "SNOWMAN_LIBRARY_PATH=" + shellQuote(strings.Join(libraryDirs, ":")) + "\n"
 		content += "if [ -n \"${LD_LIBRARY_PATH:-}\" ]; then\n  LD_LIBRARY_PATH=\"$SNOWMAN_LIBRARY_PATH:$LD_LIBRARY_PATH\"\nelse\n  LD_LIBRARY_PATH=$SNOWMAN_LIBRARY_PATH\nfi\nexport LD_LIBRARY_PATH\n"
 	}

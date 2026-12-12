@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/oversonv/snowman/internal/platform"
+	toml "github.com/oversonv/snowman/internal/toml"
 	"github.com/oversonv/snowman/internal/version"
-	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -91,7 +91,7 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot decompress %s: %w", controlName, err)
 	}
-	control, err := ReadDebControlTar(controlRaw)
+	control, maintainerScripts, err := ReadDebControlTarMetadata(controlRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -147,26 +147,19 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 		targetOS = "android"
 	}
 	goArch := GoArchitectureForDebian(arch)
-	manifestDoc := struct {
-		Package struct {
-			Name         string   `toml:"name"`
-			Version      string   `toml:"version"`
-			Platform     string   `toml:"platform"`
-			Architecture string   `toml:"architecture"`
-			Dependencies []string `toml:"dependencies"`
-			Entrypoints  []string `toml:"entrypoints"`
-		} `toml:"package"`
-	}{}
-	manifestDoc.Package.Name = name
-	manifestDoc.Package.Version = ver
-	manifestDoc.Package.Platform = targetOS
-	manifestDoc.Package.Architecture = goArch
-	manifestDoc.Package.Dependencies = deps
-	manifestDoc.Package.Entrypoints = entrypoints
-	manifest, err := toml.Marshal(manifestDoc)
-	if err != nil {
-		return nil, err
+	var manifest strings.Builder
+	fmt.Fprintln(&manifest, "[package]")
+	fmt.Fprintf(&manifest, "name = %s\n", toml.Quote(name))
+	fmt.Fprintf(&manifest, "version = %s\n", toml.Quote(ver))
+	fmt.Fprintf(&manifest, "platform = %s\n", toml.Quote(targetOS))
+	fmt.Fprintf(&manifest, "architecture = %s\n", toml.Quote(goArch))
+	fmt.Fprintf(&manifest, "dependencies = %s\n", toml.QuoteArray(deps))
+	fmt.Fprintf(&manifest, "entrypoints = %s\n", toml.QuoteArray(entrypoints))
+	if len(maintainerScripts) > 0 {
+		fmt.Fprintf(&manifest, "maintainer_scripts = %s\n", toml.QuoteArray(maintainerScripts))
 	}
+	manifestRaw := []byte(manifest.String())
+
 	checksums := strings.Builder{}
 	for _, name := range paths {
 		if files[name].isDir {
@@ -187,7 +180,7 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 		_, err = w.Write(content)
 		return err
 	}
-	if err := write("package.toml", manifest, 0o644); err != nil {
+	if err := write("package.toml", manifestRaw, 0o644); err != nil {
 		return nil, err
 	}
 	if err := write("checksums.sha256", []byte(checksums.String()), 0o644); err != nil {
@@ -383,46 +376,77 @@ func RunXZDecompress(parent context.Context, raw []byte, limit int64) ([]byte, e
 }
 
 // ReadDebControlTar extracts the control file from a decompressed control.tar.
+// Maintainer scripts are intentionally not returned by this compatibility
+// helper; callers that need to report skipped hooks should use
+// ReadDebControlTarMetadata.
 func ReadDebControlTar(raw []byte) ([]byte, error) {
+	control, _, err := ReadDebControlTarMetadata(raw)
+	return control, err
+}
+
+// ReadDebControlTarMetadata extracts the Debian control file and returns the
+// names of maintainer scripts/triggers found beside it. Snowman records these
+// names for user visibility but never executes package-provided scripts.
+func ReadDebControlTarMetadata(raw []byte) ([]byte, []string, error) {
 	tr := tar.NewReader(bytes.NewReader(raw))
 	var control []byte
+	maintainerScripts := []string{}
+	seenScripts := map[string]bool{}
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("invalid control.tar archive: %w", err)
+			return nil, nil, fmt.Errorf("invalid control.tar archive: %w", err)
 		}
 		name, normalizeErr := normalizeDebPayloadPath(header.Name)
 		if normalizeErr != nil {
-			return nil, fmt.Errorf("invalid control.tar path: %w", normalizeErr)
+			return nil, nil, fmt.Errorf("invalid control.tar path: %w", normalizeErr)
 		}
 		baseName := path.Base(name)
 		switch baseName {
 		case "preinst", "postinst", "prerm", "postrm", "config", "triggers":
-			return nil, fmt.Errorf("Debian package uses unsupported maintainer metadata %q", baseName)
-		case "control":
-			if control != nil {
-				return nil, fmt.Errorf("control.tar contains duplicate control files")
+			// Debian control members are top-level files (usually prefixed by
+			// ./). Do not mistake a nested payload-like filename for a hook.
+			if name != baseName {
+				continue
 			}
 			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-				return nil, fmt.Errorf("Debian control member is not a regular file")
+				return nil, nil, fmt.Errorf("Debian maintainer member %q is not a regular file", baseName)
+			}
+			if seenScripts[baseName] {
+				return nil, nil, fmt.Errorf("control.tar contains duplicate maintainer member %q", baseName)
+			}
+			seenScripts[baseName] = true
+			maintainerScripts = append(maintainerScripts, baseName)
+			// Drain the member so the tar reader can advance safely. The
+			// enclosing control archive is already bounded by maxDebControlSize.
+			if _, err := io.Copy(io.Discard, tr); err != nil {
+				return nil, nil, err
+			}
+		case "control":
+			if control != nil {
+				return nil, nil, fmt.Errorf("control.tar contains duplicate control files")
+			}
+			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+				return nil, nil, fmt.Errorf("Debian control member is not a regular file")
 			}
 			content, err := io.ReadAll(io.LimitReader(tr, maxDebControlSize+1))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if int64(len(content)) > maxDebControlSize {
-				return nil, fmt.Errorf("Debian control file exceeds size limit")
+				return nil, nil, fmt.Errorf("Debian control file exceeds size limit")
 			}
 			control = content
 		}
 	}
 	if control == nil {
-		return nil, fmt.Errorf("control.tar does not contain a control file")
+		return nil, nil, fmt.Errorf("control.tar does not contain a control file")
 	}
-	return control, nil
+	sort.Strings(maintainerScripts)
+	return control, maintainerScripts, nil
 }
 
 func readDebDataTar(raw []byte) (map[string]debPayloadFile, error) {
@@ -539,13 +563,37 @@ func normalizeDebPayloadPath(raw string) (string, error) {
 	return clean, nil
 }
 
-func mapDebPayloadPath(raw string) (string, error) {
-	const termuxPrefix = "data/data/com.termux/files/usr/"
-	termuxPath := strings.HasPrefix(raw, termuxPrefix)
-	value := raw
-	if termuxPath {
-		value = strings.TrimPrefix(value, termuxPrefix)
+func trimAndroidAppPrefix(raw string) (string, bool) {
+	if strings.HasPrefix(raw, "data/data/") {
+		rest := strings.TrimPrefix(raw, "data/data/")
+		if idx := strings.Index(rest, "/files/usr/"); idx > 0 {
+			return rest[idx+len("/files/usr/"):], true
+		}
 	}
+	if strings.HasPrefix(raw, "data/user/") {
+		rest := strings.TrimPrefix(raw, "data/user/")
+		if slash := strings.IndexByte(rest, '/'); slash > 0 {
+			appRest := rest[slash+1:]
+			if idx := strings.Index(appRest, "/files/usr/"); idx > 0 {
+				return appRest[idx+len("/files/usr/"):], true
+			}
+		}
+	}
+	return raw, false
+}
+
+func isAndroidAppUsrRoot(raw string) bool {
+	if strings.HasPrefix(raw, "data/data/") && strings.HasSuffix(raw, "/files/usr") {
+		return strings.Count(raw, "/") == 4
+	}
+	if strings.HasPrefix(raw, "data/user/") && strings.HasSuffix(raw, "/files/usr") {
+		return strings.Count(raw, "/") == 5
+	}
+	return false
+}
+
+func mapDebPayloadPath(raw string) (string, error) {
+	value, termuxPath := trimAndroidAppPrefix(raw)
 	if strings.HasPrefix(value, "usr/") {
 		value = strings.TrimPrefix(value, "usr/")
 	}
@@ -572,15 +620,10 @@ func mapDebPayloadPath(raw string) (string, error) {
 }
 
 func mapDebPayloadDirectoryPath(raw string) (string, bool) {
-	const termuxRoot = "data/data/com.termux/files/usr"
-
-	value := raw
-	if value == termuxRoot {
+	if isAndroidAppUsrRoot(raw) {
 		return "payload/usr", true
 	}
-	if strings.HasPrefix(value, termuxRoot+"/") {
-		value = strings.TrimPrefix(value, termuxRoot+"/")
-	}
+	value, _ := trimAndroidAppPrefix(raw)
 	if strings.HasPrefix(value, "usr/") {
 		value = strings.TrimPrefix(value, "usr/")
 	}
@@ -596,7 +639,8 @@ func mapDebPayloadDirectoryPath(raw string) (string, bool) {
 func normalizeDebSymlinkTarget(storedName, originalName, rawTarget string) (string, error) {
 	var mappedTarget string
 	if strings.HasPrefix(rawTarget, "/") {
-		allowed := strings.HasPrefix(rawTarget, "/data/data/com.termux/files/usr/") ||
+		_, isAppPrefix := trimAndroidAppPrefix(strings.TrimPrefix(rawTarget, "/"))
+		allowed := isAppPrefix ||
 			strings.HasPrefix(rawTarget, "/usr/") || strings.HasPrefix(rawTarget, "/bin/") ||
 			strings.HasPrefix(rawTarget, "/sbin/") || strings.HasPrefix(rawTarget, "/etc/") ||
 			strings.HasPrefix(rawTarget, "/lib/") || strings.HasPrefix(rawTarget, "/lib64/")

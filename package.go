@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/oversonv/snowman/internal/domain"
-	"github.com/pelletier/go-toml/v2"
+	toml "github.com/oversonv/snowman/internal/toml"
 )
 
 var sha256HexPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
@@ -24,41 +24,58 @@ type (
 	PackageArtifact = domain.PackageArtifact
 )
 
-type packageTOMLDocument struct {
-	Package *struct {
-		Name         *string   `toml:"name"`
-		Version      *string   `toml:"version"`
-		Platform     *string   `toml:"platform"`
-		Architecture *string   `toml:"architecture"`
-		Dependencies *[]string `toml:"dependencies"`
-		Entrypoints  *[]string `toml:"entrypoints"`
-	} `toml:"package"`
-}
-
 func parsePackageTOML(raw []byte) (PackageManifest, error) {
-	m := PackageManifest{Platform: "all", Architecture: "all", Dependencies: []string{}, Entrypoints: []string{}}
-	var doc packageTOMLDocument
-	dec := toml.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
+	m := PackageManifest{Platform: "all", Architecture: "all", Dependencies: []string{}, Entrypoints: []string{}, MaintainerScripts: []string{}}
+	doc, err := toml.Parse(string(raw))
+	if err != nil {
 		return m, err
 	}
-	if doc.Package == nil || doc.Package.Name == nil || doc.Package.Version == nil {
+	if err := tomlRejectUnknownKeys(doc, "package"); err != nil {
+		return m, err
+	}
+	packageValue, ok := doc["package"].(map[string]any)
+	if !ok {
 		return m, fmt.Errorf("package.toml requires [package], name and version")
 	}
-	m.Name = *doc.Package.Name
-	m.Version = *doc.Package.Version
-	if doc.Package.Platform != nil {
-		m.Platform = *doc.Package.Platform
+	if err := tomlRejectUnknownKeys(packageValue, "name", "version", "platform", "architecture", "dependencies", "entrypoints", "maintainer_scripts"); err != nil {
+		return m, err
 	}
-	if doc.Package.Architecture != nil {
-		m.Architecture = *doc.Package.Architecture
+	var valid bool
+	if m.Name, valid = tomlString(packageValue, "name"); !valid {
+		return m, fmt.Errorf("package.toml requires [package], name and version")
 	}
-	if doc.Package.Dependencies != nil {
-		m.Dependencies = append([]string{}, (*doc.Package.Dependencies)...)
+	if m.Version, valid = tomlString(packageValue, "version"); !valid {
+		return m, fmt.Errorf("package.toml requires [package], name and version")
 	}
-	if doc.Package.Entrypoints != nil {
-		m.Entrypoints = append([]string{}, (*doc.Package.Entrypoints)...)
+	if value, exists := packageValue["platform"]; exists {
+		m.Platform, valid = value.(string)
+		if !valid {
+			return m, fmt.Errorf("package.platform must be a TOML string")
+		}
+	}
+	if value, exists := packageValue["architecture"]; exists {
+		m.Architecture, valid = value.(string)
+		if !valid {
+			return m, fmt.Errorf("package.architecture must be a TOML string")
+		}
+	}
+	if value, exists := packageValue["dependencies"]; exists {
+		m.Dependencies, valid = tomlStringArray(value)
+		if !valid {
+			return m, fmt.Errorf("package.dependencies must be a TOML array of strings")
+		}
+	}
+	if value, exists := packageValue["entrypoints"]; exists {
+		m.Entrypoints, valid = tomlStringArray(value)
+		if !valid {
+			return m, fmt.Errorf("package.entrypoints must be a TOML array of strings")
+		}
+	}
+	if value, exists := packageValue["maintainer_scripts"]; exists {
+		m.MaintainerScripts, valid = tomlStringArray(value)
+		if !valid {
+			return m, fmt.Errorf("package.maintainer_scripts must be a TOML array of strings")
+		}
 	}
 	if !isValidPackageName(m.Name) || !isValidVersion(m.Version) {
 		return m, fmt.Errorf("package.toml requires a valid package name and Debian or PEP 440 version")
@@ -79,7 +96,59 @@ func parsePackageTOML(raw []byte) (PackageManifest, error) {
 			return m, fmt.Errorf("invalid entrypoint %q", entry)
 		}
 	}
+	for _, script := range m.MaintainerScripts {
+		if !isKnownDebianMaintainerScript(script) {
+			return m, fmt.Errorf("invalid maintainer script name %q", script)
+		}
+	}
 	return m, nil
+}
+
+func isKnownDebianMaintainerScript(name string) bool {
+	switch name {
+	case "preinst", "postinst", "prerm", "postrm", "config", "triggers":
+		return true
+	default:
+		return false
+	}
+}
+
+func tomlRejectUnknownKeys(values map[string]any, allowed ...string) error {
+	known := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		known[key] = true
+	}
+	for key := range values {
+		if !known[key] {
+			return fmt.Errorf("unknown TOML field %q", key)
+		}
+	}
+	return nil
+}
+
+func tomlString(values map[string]any, key string) (string, bool) {
+	value, exists := values[key]
+	if !exists {
+		return "", false
+	}
+	text, ok := value.(string)
+	return text, ok
+}
+
+func tomlStringArray(value any) ([]string, bool) {
+	items, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	result := make([]string, len(items))
+	for i, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil, false
+		}
+		result[i] = text
+	}
+	return result, true
 }
 
 func runtimePlatform() string     { return runtimeGOOS }

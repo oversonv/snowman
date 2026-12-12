@@ -3,8 +3,11 @@ package snowman
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,133 +48,161 @@ func setCurrentCLIContext(ctx context.Context) {
 	cliContextState.Unlock()
 }
 
-var commandArgumentCounts = map[string]int{
-	"env install": 1, "env remove": 1, "env list": 0, "env freeze": 1, "env unfreeze": 1, "env frozen": 0, "env update": 0,
-	"env search": 0, "env shellenv": 1, "env info": 1, "env show": 1, "env files": 1, "env owns": 1, "env why": 1, "env rdepends": 1,
-	"channel install": 1, "channel remove": 1, "channel list": 0, "channel fetch": 0,
-	"profiles list": 0, "profiles install": 1, "profiles remove": 1, "profiles generations": 1, "profiles rollback": 1, "profiles update": 0, "profiles use": 1, "profiles switch": 1, "profiles default": 1, "profiles prune": 1,
-	"store gc": 0, "system doctor": 0, "system clean": 0,
-}
-
-var dryRunMutatingCommands = map[string]bool{
-	"env install": true, "env remove": true, "env update": true, "store gc": true, "system clean": true,
-}
-
-func isMutatingCommand(command string) bool {
-	switch command {
-	case "env install", "env remove", "env update", "env freeze", "env unfreeze", "channel install", "channel remove", "profiles install", "profiles remove", "profiles use", "profiles switch", "profiles default", "profiles update", "profiles rollback", "profiles prune", "store gc", "system clean":
-		return true
-	default:
-		return false
-	}
-}
-
-var jsonOutputCommands = map[string]bool{
-	"env list": true, "env frozen": true, "env search": true, "env info": true, "env show": true,
-	"env files": true, "env owns": true, "env why": true, "env rdepends": true,
-	"channel list": true, "profiles list": true, "profiles generations": true,
-}
-
-var topLevelEnvShortcuts = map[string]string{
-	"install": "install", "i": "install",
-	"remove": "remove", "r": "remove",
-	"update": "update", "u": "update",
-	"list": "list", "l": "list",
-	"freeze": "freeze", "f": "freeze",
-	"unfreeze": "unfreeze", "uf": "unfreeze",
-	"frozen": "frozen", "lf": "frozen",
-	"search": "search", "s": "search",
-	"info": "info", "show": "show",
-	"files": "files",
-	"owns":  "owns",
-	"why":   "why", "rdepends": "why",
-}
+var topLevelEnvShortcuts = map[string]string{}
 
 type cliOptions struct {
-	positional []string
-	profile    string
-	debug      bool
-	dryRun     bool
-	yes        bool
-	refresh    bool
-	installed  bool
-	jsonOutput bool
-	keyring    string
-	handled    bool
+	handled          bool
+	positional       []string
+	profile          string
+	debug            bool
+	dryRun           bool
+	yes              bool
+	refresh          bool
+	installed        bool
+	jsonOutput       bool
+	keyring          string
+	channelName      string
+	helpRequested    bool
+	versionRequested bool
 }
 
 func parseArguments(argv []string) (cliOptions, error) {
 	options := cliOptions{positional: []string{}}
+	seen := map[string]bool{}
 	ended := false
+	mark := func(name string) error {
+		if seen[name] {
+			return appError("invalid_args", name+" was specified more than once")
+		}
+		seen[name] = true
+		return nil
+	}
+	value := func(flag, inline string, hasInline bool, index *int) (string, error) {
+		if hasInline {
+			if strings.TrimSpace(inline) == "" {
+				return "", appError("missing_args", flag+" requires a value")
+			}
+			return inline, nil
+		}
+		if *index+1 >= len(argv) || strings.TrimSpace(argv[*index+1]) == "" || strings.HasPrefix(argv[*index+1], "-") {
+			return "", appError("missing_args", flag+" requires a value")
+		}
+		*index++
+		return argv[*index], nil
+	}
 	for i := 0; i < len(argv); i++ {
 		token := argv[i]
 		if ended || token == "-" || !strings.HasPrefix(token, "-") {
 			options.positional = append(options.positional, token)
 			continue
 		}
-		switch token {
-		case "--":
+		if token == "--" {
 			ended = true
+			continue
+		}
+
+		name, inline, hasInline := token, "", false
+		if strings.HasPrefix(token, "--") {
+			if left, right, ok := strings.Cut(token, "="); ok {
+				name, inline, hasInline = left, right, true
+			}
+		}
+		switch name {
 		case "--keyring":
-			if i+1 >= len(argv) || strings.TrimSpace(argv[i+1]) == "" {
-				return options, appError("missing_args", "--keyring requires a path")
+			if err := mark(name); err != nil {
+				return options, err
 			}
-			options.keyring = argv[i+1]
-			i++
+			v, err := value(name, inline, hasInline, &i)
+			if err != nil {
+				return options, err
+			}
+			options.keyring = v
+		case "--name":
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			v, err := value(name, inline, hasInline, &i)
+			if err != nil {
+				return options, err
+			}
+			options.channelName = v
 		case "--profile":
-			if i+1 >= len(argv) || strings.TrimSpace(argv[i+1]) == "" {
-				return options, appError("missing_args", "--profile requires a name")
+			if err := mark(name); err != nil {
+				return options, err
 			}
-			if options.profile != "" {
-				return options, appError("too_many_args", "--profile was specified more than once")
+			v, err := value(name, inline, hasInline, &i)
+			if err != nil {
+				return options, err
 			}
-			options.profile = argv[i+1]
-			i++
+			options.profile = v
 		case "-h", "--help":
-			renderUsage(os.Stdout)
-			options.handled = true
-			return options, nil
-		case "--version":
-			if err := renderLegacyVersion(os.Stdout); err != nil {
-				return cliOptions{}, err
+			if hasInline {
+				return options, appError("invalid_args", token)
 			}
-			options.handled = true
-			return options, nil
+			if err := mark("--help"); err != nil {
+				return options, err
+			}
+			options.helpRequested = true
+		case "--version":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			options.versionRequested = true
 		case "--debug":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
 			options.debug = true
 		case "-n", "--dry-run":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark("--dry-run"); err != nil {
+				return options, err
+			}
 			options.dryRun = true
 		case "-y", "--yes":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark("--yes"); err != nil {
+				return options, err
+			}
 			options.yes = true
 		case "--refresh":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
 			options.refresh = true
 		case "--installed":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
 			options.installed = true
 		case "--json":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
 			options.jsonOutput = true
 		default:
-			if strings.HasPrefix(token, "--keyring=") {
-				options.keyring = strings.TrimPrefix(token, "--keyring=")
-				if strings.TrimSpace(options.keyring) == "" {
-					return options, appError("missing_args", "--keyring requires a path")
-				}
-				continue
-			}
-			if strings.HasPrefix(token, "--profile=") {
-				value := strings.TrimPrefix(token, "--profile=")
-				if strings.TrimSpace(value) == "" {
-					return options, appError("missing_args", "--profile requires a name")
-				}
-				if options.profile != "" {
-					return options, appError("too_many_args", "--profile was specified more than once")
-				}
-				options.profile = value
-				continue
-			}
-			if strings.HasPrefix(token, "--") && !strings.Contains(token, "=") {
-				return options, appError("unknown_flag", token)
-			}
-			return options, appError("unknown_option", token)
+			// A token beginning with '-' is always an option/flag candidate.
+			// Report one consistent, explicit error for both short and long forms.
+			return options, appError("unknown_flag", token)
 		}
 	}
 	return options, nil
@@ -179,30 +210,42 @@ func parseArguments(argv []string) (cliOptions, error) {
 
 func runCLI(argv []string) (exitCode int) {
 	options, err := parseArguments(argv)
-	if options.debug {
-		logger, path, logErr := openDebugLog()
-		if logErr != nil {
-			reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
-		} else {
-			previous := currentCLIContext()
-			started := time.Now()
-			setCurrentCLIContext(context.WithValue(previous, cliDebugLoggerKey{}, logger))
-			defer func() {
-				logger.printf("command finished; exit_code=%d duration=%s", exitCode, time.Since(started).Round(time.Millisecond))
-				logger.printf("debug logging stopped")
-				if closeErr := logger.close(); closeErr != nil {
-					reportWarning("Debug log could not be closed cleanly.")
-				}
-				setCurrentCLIContext(previous)
-			}()
-			logger.printf("debug logging started; log=%s", path)
-		}
-	}
-	if options.handled {
-		return 0
-	}
 	if err != nil {
 		return reportError(err)
+	}
+	if options.helpRequested && options.versionRequested {
+		return reportError(appError("invalid_args", "--help and --version cannot be combined"))
+	}
+	if options.helpRequested {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+			return reportError(appError("invalid_args", "--help cannot be combined with operation flags"))
+		}
+		if len(options.positional) > 1 {
+			return reportError(appError("too_many_args", strings.Join(options.positional[1:], " ")))
+		}
+		if len(options.positional) >= 1 {
+			fmt.Fprintln(os.Stdout, formatGroupUsage(options.positional[0], terminalColorsEnabled(os.Stdout)))
+		} else {
+			renderUsage(os.Stdout)
+		}
+		return 0
+	}
+	if options.versionRequested {
+		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+			return reportError(appError("invalid_args", "--version cannot be combined with command or operation flags"))
+		}
+		if options.jsonOutput {
+			metadata, metaErr := loadMetadata()
+			if metaErr == nil {
+				metaErr = renderJSONOutput(metadata)
+			}
+			if metaErr != nil {
+				return reportError(appError("io_error", metaErr.Error()))
+			}
+		} else if verErr := renderLegacyVersion(os.Stdout); verErr != nil {
+			return reportError(appError("io_error", verErr.Error()))
+		}
+		return 0
 	}
 	positional, profile := options.positional, options.profile
 	if len(positional) == 0 {
@@ -210,6 +253,12 @@ func runCLI(argv []string) (exitCode int) {
 		return 2
 	}
 	if len(positional) >= 1 && positional[0] == "help" {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+			return reportError(appError("invalid_args", "help cannot be combined with operation flags"))
+		}
+		if len(positional) > 2 {
+			return reportError(appError("too_many_args", strings.Join(positional[2:], " ")))
+		}
 		if len(positional) == 1 {
 			renderUsage(os.Stdout)
 		} else {
@@ -218,8 +267,8 @@ func runCLI(argv []string) (exitCode int) {
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "completion" {
-		if options.jsonOutput {
-			return reportError(appError("unsupported_output", "completion scripts are not JSON output"))
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+			return reportError(appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
 		if len(positional) < 2 {
 			return reportError(appError("missing_args", "expected shell name: bash, zsh, or fish"))
@@ -234,7 +283,13 @@ func runCLI(argv []string) (exitCode int) {
 		fmt.Print(script)
 		return 0
 	}
-	if len(positional) == 1 && positional[0] == "version" {
+	if len(positional) >= 1 && positional[0] == "version" {
+		if options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+			return reportError(appError("invalid_args", "version cannot be combined with operation flags"))
+		}
+		if len(positional) > 1 {
+			return reportError(appError("too_many_args", strings.Join(positional[1:], " ")))
+		}
 		if options.jsonOutput {
 			metadata, err := loadMetadata()
 			if err == nil {
@@ -250,7 +305,7 @@ func runCLI(argv []string) (exitCode int) {
 	}
 	if len(positional) == 1 {
 		switch positional[0] {
-		case "env", "channel", "profiles", "store":
+		case "env", "channel", "profiles", "store", "system":
 			fmt.Fprintln(os.Stderr, formatGroupUsage(positional[0], terminalColorsEnabled(os.Stderr)))
 			return 2
 		}
@@ -266,9 +321,18 @@ func runCLI(argv []string) (exitCode int) {
 		positional = expanded
 	}
 	if len(positional) < 2 {
+		if len(positional) == 1 {
+			// A lone positional token can only be a complete top-level command.
+			// Known groups and aliases were handled above; anything else is an
+			// unknown command, not a missing argument.
+			return reportError(appError("unknown_command", positional[0]))
+		}
 		return reportError(appError("missing_args", ""))
 	}
 	group, action := positional[0], positional[1]
+	if !isKnownCLIGroup(group) {
+		return reportError(appError("unknown_command", group))
+	}
 	if group == "env" {
 		action = canonicalEnvAction(action)
 	}
@@ -276,40 +340,52 @@ func runCLI(argv []string) (exitCode int) {
 	if logger := currentCLIDebugLogger(); logger != nil {
 		logger.printf("command selected: %s", command)
 	}
-	expected, ok := commandArgumentCounts[command]
+	definition, ok := cliDefinition(command)
 	if !ok {
-		return reportError(appError("unknown_command", command))
+		return reportError(appError("unknown_subcommand", group+": "+action))
 	}
-	if options.keyring != "" && command != "channel install" {
-		return reportError(appError("invalid_config", "--keyring can only be used with channel install"))
+	if options.keyring != "" && !definition.Keyring {
+		return reportError(appError("invalid_args", "--keyring can only be used with channel install"))
 	}
-	if options.jsonOutput && !jsonOutputCommands[command] {
-		return reportError(appError("unsupported_output", "--json is available for read-only query commands and version"))
+	if options.channelName != "" && !definition.ChannelName {
+		return reportError(appError("invalid_args", "--name can only be used with channel install"))
 	}
-	if options.dryRun && isMutatingCommand(command) && !dryRunMutatingCommands[command] {
+	if options.jsonOutput && !definition.JSON {
+		return reportError(appError("unsupported_output", "--json is unavailable for this command"))
+	}
+	if options.installed && !definition.Installed {
+		return reportError(appError("unsupported_option", "--installed can only be used with env search"))
+	}
+	if options.dryRun && !definition.DryRun {
 		return reportError(appError("unsupported_option", "--dry-run is unavailable for this operation"))
 	}
+	if options.yes && !definition.Yes {
+		return reportError(appError("unsupported_option", "--yes is unavailable for this operation"))
+	}
+	if options.refresh && !definition.Refresh {
+		return reportError(appError("unsupported_option", "--refresh is unavailable for this operation"))
+	}
 	if profile != "" {
-		if !strings.HasPrefix(command, "env ") {
-			return reportError(appError("invalid_config", "--profile can only be used with env commands"))
+		if !definition.Profile {
+			return reportError(appError("invalid_args", "--profile can only be used with env commands"))
 		}
-		if _, err := profileFilename(profile); err != nil {
-			return reportError(err)
+		if !profileNamePattern.MatchString(strings.TrimSpace(profile)) {
+			return reportError(appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 		}
 	}
 	args := positional[2:]
-	if (command == "profiles update" || command == "env update" || command == "channel fetch") && len(args) > 1 {
-		return reportError(appError("too_many_args", strings.Join(args[1:], " ")))
-	}
-	if (command == "profiles rollback" || command == "profiles prune") && len(args) > 2 {
-		return reportError(appError("too_many_args", strings.Join(args[2:], " ")))
-	}
-	if len(args) < expected {
+	if len(args) < definition.MinArgs {
+		if code := commandSpecUsageCode(command); code != "" {
+			return reportError(appError(code, ""))
+		}
 		return reportError(appError("missing_args", ""))
 	}
-	variadic := command == "env install" || command == "env remove" || command == "env search" || command == "channel install" || command == "channel remove"
-	if command != "profiles update" && command != "profiles rollback" && command != "profiles prune" && command != "env update" && command != "channel fetch" && !variadic && len(args) > expected {
-		return reportError(appError("too_many_args", strings.Join(args[expected:], " ")))
+	if definition.MaxArgs >= 0 && len(args) > definition.MaxArgs {
+		detail := strings.Join(args[definition.MaxArgs:], " ")
+		if code := commandSpecUsageCode(command); code != "" {
+			return reportError(appError(code, detail))
+		}
+		return reportError(appError("too_many_args", detail))
 	}
 	arg := ""
 	if len(args) > 0 {
@@ -341,51 +417,119 @@ func runCLI(argv []string) (exitCode int) {
 		if len(args) == 0 && !options.installed {
 			return reportError(appError("missing_args", "search query is required"))
 		}
+		for _, queryPart := range args {
+			if strings.TrimSpace(queryPart) == "" {
+				return reportError(appError("missing_args", "search query is required"))
+			}
+		}
+	case "env owns":
+		if strings.TrimSpace(arg) == "" {
+			return reportError(appError("invalid_args", "command or path cannot be empty"))
+		}
 	case "env shellenv":
 		if !validShellName(arg) {
-			return reportError(appError("invalid_config", "shell must be bash, zsh, or fish"))
+			return reportError(appError("invalid_args", "shell must be bash, zsh, or fish"))
 		}
 	case "env info", "env show":
 		if _, _, _, err := parseInstallSpec(arg); err != nil {
 			return reportError(err)
 		}
 	case "channel install":
-		for _, value := range args {
-			if strings.TrimSpace(value) == "" {
-				return reportError(appError("invalid_config", "channel URL cannot be empty"))
+		if options.keyring != "" {
+			keyring := os.ExpandEnv(options.keyring)
+			if !filepath.IsAbs(keyring) && !strings.HasPrefix(keyring, "~/") {
+				return reportError(appError("invalid_args", "--keyring must be an absolute path"))
 			}
+		}
+		if options.channelName != "" {
+			if len(args) > 1 {
+				return reportError(appError("invalid_args", "--name can only be used with a single channel URL"))
+			}
+			if !channelNamePattern.MatchString(options.channelName) {
+				return reportError(appError("invalid_args", "invalid channel name"))
+			}
+		}
+		derivedNames := map[string]bool{}
+		for _, value := range args {
+			value = strings.TrimSpace(value)
+			if value == "" {
+				return reportError(appError("invalid_args", "channel URL cannot be empty"))
+			}
+			parsedURL, parseErr := url.Parse(value)
+			if parseErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
+				return reportError(appError("invalid_args", "channel URL must be a clean HTTP(S) URL"))
+			}
+			name := options.channelName
+			if name == "" {
+				name = deriveChannelName(value)
+			}
+			if !channelNamePattern.MatchString(name) || derivedNames[name] {
+				return reportError(appError("invalid_args", "channel URL produces an invalid or duplicate channel name"))
+			}
+			derivedNames[name] = true
 		}
 	case "channel remove":
 		for _, value := range args {
 			if !channelNamePattern.MatchString(value) {
-				return reportError(appError("invalid_config", "invalid channel name"))
+				return reportError(appError("invalid_args", "invalid channel name"))
 			}
 		}
 	case "channel fetch":
+		if len(args) > 0 && strings.TrimSpace(arg) == "" {
+			return reportError(appError("invalid_args", "invalid channel name"))
+		}
 		if arg != "" && !strings.EqualFold(arg, "all") && !channelNamePattern.MatchString(arg) {
-			return reportError(appError("invalid_config", "invalid channel name"))
+			return reportError(appError("invalid_args", "invalid channel name"))
 		}
 	case "profiles install", "profiles remove", "profiles update", "profiles use", "profiles switch", "profiles default", "profiles prune", "profiles generations", "profiles rollback":
+		if len(args) > 0 && strings.TrimSpace(arg) == "" {
+			return reportError(appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
+		}
 		if arg != "" {
-			if _, err := profileFilename(arg); err != nil {
-				return reportError(err)
+			if !profileNamePattern.MatchString(strings.TrimSpace(arg)) {
+				return reportError(appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 			}
 		}
 		if command == "profiles rollback" && len(args) > 1 && !generationIDPattern.MatchString(args[1]) {
-			return reportError(appError("invalid_config", "generation must be a number or generation ID"))
+			return reportError(appError("invalid_args", "generation must be a number or generation ID"))
 		}
 		if command == "profiles prune" && len(args) > 1 {
 			keep, parseErr := strconv.Atoi(args[1])
 			if parseErr != nil || keep < 1 {
-				return reportError(appError("invalid_config", "generation retention count must be at least one"))
+				return reportError(appError("invalid_args", "generation retention count must be at least one"))
 			}
+		}
+	}
+	// All command, flag, and positional syntax is now validated. Only after
+	// this point may debug logging or filesystem initialization occur.
+	if options.debug {
+		logger, path, logErr := openDebugLog()
+		if logErr != nil {
+			reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
+		} else {
+			previous := currentCLIContext()
+			started := time.Now()
+			setCurrentCLIContext(context.WithValue(previous, cliDebugLoggerKey{}, logger))
+			defer func() {
+				logger.printf("command finished; exit_code=%d duration=%s", exitCode, time.Since(started).Round(time.Millisecond))
+				logger.printf("debug logging stopped")
+				if closeErr := logger.close(); closeErr != nil {
+					reportWarning("Debug log could not be closed cleanly.")
+				}
+				setCurrentCLIContext(previous)
+			}()
+			logger.printf("debug logging started; log=%s", path)
 		}
 	}
 	home, err := fetchPathHome()
 	if err != nil {
 		return reportError(appError("io_error", err.Error()))
 	}
-	paths := prepareWritablePaths(pathsForHome(home))
+	readOnly := !isMutatingCommand(command) && command != "channel fetch" || options.dryRun
+	paths := pathsForHome(home)
+	if !readOnly {
+		paths = prepareWritablePaths(paths)
+	}
 	if paths.Bin == "" {
 		return reportError(appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
 	}
@@ -393,7 +537,7 @@ func runCLI(argv []string) (exitCode int) {
 	cacheOpts := apt.CacheOptions{
 		CacheDir:     paths.Cache,
 		ForceRefresh: options.refresh || command == "channel fetch",
-		DryRun:       options.dryRun,
+		DryRun:       readOnly,
 	}
 	var stopActiveProgress func()
 	execOpts := ExecutionOptions{
@@ -409,22 +553,15 @@ func runCLI(argv []string) (exitCode int) {
 		},
 	}
 	var unlock func()
-	if options.dryRun {
-		if _, statErr := os.Lstat(paths.Transaction); statErr == nil {
-			return reportError(appError("transaction_failed", "a pending transaction must be recovered before a dry-run; rerun without --dry-run"))
-		} else if !os.IsNotExist(statErr) {
-			return reportError(appError("io_error", statErr.Error()))
-		}
-		if info, statErr := os.Lstat(paths.Lock); statErr == nil {
-			if !info.Mode().IsRegular() {
-				return reportError(appError("invalid_config", "lock path is not a regular file"))
+	if readOnly {
+		// Read-only commands neither create locks nor recover/migrate pending
+		// transactions. Their database/configuration readers are non-mutating.
+		if options.dryRun {
+			if _, statErr := os.Lstat(paths.Transaction); statErr == nil {
+				return reportError(appError("transaction_failed", "a pending transaction must be recovered before a dry-run; rerun without --dry-run"))
+			} else if !os.IsNotExist(statErr) {
+				return reportError(appError("io_error", statErr.Error()))
 			}
-			unlock, err = acquireLock(paths.Lock)
-			if err != nil {
-				return reportError(appError("io_error", err.Error()))
-			}
-		} else if !os.IsNotExist(statErr) {
-			return reportError(appError("io_error", statErr.Error()))
 		}
 	} else {
 		unlock, err = acquirePathsLock(paths)
@@ -439,20 +576,21 @@ func runCLI(argv []string) (exitCode int) {
 	if unlock != nil {
 		defer unlock()
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := loadDatabaseWithOptions(paths.Database, readOnly)
 	if err != nil {
 		return reportError(err)
 	}
-	settings, err := loadSettingsWithOptions(paths, options.dryRun)
+	settings, err := loadSettingsWithOptions(paths, readOnly)
 	if err != nil {
 		return reportError(err)
 	}
-	if paths.SystemRoot && !options.dryRun {
+	if paths.SystemRoot && !readOnly {
 		if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
 			return reportError(err)
 		}
 	}
-	if strings.HasPrefix(command, "env ") && profile == "" && command != "env install" && !options.dryRun {
+	isMutatingEnv := command == "env remove" || command == "env update" || command == "env freeze" || command == "env unfreeze"
+	if isMutatingEnv && profile == "" && !readOnly {
 		if err := ensureProfileClosure(paths, &db, settings); err != nil {
 			return reportError(err)
 		}
@@ -465,54 +603,98 @@ func runCLI(argv []string) (exitCode int) {
 	}
 	switch command {
 	case "env install":
+		// All package specifications were parsed above, before disk or network
+		// access. Configured-channel lookup is a separate semantic check.
+		for _, spec := range args {
+			repoName, _, _, _ := parseInstallSpec(spec)
+			if _, exists := repositoryChannel(settings, repoName); !exists {
+				return reportError(appError("channel_not_found", repoName))
+			}
+		}
 		packages := []PackageTransactionItem{}
 		var planSummary packageInstallPlan
 		operationStarted := time.Now()
 		resolvedAt := operationStarted
+		installStarted := operationStarted
 		resolutionElapsed := time.Duration(0)
 		var progress *operationProgress
 		stopActiveProgress = func() {
 			if progress != nil {
-				progress.finish()
-				progress = nil
+				progress.pause()
 			}
 		}
-		installErr := envInstallManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, func() {
-			progress = startOperationProgress("Resolving")
-			if progress == nil {
+		execOpts.OnResolveStart = func() {
+			if progress != nil {
+				return
+			}
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Resolving", title)
+			if progress != nil {
+				progress.setResolving("Resolving dependencies...")
+			} else {
 				fmt.Println(uvDim("Resolving dependencies..."))
 			}
-		}, func(resolved packageInstallPlan) {
+		}
+		execOpts.OnResolveStep = func(name, version string) {
+			if progress != nil {
+				progress.setResolving(name + "==" + version)
+			}
+		}
+		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+			if progress != nil {
+				progress.startPreparing(items)
+			}
+		}
+		execOpts.OnDownloadProgress = func(name string, done, total int64) {
+			if progress != nil {
+				progress.updateDownload(name, done, total)
+			}
+		}
+		execOpts.OnInstallStart = func(total int) {
+			installStarted = time.Now()
+			if progress != nil {
+				progress.startInstalling("Installing", total)
+			}
+		}
+		execOpts.OnInstallProgress = func(done, total int) {
+			if progress != nil {
+				progress.updateInstall(done, total)
+			}
+		}
+		installErr := envInstallManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, nil, func(resolved packageInstallPlan) {
 			planSummary = resolved
 			packages = resolved.Changes
 			resolutionElapsed = time.Since(operationStarted)
 			resolvedAt = time.Now()
+			installStarted = resolvedAt
+			if progress != nil {
+				var resolvedBuf strings.Builder
+				renderResolvedTo(&resolvedBuf, resolved.ResolvedCount, resolutionElapsed)
+				progress.addLog(strings.TrimSuffix(resolvedBuf.String(), "\n"))
+			}
 		})
 		if installErr != nil {
 			if progress != nil {
-				progress.finish()
+				progress.abort()
 			}
 			return reportError(installErr)
 		}
 		if progress != nil {
 			var result strings.Builder
-			renderResolvedTo(&result, planSummary.ResolvedCount, resolutionElapsed)
 			if len(packages) == 0 {
 				renderInstallNoopTo(&result, planSummary)
 			} else if options.dryRun {
 				renderDryRunChangesTo(&result, packages)
 			} else {
-				renderPackageChangesTo(&result, packages, time.Since(resolvedAt))
+				renderPackageChangesTo(&result, packages, time.Since(installStarted))
 			}
 			if len(planSummary.HostDependencies) > 0 {
 				fmt.Fprintf(&result, "%s %s\n", uvAccent("Dependencies provided by host:"), uvText(strings.Join(planSummary.HostDependencies, ", ")))
 			}
 			if options.dryRun {
-				progress.finish()
-				fmt.Print(result.String())
-			} else {
-				progress.completeWithOutput(result.String())
+				fmt.Fprintln(&result, uvDim("[dry-run] No changes were made."))
 			}
+			progress.completeWithOutput(result.String())
 		} else {
 			renderResolved(planSummary.ResolvedCount, resolutionElapsed)
 			if len(planSummary.HostDependencies) > 0 {
@@ -525,20 +707,28 @@ func runCLI(argv []string) (exitCode int) {
 			} else {
 				renderPackageChanges(packages, time.Since(resolvedAt))
 			}
-		}
-		if options.dryRun {
-			fmt.Println(uvDim("[dry-run] No changes were made."))
+			if options.dryRun {
+				fmt.Println(uvDim("[dry-run] No changes were made."))
+			}
 		}
 	case "env remove":
+		resolvedArgs := append([]string(nil), args...)
 		name, version, _ := parseRemoveSpec(arg)
-		if strings.EqualFold(version, "latest") {
-			targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun)
-			if profileErr != nil {
-				return reportError(profileErr)
+		if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
+			profilePkgs := packagesForProfile(db, targetProfile.ProfileName)
+			for idx, spec := range resolvedArgs {
+				rName, rVer, rErr := parseRemoveSpec(spec)
+				if rErr == nil && strings.EqualFold(rVer, "latest") {
+					if installed, exists := profilePkgs[normalizePackageName(rName)]; exists {
+						resolvedArgs[idx] = formatPackageVersion(rName, installed.Version)
+						if idx == 0 {
+							version = installed.Version
+						}
+					}
+				}
 			}
-			if installed, exists := packagesForProfile(db, targetProfile.ProfileName)[normalizePackageName(name)]; exists {
-				version = installed.Version
-			}
+		} else {
+			return reportError(profileErr)
 		}
 		packages := []PackageTransactionItem{}
 		operationStarted := time.Now()
@@ -546,59 +736,59 @@ func runCLI(argv []string) (exitCode int) {
 		var progress *operationProgress
 		stopActiveProgress = func() {
 			if progress != nil {
-				progress.finish()
-				progress = nil
+				progress.pause()
 			}
 		}
-		removeErr := envRemoveManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, func() {
-			progress = startOperationProgress("Remove")
+		removeErr := envRemoveManyForProfileWithProgressWithOptions(paths, resolvedArgs, profile, execOpts, func() {
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Remove", title)
 			if progress == nil {
 				fmt.Println(uvDim("Checking dependent packages..."))
 			}
 		}, func(resolved []PackageTransactionItem) {
 			packages = resolved
 			resolvedAt = time.Now()
-		})
-		if progress != nil {
-			if removeErr == nil {
-				progress.complete()
-			} else {
-				progress.finish()
+			if progress != nil {
+				progress.addLog(uvDim("Dependency check complete in " + formatOperationDuration(time.Since(operationStarted))))
 			}
-		}
+		})
 		if removeErr != nil {
+			if progress != nil {
+				progress.abort()
+			}
 			return reportError(removeErr)
 		}
-		fmt.Printf("%s %s\n", uvDim("Dependency check complete in"), uvText(formatOperationDuration(time.Since(operationStarted))))
+		var removeOut strings.Builder
+		if progress == nil {
+			fmt.Fprintf(&removeOut, "%s\n", uvDim("Dependency check complete in "+formatOperationDuration(time.Since(operationStarted))))
+		}
 		if len(packages) == 0 {
 			if len(args) == 1 {
-				fmt.Printf("%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
+				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
 				if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
 					if why, whyErr := inspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
-						fmt.Printf("  %s %s\n", uvAccent("Declared by:"), uvText(strings.Join(why.DeclaredBy, ", ")))
+						fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), uvText(strings.Join(why.DeclaredBy, ", ")))
 					}
 				}
 			} else {
-				fmt.Printf("%s %s package requests; package files remain referenced by a package dependency.\n", uvAccent("Removed"), uvText(fmt.Sprintf("%d", len(args))))
+				fmt.Fprintf(&removeOut, "%s %s package requests; package files remain referenced by a package dependency.\n", uvAccent("Removed"), uvBold(fmt.Sprintf("%d", len(args))))
 			}
 		} else if options.dryRun {
-			renderDryRunChangesTo(os.Stdout, packages)
+			renderDryRunChangesTo(&removeOut, packages)
 		} else {
-			renderPackageChanges(packages, time.Since(resolvedAt))
+			renderPackageChangesTo(&removeOut, packages, time.Since(resolvedAt))
 		}
 		if options.dryRun {
-			fmt.Println(uvDim("[dry-run] No changes were made."))
+			fmt.Fprintln(&removeOut, uvDim("[dry-run] No changes were made."))
+		}
+		if progress != nil {
+			progress.completeWithOutput(removeOut.String())
+		} else {
+			fmt.Print(removeOut.String())
 		}
 	case "env list":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
-		}
-		db, err := loadDatabase(paths.Database)
-		if err != nil {
-			return reportError(err)
-		}
-		if err := ensureProfileClosure(paths, &db, targetProfile); err != nil {
 			return reportError(err)
 		}
 		if options.jsonOutput {
@@ -638,15 +828,8 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		renderSimpleSuccess(verb, name, version)
 	case "env frozen":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
-		}
-		db, err := loadDatabase(paths.Database)
-		if err != nil {
-			return reportError(err)
-		}
-		if err := ensureProfileClosure(paths, &db, targetProfile); err != nil {
 			return reportError(err)
 		}
 		lines := frozenPackages(databaseForProfile(db, targetProfile))
@@ -662,43 +845,86 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		renderPackageListing(lines)
 	case "env update":
+		repoName, _, parseErr := parseUpdateSpec(arg)
+		if parseErr != nil {
+			return reportError(parseErr)
+		}
+		if _, exists := repositoryChannel(settings, repoName); !exists {
+			return reportError(appError("channel_not_found", repoName))
+		}
 		updatePlan := envUpdatePlan{}
 		operationStarted := time.Now()
+		installStarted := operationStarted
 		var progress *operationProgress
 		stopActiveProgress = func() {
 			if progress != nil {
-				progress.finish()
-				progress = nil
+				progress.pause()
 			}
 		}
-		updateErr := updateEnvironmentForProfileWithPlanWithOptions(paths, arg, profile, execOpts, func() {
-			progress = startOperationProgress("Updates")
-			if progress == nil {
+		execOpts.OnResolveStart = func() {
+			if progress != nil {
+				return
+			}
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Updates", title)
+			if progress != nil {
+				progress.setResolving("Resolving package updates...")
+			} else {
 				fmt.Println(uvDim("Resolving package updates in the current profile..."))
 			}
-		}, func(resolved envUpdatePlan) {
-			updatePlan = resolved
-		})
-		if progress != nil {
-			if updateErr == nil {
-				progress.complete()
-			} else {
-				progress.finish()
+		}
+		execOpts.OnResolveStep = func(name, version string) {
+			if progress != nil {
+				progress.setResolving(name + "==" + version)
 			}
 		}
+		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+			if progress != nil {
+				progress.startPreparing(items)
+			}
+		}
+		execOpts.OnDownloadProgress = func(name string, done, total int64) {
+			if progress != nil {
+				progress.updateDownload(name, done, total)
+			}
+		}
+		execOpts.OnInstallStart = func(total int) {
+			installStarted = time.Now()
+			if progress != nil {
+				progress.startInstalling("Updating", total)
+			}
+		}
+		execOpts.OnInstallProgress = func(done, total int) {
+			if progress != nil {
+				progress.updateInstall(done, total)
+			}
+		}
+		updateErr := updateEnvironmentForProfileWithPlanWithOptions(paths, arg, profile, execOpts, nil, func(resolved envUpdatePlan) {
+			updatePlan = resolved
+			installStarted = time.Now()
+		})
 		if updateErr != nil {
+			if progress != nil {
+				progress.abort()
+			}
 			return reportError(updateErr)
 		}
-		renderEnvironmentUpdateResult(updatePlan, time.Since(operationStarted))
+		var updateOut strings.Builder
+		renderEnvironmentUpdateResultTo(&updateOut, updatePlan, time.Since(installStarted))
 		if options.dryRun {
-			fmt.Println(uvDim("[dry-run] No changes were made."))
+			fmt.Fprintln(&updateOut, uvDim("[dry-run] No changes were made."))
+		}
+		if progress != nil {
+			progress.completeWithOutput(updateOut.String())
+		} else {
+			fmt.Print(updateOut.String())
 		}
 	case "env shellenv":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(err)
 		}
-		state, err := loadDatabase(paths.Database)
+		state, err := loadDatabaseWithOptions(paths.Database, readOnly)
 		if err != nil {
 			return reportError(err)
 		}
@@ -708,7 +934,7 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		fmt.Print(script)
 	case "env search":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, readOnly)
 		if err != nil {
 			return reportError(err)
 		}
@@ -718,7 +944,11 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		results, err := searchRepositoryPackagesWithOptions(cliCtx, targetProfile, db, strings.Join(args, " "), options.installed, cacheOpts)
 		if progress != nil {
-			progress.finish()
+			if err != nil {
+				progress.abort()
+			} else {
+				progress.finish()
+			}
 		}
 		if err != nil {
 			return reportError(err)
@@ -731,24 +961,26 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		renderSearchResults(results)
 	case "env info", "env show":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		repoName, _, _, specErr := parseInstallSpec(arg)
+		if specErr != nil {
+			return reportError(specErr)
+		}
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(err)
 		}
-		repoName, packageName, requestedVersion, _ := parseInstallSpec(arg)
-		local := false
-		if repoName == "" {
-			if installed, ok := packagesForProfile(db, targetProfile.ProfileName)[normalizePackageName(packageName)]; ok {
-				local = requestedVersion == "" || strings.EqualFold(requestedVersion, "latest") || versionsEqual(installed.Version, requestedVersion)
-			}
+		if _, exists := repositoryChannel(targetProfile, repoName); !exists {
+			return reportError(appError("channel_not_found", repoName))
 		}
 		var progress *operationProgress
-		if !local {
-			progress = startOperationProgress("Fetching")
-		}
+		progress = startOperationProgress("Fetching")
 		info, err := inspectRepositoryPackageWithOptions(cliCtx, targetProfile, db, arg, cacheOpts)
 		if progress != nil {
-			progress.finish()
+			if err != nil {
+				progress.abort()
+			} else {
+				progress.finish()
+			}
 		}
 		if err != nil {
 			return reportError(err)
@@ -761,7 +993,7 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		renderPackageInfo(info)
 	case "env files":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(err)
 		}
@@ -777,7 +1009,7 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		renderPackageFilesReport(report)
 	case "env owns":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(err)
 		}
@@ -793,7 +1025,7 @@ func runCLI(argv []string) (exitCode int) {
 		}
 		renderPackageOwnerMatches(matches)
 	case "env why", "env rdepends":
-		targetProfile, err := loadEnvironmentSettings(paths, profile)
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(err)
 		}
@@ -817,10 +1049,10 @@ func runCLI(argv []string) (exitCode int) {
 				}
 				return 0
 			}
-			return dispatchChannelCommand(command, args, settings, paths, options.keyring)
+			return dispatchChannelCommand(command, args, settings, paths, options.keyring, options.channelName, options.jsonOutput)
 		case "profiles":
 			if command == "profiles list" && options.jsonOutput {
-				profiles, defaultProf, currentProf, err := listProfiles(paths)
+				profiles, defaultProf, currentProf, err := listProfilesWithOptions(paths, readOnly)
 				if err != nil {
 					return reportError(err)
 				}
@@ -859,10 +1091,29 @@ func runCLI(argv []string) (exitCode int) {
 				}
 				return 0
 			}
-			return dispatchProfileCommand(command, args, paths, execOpts)
+			return dispatchProfileCommand(command, args, paths, execOpts, readOnly)
 		case "store", "system":
 			if command == "system doctor" {
-				return renderDoctorReport(collectDoctorReport(paths, db, settings))
+				report := collectDoctorReport(paths, db, settings)
+				if options.jsonOutput {
+					if err := renderJSONOutput(report); err != nil {
+						return reportError(err)
+					}
+					if report.Failures > 0 {
+						return 1
+					}
+					return 0
+				}
+				return renderDoctorReport(report)
+			}
+			if !options.dryRun {
+				preview, previewErr := collectStoreGC(paths, db, true)
+				if previewErr != nil {
+					return reportError(previewErr)
+				}
+				if confirmErr := confirmStoreGC(preview, execOpts); confirmErr != nil {
+					return reportError(confirmErr)
+				}
 			}
 			gcReport, err := collectStoreGC(paths, db, options.dryRun)
 			if err != nil {
@@ -874,18 +1125,22 @@ func runCLI(argv []string) (exitCode int) {
 	return 0
 }
 
-func dispatchChannelCommand(command string, args []string, settings Settings, paths AppPaths, keyring string) int {
+func dispatchChannelCommand(command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
 	}
 	switch command {
 	case "channel install":
-		if err := channelInstallManyWithKeyring(paths, args, keyring); err != nil {
+		if err := channelInstallManyWithOptions(paths, args, keyring, channelName); err != nil {
 			return reportError(err)
 		}
 		for _, repoURL := range args {
-			renderActionSuccess("Added channel", deriveChannelName(repoURL), repoURL)
+			name := strings.TrimSpace(channelName)
+			if name == "" {
+				name = deriveChannelName(repoURL)
+			}
+			renderActionSuccess("Added channel", name, repoURL)
 		}
 	case "channel remove":
 		if err := channelRemoveMany(paths, args); err != nil {
@@ -915,31 +1170,50 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 			}
 			targets = append(targets, channel)
 		}
+		type channelFetchJSON struct {
+			Channel Channel       `json:"channel"`
+			Status  ChannelStatus `json:"status"`
+		}
+		var jsonResults []channelFetchJSON
 		for _, channel := range targets {
-			progress := startOperationProgress("Checking channel")
+			var progress *operationProgress
+			if !jsonOutput {
+				progress = startOperationProgress("Checking channel")
+			}
 			status, err := fetchChannelStatus(channel)
-			if err == nil {
-				progress.complete()
-			} else {
-				progress.finish()
+			if progress != nil {
+				if err == nil {
+					progress.complete()
+				} else {
+					progress.abort()
+				}
 			}
 			if err != nil {
 				return reportError(err)
 			}
-			renderChannelFetch(channel, status)
+			if jsonOutput {
+				jsonResults = append(jsonResults, channelFetchJSON{Channel: channel, Status: status})
+			} else {
+				renderChannelFetch(channel, status)
+			}
+		}
+		if jsonOutput {
+			if err := renderJSONOutput(jsonResults); err != nil {
+				return reportError(err)
+			}
 		}
 	}
 	return 0
 }
 
-func dispatchProfileCommand(command string, args []string, paths AppPaths, execOpts ExecutionOptions) int {
+func dispatchProfileCommand(command string, args []string, paths AppPaths, execOpts ExecutionOptions, readOnly bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
 	}
 	switch command {
 	case "profiles list":
-		if err := renderProfiles(paths); err != nil {
+		if err := renderProfiles(paths, readOnly); err != nil {
 			return reportError(err)
 		}
 	case "profiles install":
@@ -994,7 +1268,7 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 			if err == nil {
 				progress.complete()
 			} else {
-				progress.finish()
+				progress.abort()
 			}
 		}
 		if err != nil {
@@ -1020,24 +1294,61 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 		operationStarted := time.Now()
 		resolvedAt := operationStarted
 		resolutionElapsed := time.Duration(0)
-		progress := startOperationProgress("Updates")
-		if progress == nil {
-			fmt.Printf("%s\n", uvDim("Resolving packages in profile "+profileDisplayName(arg)+"..."))
+		var progress *operationProgress
+		execOpts.OnResolveStart = func() {
+			if progress != nil {
+				return
+			}
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(arg), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Updates", title)
+			if progress != nil {
+				progress.setResolving("Resolving packages in profile " + profileDisplayName(arg) + "...")
+			} else {
+				fmt.Printf("%s\n", uvDim("Resolving packages in profile "+profileDisplayName(arg)+"..."))
+			}
+		}
+		execOpts.OnResolveStep = func(name, version string) {
+			if progress != nil {
+				progress.setResolving(name + "==" + version)
+			}
+		}
+		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+			if progress != nil {
+				progress.startPreparing(items)
+			}
+		}
+		execOpts.OnDownloadProgress = func(name string, done, total int64) {
+			if progress != nil {
+				progress.updateDownload(name, done, total)
+			}
+		}
+		execOpts.OnInstallStart = func(total int) {
+			resolvedAt = time.Now()
+			if progress != nil {
+				progress.startInstalling("Updating", total)
+			}
+		}
+		execOpts.OnInstallProgress = func(done, total int) {
+			if progress != nil {
+				progress.updateInstall(done, total)
+			}
 		}
 		updateErr := updateProfileWithPlanWithOptions(paths, arg, true, execOpts, func(resolved packageUpdatePlan) {
 			updatePlan = resolved
 			resolutionElapsed = time.Since(operationStarted)
 			resolvedAt = time.Now()
+			if progress != nil {
+				var buf strings.Builder
+				renderResolvedTo(&buf, resolved.ResolvedCount, resolutionElapsed)
+				progress.addLog(strings.TrimSuffix(buf.String(), "\n"))
+			}
 		})
-		if updateErr == nil {
-			progress.complete()
-		} else {
-			progress.finish()
-		}
 		if updateErr != nil {
+			if progress != nil {
+				progress.abort()
+			}
 			return reportError(updateErr)
 		}
-		renderResolved(updatePlan.ResolvedCount, resolutionElapsed)
 		var updatedSettings Settings
 		var err error
 		if arg == "" {
@@ -1046,15 +1357,36 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 			updatedSettings, err = loadNamedSettingsWithOptions(paths, arg, execOpts.DryRun)
 		}
 		if err != nil {
+			if progress != nil {
+				progress.abort()
+			}
 			return reportError(err)
 		}
+		var profOut strings.Builder
+		if progress == nil {
+			renderResolvedTo(&profOut, updatePlan.ResolvedCount, resolutionElapsed)
+		}
 		if len(updatedSettings.Enabled) == 0 {
-			fmt.Printf("%s %s %s\n", uvDim("Profile"), profileDisplayName(arg), uvDim("has no enabled packages to update."))
+			fmt.Fprintf(&profOut, "%s %s %s\n", uvDim("Profile"), profileDisplayName(arg), uvDim("has no enabled packages to update."))
 		} else {
-			renderUpdateResult(updatePlan, time.Since(resolvedAt))
+			renderUpdateResultTo(&profOut, updatePlan, time.Since(resolvedAt))
+		}
+		if progress != nil {
+			progress.completeWithOutput(profOut.String())
+		} else {
+			fmt.Print(profOut.String())
 		}
 	}
 	return 0
+}
+
+func isKnownCLIGroup(group string) bool {
+	for _, definition := range cliCommandDefinitions {
+		if definition.Group == group {
+			return true
+		}
+	}
+	return false
 }
 
 func canonicalEnvAction(action string) string {

@@ -1,6 +1,7 @@
 package apt
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -169,6 +170,12 @@ func parseResolvConfNameservers(content string) []string {
 
 // FetchBytesLimited fetches rawURL with ctx, enforcing maxBytes on the response body.
 func FetchBytesLimited(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	return FetchBytesLimitedWithProgress(ctx, rawURL, maxBytes, nil)
+}
+
+// FetchBytesLimitedWithProgress fetches rawURL with ctx, enforcing maxBytes on the response body
+// and invoking onProgress as bytes are received.
+func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes int64, onProgress func(done, total int64)) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -198,14 +205,40 @@ func FetchBytesLimited(ctx context.Context, rawURL string, maxBytes int64) ([]by
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, apperrors.New("http_error", fmt.Sprintf("HTTP %d for %s", resp.StatusCode, rawURL))
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, apperrors.New("request_error", err.Error())
+	total := resp.ContentLength
+	if onProgress != nil {
+		onProgress(0, total)
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, apperrors.New("request_error", "response exceeds size limit")
+	var buf bytes.Buffer
+	if total > 0 && total <= maxBytes {
+		buf.Grow(int(total))
 	}
-	return data, nil
+	limited := io.LimitReader(resp.Body, maxBytes+1)
+	chunk := make([]byte, 32*1024)
+	var done int64
+	for {
+		n, readErr := limited.Read(chunk)
+		if n > 0 {
+			buf.Write(chunk[:n])
+			done += int64(n)
+			if int64(buf.Len()) > maxBytes {
+				return nil, apperrors.New("request_error", "response exceeds size limit")
+			}
+			if onProgress != nil {
+				onProgress(done, total)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			if errors.Is(readErr, context.Canceled) {
+				return nil, context.Canceled
+			}
+			return nil, apperrors.New("request_error", readErr.Error())
+		}
+	}
+	return buf.Bytes(), nil
 }
 
 type cachedRepositoryIndex struct {
@@ -438,8 +471,17 @@ func LatestRepositoryVersion(versions map[string]domain.RepositoryVersion) (doma
 // FindRepositoryVersionCached finds a specific version or "latest" across ordered channels.
 func FindRepositoryVersionCached(ctx context.Context, settings domain.Settings, requestedName, wantedVersion, preferred string, opts CacheOptions, cache map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
 	ordered := OrderedChannels(settings, preferred)
+	if preferred != "" {
+		channel, ok := RepositoryChannel(settings, preferred)
+		if !ok {
+			return "", domain.Channel{}, "", domain.RepositoryVersion{}, apperrors.New("channel_not_found", preferred)
+		}
+		// An explicit repository is a constraint, not merely a preference.
+		ordered = []domain.Channel{channel}
+	}
 	var lastErr error
 	sawValidIndex := false
+	sawPackage := false
 	availableVersions := []string{}
 	for _, ch := range ordered {
 		index, err := LoadRepositoryIndexCached(ctx, ch, opts, cache)
@@ -449,6 +491,9 @@ func FindRepositoryVersionCached(ctx context.Context, settings domain.Settings, 
 		}
 		sawValidIndex = true
 		versions := index.Packages[version.NormalizePackageName(requestedName)]
+		if len(versions) > 0 {
+			sawPackage = true
+		}
 		for ver := range versions {
 			availableVersions = append(availableVersions, ver)
 		}
@@ -468,6 +513,9 @@ func FindRepositoryVersionCached(ctx context.Context, settings domain.Settings, 
 		return "", domain.Channel{}, "", domain.RepositoryVersion{}, lastErr
 	}
 	detail := requestedName + " " + wantedVersion
+	if !sawPackage {
+		return "", domain.Channel{}, "", domain.RepositoryVersion{}, apperrors.New("package_not_found", requestedName)
+	}
 	if len(availableVersions) > 0 {
 		sort.Strings(availableVersions)
 		if len(availableVersions) > 5 {

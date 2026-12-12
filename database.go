@@ -30,6 +30,13 @@ func emptyDatabase() Database {
 }
 
 func loadDatabase(path string) (Database, error) {
+	return loadDatabaseWithOptions(path, false)
+}
+
+// loadDatabaseWithOptions validates database state without repairing or
+// migrating files when readOnly is true. Read-only CLI commands must not
+// mutate package metadata as a side effect of inspecting it.
+func loadDatabaseWithOptions(path string, readOnly bool) (Database, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return emptyDatabase(), nil
@@ -73,7 +80,11 @@ func loadDatabase(path string) (Database, error) {
 		if err := validateDatabase(db, storePath); err != nil {
 			return Database{}, appError("invalid_database", err.Error())
 		}
-		if migratedLegacyKeys || cleanMissingUnreferencedArtifacts(storePath, &db) {
+		changed := migratedLegacyKeys
+		if !readOnly && cleanMissingUnreferencedArtifacts(storePath, &db) {
+			changed = true
+		}
+		if changed && !readOnly {
 			if err := saveDatabase(path, db); err != nil {
 				return Database{}, err
 			}
@@ -115,8 +126,10 @@ func loadDatabase(path string) (Database, error) {
 			db.LegacyPackages[legacyPackageKey(record.Name, record.Version)] = record
 		}
 	}
-	if err := saveDatabase(path, db); err != nil {
-		return Database{}, err
+	if !readOnly {
+		if err := saveDatabase(path, db); err != nil {
+			return Database{}, err
+		}
 	}
 	return db, nil
 }
@@ -571,6 +584,11 @@ func validateDatabase(db Database, storePath string) error {
 				return fmt.Errorf("invalid package entrypoint in database: %q", entry)
 			}
 		}
+		for _, script := range p.MaintainerScripts {
+			if !isKnownDebianMaintainerScript(script) {
+				return fmt.Errorf("invalid maintainer script in package database: %q", script)
+			}
+		}
 		knownFiles := make(map[string]bool, len(p.Files))
 		for _, file := range p.Files {
 			knownFiles[file] = true
@@ -659,7 +677,7 @@ func verifyStoredPackage(paths AppPaths, p InstalledPackage) error {
 	if p.Hash != "" && p.Dir != packageDirectory(p.Hash, p.Name, p.Version) {
 		return fmt.Errorf("stored package build identity mismatch")
 	}
-	if !sameStrings(manifest.Dependencies, p.Dependencies) || !sameStrings(manifest.Entrypoints, p.Entrypoints) {
+	if !sameStrings(manifest.Dependencies, p.Dependencies) || !sameStrings(manifest.Entrypoints, p.Entrypoints) || !sameStrings(manifest.MaintainerScripts, p.MaintainerScripts) {
 		return fmt.Errorf("stored package metadata does not match database")
 	}
 	checksums, err := os.ReadFile(filepath.Join(root, "checksums.sha256"))

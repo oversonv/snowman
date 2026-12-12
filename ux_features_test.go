@@ -17,21 +17,14 @@ func TestUserMessageIncludesDetail(t *testing.T) {
 }
 
 func TestSimplifiedSpecParsers(t *testing.T) {
-	repo, name, ver, err := parseInstallSpec("neofetch")
-	if err != nil || repo != "" || name != "neofetch" || ver != "latest" {
-		t.Fatalf("parseInstallSpec(neofetch) = (%q,%q,%q,%v)", repo, name, ver, err)
+	repo, name, ver, err := parseInstallSpec("main#neofetch#latest")
+	if err != nil || repo != "main" || name != "neofetch" || ver != "latest" {
+		t.Fatalf("parseInstallSpec(main#neofetch#latest) = (%q,%q,%q,%v)", repo, name, ver, err)
 	}
-	repo, name, ver, err = parseInstallSpec("termux#neofetch")
-	if err != nil || repo != "termux" || name != "neofetch" || ver != "latest" {
-		t.Fatalf("parseInstallSpec(termux#neofetch) = (%q,%q,%q,%v)", repo, name, ver, err)
-	}
-	repo, name, ver, err = parseInstallSpec("termux#neofetch#latest")
-	if err != nil || repo != "termux" || name != "neofetch" || ver != "latest" {
-		t.Fatalf("parseInstallSpec(termux#neofetch#latest) = (%q,%q,%q,%v)", repo, name, ver, err)
-	}
-	repo, name, ver, err = parseInstallSpec("neofetch#7.1.0")
-	if err != nil || repo != "" || name != "neofetch" || ver != "7.1.0" {
-		t.Fatalf("parseInstallSpec(neofetch#7.1.0) = (%q,%q,%q,%v)", repo, name, ver, err)
+	for _, spec := range []string{"neofetch", "main#neofetch", "neofetch#7.1.0", "main#latest", ""} {
+		if _, _, _, err := parseInstallSpec(spec); err == nil {
+			t.Errorf("parseInstallSpec(%q) unexpectedly succeeded", spec)
+		}
 	}
 
 	name, ver, err = parseStoredPackageVersion("neofetch==7.1.0")
@@ -39,23 +32,28 @@ func TestSimplifiedSpecParsers(t *testing.T) {
 		t.Fatalf("legacy stored spec was not normalized: (%q,%q,%v)", name, ver, err)
 	}
 
-	rName, rVer, err := parseRemoveSpec("neofetch")
+	rName, rVer, err := parseRemoveSpec("neofetch#latest")
 	if err != nil || rName != "neofetch" || rVer != "latest" {
-		t.Fatalf("parseRemoveSpec(neofetch) = (%q,%q,%v)", rName, rVer, err)
+		t.Fatalf("parseRemoveSpec(neofetch#latest) = (%q,%q,%v)", rName, rVer, err)
+	}
+	if _, _, err := parseRemoveSpec("neofetch"); err == nil {
+		t.Fatal("parseRemoveSpec accepted a package without an explicit version")
 	}
 
-	fName, fVer, err := parseFreezeSpec("neofetch")
-	if err != nil || fName != "neofetch" || fVer != "" {
-		t.Fatalf("parseFreezeSpec(neofetch) = (%q,%q,%v)", fName, fVer, err)
+	fName, fVer, err := parseFreezeSpec("neofetch#7.1.0")
+	if err != nil || fName != "neofetch" || fVer != "7.1.0" {
+		t.Fatalf("parseFreezeSpec(neofetch#7.1.0) = (%q,%q,%v)", fName, fVer, err)
+	}
+	if _, _, err := parseFreezeSpec("neofetch"); err == nil {
+		t.Fatal("parseFreezeSpec accepted a package without an explicit version")
 	}
 
-	uRepo, uSel, err := parseUpdateSpec("")
-	if err != nil || uRepo != "" || uSel != "all" {
-		t.Fatalf("parseUpdateSpec(\"\") = (%q,%q,%v)", uRepo, uSel, err)
+	uRepo, uSel, err := parseUpdateSpec("main#all#latest")
+	if err != nil || uRepo != "main" || uSel != "all" {
+		t.Fatalf("parseUpdateSpec(main#all#latest) = (%q,%q,%v)", uRepo, uSel, err)
 	}
-	uRepo, uSel, err = parseUpdateSpec("neofetch")
-	if err != nil || uRepo != "" || uSel != "neofetch" {
-		t.Fatalf("parseUpdateSpec(neofetch) = (%q,%q,%v)", uRepo, uSel, err)
+	if _, _, err := parseUpdateSpec(""); err == nil {
+		t.Fatal("parseUpdateSpec accepted an empty selector")
 	}
 }
 
@@ -120,7 +118,7 @@ func TestDryRunInstallMakesNoChanges(t *testing.T) {
 	}
 
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI([]string{"--dry-run", "install", "neofetch"})
+		return runCLI([]string{"--dry-run", "install", "main#neofetch#latest"})
 	})
 	if code != 0 {
 		t.Fatalf("dry-run install exit code = %d, want 0; out=%s", code, stdout)
@@ -184,7 +182,7 @@ func TestDryRunDoesNotDownloadDeb(t *testing.T) {
 	}
 
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI([]string{"--dry-run", "install", "neofetch"})
+		return runCLI([]string{"--dry-run", "install", "main#neofetch#latest"})
 	})
 	if code != 0 {
 		t.Fatalf("dry-run install exit code = %d, want 0; out=%s", code, stdout)
@@ -237,17 +235,17 @@ func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
 	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"-y", "install", "hello"}); code != 0 {
+	if code := runCLI([]string{"-y", "install", "main#hello#latest"}); code != 0 {
 		t.Fatalf("install hello failed with code %d", code)
 	}
 
 	for _, argv := range [][]string{
-		{"files", "hello"},
-		{"--json", "files", "hello"},
+		{"files", "hello#1.0.0"},
+		{"--json", "files", "hello#1.0.0"},
 		{"owns", "hello"},
 		{"--json", "owns", "hello"},
-		{"why", "hello"},
-		{"--json", "why", "hello"},
+		{"why", "hello#1.0.0"},
+		{"--json", "why", "hello#1.0.0"},
 		{"--json", "list"},
 		{"--json", "channel", "list"},
 		{"--json", "profiles", "list"},

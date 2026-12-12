@@ -3,6 +3,7 @@ package platform
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 )
 
@@ -35,7 +36,15 @@ func FetchHome() (string, error) { return os.UserHomeDir() }
 
 // PathsForHome resolves AppPaths for the current OS, PREFIX, and user identity.
 func PathsForHome(home string) AppPaths {
-	return PathsForPlatformAsRoot(home, GOOS, os.Getenv("PREFIX"), os.Geteuid() == 0)
+	// A caller-supplied home is also used to isolate test and embedded
+	// instances. Apply the system layout only for the actual root account's
+	// home, not merely because the process happens to have euid 0.
+	rootHome := "/root"
+	if rootUser, err := user.LookupId("0"); err == nil && rootUser.HomeDir != "" {
+		rootHome = rootUser.HomeDir
+	}
+	isRootHome := os.Geteuid() == 0 && filepath.Clean(home) == filepath.Clean(rootHome)
+	return PathsForPlatformAsRoot(home, GOOS, os.Getenv("PREFIX"), isRootHome)
 }
 
 // PathsForPlatform preserves the unprivileged layout for tests and callers

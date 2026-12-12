@@ -97,19 +97,36 @@ func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.Repositor
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid APT repository URL")
 	}
 
-	releasePath := "dists/" + channel.Distribution + "/Release"
-	releaseURL := base.ResolveReference(&url.URL{Path: releasePath}).String()
-	releaseRaw, err := FetchBytesLimited(ctx, releaseURL, 8<<20)
-	if err != nil {
-		return domain.RepositoryIndex{}, err
-	}
-	signatureURL := releaseURL + ".gpg"
-	signatureRaw, err := FetchBytesLimited(ctx, signatureURL, 1<<20)
-	if err != nil {
-		return domain.RepositoryIndex{}, apperrors.New("repository_signature", "cannot fetch detached Release signature: "+err.Error())
-	}
-	if err := VerifyAPTReleaseSignature(ctx, releaseRaw, signatureRaw, channel); err != nil {
-		return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
+	var releaseRaw []byte
+	inReleasePath := "dists/" + channel.Distribution + "/InRelease"
+	inReleaseURL := base.ResolveReference(&url.URL{Path: inReleasePath}).String()
+	inReleaseRaw, inRelErr := FetchBytesLimited(ctx, inReleaseURL, 8<<20)
+	if inRelErr == nil {
+		if err := VerifyAPTInReleaseSignature(ctx, inReleaseRaw, channel); err != nil {
+			return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
+		}
+		extracted, extractErr := extractClearsignedPayload(inReleaseRaw)
+		if extractErr != nil {
+			return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid InRelease metadata: "+extractErr.Error())
+		}
+		releaseRaw = extracted
+	} else if isApplicationError(inRelErr, "not_found") {
+		releasePath := "dists/" + channel.Distribution + "/Release"
+		releaseURL := base.ResolveReference(&url.URL{Path: releasePath}).String()
+		releaseRaw, err = FetchBytesLimited(ctx, releaseURL, 8<<20)
+		if err != nil {
+			return domain.RepositoryIndex{}, err
+		}
+		signatureURL := releaseURL + ".gpg"
+		signatureRaw, err := FetchBytesLimited(ctx, signatureURL, 1<<20)
+		if err != nil {
+			return domain.RepositoryIndex{}, apperrors.New("repository_signature", "cannot fetch detached Release signature: "+err.Error())
+		}
+		if err := VerifyAPTReleaseSignature(ctx, releaseRaw, signatureRaw, channel); err != nil {
+			return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
+		}
+	} else {
+		return domain.RepositoryIndex{}, inRelErr
 	}
 	release, err := ParseAPTRelease(string(releaseRaw))
 	if err != nil {
@@ -174,6 +191,80 @@ func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.Repositor
 	}
 	BuildProvidesIndex(&result)
 	return result, nil
+}
+
+// VerifyAPTInReleaseSignature verifies an inline clearsigned InRelease file using gpgv.
+func VerifyAPTInReleaseSignature(parent context.Context, inRelease []byte, channel domain.Channel) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if len(inRelease) == 0 {
+		return fmt.Errorf("InRelease metadata is empty")
+	}
+	gpgv, err := exec.LookPath("gpgv")
+	if err != nil {
+		return fmt.Errorf("gpgv is required to verify APT repository metadata")
+	}
+	keyrings, err := aptTrustedKeyringsForChannel(channel)
+	if err != nil {
+		return err
+	}
+	if len(keyrings) == 0 {
+		return fmt.Errorf("no keyring is configured for this repository; use channel install --keyring PATH or set SNOWMAN_KEYRING_<CHANNEL>")
+	}
+	tempDir, err := os.MkdirTemp("", "snowman-apt-verify-")
+	if err != nil {
+		return fmt.Errorf("cannot create signature verification workspace: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	inReleasePath := filepath.Join(tempDir, "InRelease")
+	if err := os.WriteFile(inReleasePath, inRelease, 0o600); err != nil {
+		return err
+	}
+	args := []string{"--status-fd=1"}
+	for _, keyring := range keyrings {
+		args = append(args, "--keyring", keyring)
+	}
+	args = append(args, inReleasePath)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gpgv, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(output))
+		if message == "" {
+			message = err.Error()
+		}
+		return fmt.Errorf("APT InRelease signature verification failed: %s", message)
+	}
+	return nil
+}
+
+func extractClearsignedPayload(raw []byte) ([]byte, error) {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	const header = "-----BEGIN PGP SIGNED MESSAGE-----\n"
+	start := strings.Index(text, header)
+	if start < 0 {
+		return nil, fmt.Errorf("missing PGP signed message header")
+	}
+	body := text[start+len(header):]
+	blankIdx := strings.Index(body, "\n\n")
+	if blankIdx < 0 {
+		return nil, fmt.Errorf("missing PGP signed message body")
+	}
+	body = body[blankIdx+2:]
+	sigIdx := strings.Index(body, "\n-----BEGIN PGP SIGNATURE-----")
+	if sigIdx < 0 {
+		return nil, fmt.Errorf("missing PGP signature block")
+	}
+	body = body[:sigIdx+1]
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "- ") {
+			lines[i] = line[2:]
+		}
+	}
+	return []byte(strings.Join(lines, "\n")), nil
 }
 
 // VerifyAPTReleaseSignature verifies the detached Release.gpg signature using gpgv.

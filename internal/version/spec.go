@@ -66,13 +66,8 @@ func ParseRepoPackageSpec(spec string) (string, string, string, error) {
 	if !IsValidChannelName(repo) {
 		return "", "", "", apperrors.New("invalid_env_install_format", spec)
 	}
-	if err := ValidatePackageName(name); err != nil {
-		return "", "", "", err
-	}
-	if !strings.EqualFold(ver, "latest") {
-		if err := ValidateVersion(ver); err != nil {
-			return "", "", "", err
-		}
+	if !IsValidPackageName(name) || (!strings.EqualFold(ver, "latest") && !IsValid(ver)) {
+		return "", "", "", apperrors.New("invalid_env_install_format", spec)
 	}
 	return repo, name, ver, nil
 }
@@ -100,13 +95,8 @@ func ParsePackageVersionWithLatest(spec string, allowLatest bool) (string, strin
 	if !found || name == "" || ver == "" || strings.Contains(ver, SpecSeparator) {
 		return "", "", apperrors.New("invalid_env_remove_format", spec)
 	}
-	if err := ValidatePackageName(name); err != nil {
-		return "", "", err
-	}
-	if !(allowLatest && strings.EqualFold(ver, "latest")) {
-		if err := ValidateVersion(ver); err != nil {
-			return "", "", err
-		}
+	if !IsValidPackageName(name) || (!(allowLatest && strings.EqualFold(ver, "latest")) && !IsValid(ver)) {
+		return "", "", apperrors.New("invalid_env_remove_format", spec)
 	}
 	return name, ver, nil
 }
@@ -136,106 +126,44 @@ func ParseStoredPackageVersion(spec string) (string, string, error) {
 	return name, ver, nil
 }
 
-// ParseInstallSpec parses [repo#]name[#version], defaulting repo to "" and version to "latest".
-//
-// A two-part spec is interpreted as name#version when the second part is a
-// version or "latest"; otherwise it is treated as repo#name.
+// ParseInstallSpec parses the strict <repo>#<name>#<version> form.
+// The version must be explicit; the literal "latest" is allowed.
 func ParseInstallSpec(spec string) (string, string, string, error) {
-	parts := strings.Split(spec, SpecSeparator)
-	switch len(parts) {
-	case 1:
-		name := parts[0]
-		if name == "" {
-			return "", "", "", apperrors.New("invalid_env_install_format", spec)
-		}
-		if err := ValidatePackageName(name); err != nil {
-			return "", "", "", err
-		}
-		return "", name, "latest", nil
-	case 2:
-		left, right := parts[0], parts[1]
-		if left == "" || right == "" {
-			return "", "", "", apperrors.New("invalid_env_install_format", spec)
-		}
-		if isVersionToken(right) {
-			if err := ValidatePackageName(left); err != nil {
-				return "", "", "", err
-			}
-			if !strings.EqualFold(right, "latest") {
-				if err := ValidateVersion(right); err != nil {
-					return "", "", "", err
-				}
-			}
-			return "", left, right, nil
-		}
-		if !IsValidChannelName(left) {
-			return "", "", "", apperrors.New("invalid_env_install_format", spec)
-		}
-		if err := ValidatePackageName(right); err != nil {
-			return "", "", "", err
-		}
-		return left, right, "latest", nil
-	case 3:
-		repo, name, ver := parts[0], parts[1], parts[2]
-		if repo == "" || name == "" || ver == "" || !IsValidChannelName(repo) {
-			return "", "", "", apperrors.New("invalid_env_install_format", spec)
-		}
-		if err := ValidatePackageName(name); err != nil {
-			return "", "", "", err
-		}
-		if !strings.EqualFold(ver, "latest") {
-			if err := ValidateVersion(ver); err != nil {
-				return "", "", "", err
-			}
-		}
-		return repo, name, ver, nil
-	default:
-		return "", "", "", apperrors.New("invalid_env_install_format", spec)
-	}
+	return ParseRepoPackageSpec(spec)
 }
 
-// ParseRemoveSpec parses name[#version|latest], defaulting version to "latest".
+// ParseInstallSpecWithChannels is kept for compatibility. Syntax is always
+// local and does not depend on the repository configuration.
+func ParseInstallSpecWithChannels(spec string, isChannel func(string) bool) (string, string, string, error) {
+	_ = isChannel
+	return ParseRepoPackageSpec(spec)
+}
+
+// ParseRemoveSpec parses the explicit <name>#<version|latest> form.
 func ParseRemoveSpec(spec string) (string, string, error) {
-	if strings.Contains(spec, SpecSeparator) {
-		return ParsePackageVersionWithLatest(spec, true)
-	}
-	if spec == "" {
-		return "", "", apperrors.New("invalid_env_remove_format", spec)
-	}
-	if err := ValidatePackageName(spec); err != nil {
-		return "", "", err
-	}
-	return spec, "latest", nil
+	return ParsePackageVersionWithLatest(spec, true)
 }
 
-// ParseFreezeSpec parses name[#version]; empty version means the currently installed version.
+// ParseFreezeSpec parses the explicit <name>#<version> form.
 func ParseFreezeSpec(spec string) (string, string, error) {
-	if strings.Contains(spec, SpecSeparator) {
-		return ParsePackageVersion(spec)
+	name, ver, found := strings.Cut(spec, SpecSeparator)
+	if !found || name == "" || ver == "" || strings.Contains(ver, SpecSeparator) {
+		return "", "", apperrors.New("invalid_package_spec", spec)
 	}
-	if spec == "" {
-		return "", "", apperrors.New("invalid_env_remove_format", spec)
+	if !IsValidPackageName(name) || !IsValid(ver) {
+		return "", "", apperrors.New("invalid_package_spec", spec)
 	}
-	if err := ValidatePackageName(spec); err != nil {
-		return "", "", err
-	}
-	return spec, "", nil
+	return name, ver, nil
 }
 
-// ParseUpdateSpec parses "", "all", "[channel#]<package|all>[#latest]".
+// ParseUpdateSpec parses <repo>#<package|all>#latest.
 func ParseUpdateSpec(spec string) (string, string, error) {
-	if spec == "" || strings.EqualFold(spec, "all") {
-		return "", "all", nil
-	}
-	repo, name, ver, err := ParseInstallSpec(spec)
-	if err != nil {
-		return "", "", apperrors.New("invalid_env_update_format", spec)
-	}
-	if repo != "" && !IsValidChannelName(repo) {
-		return "", "", apperrors.New("invalid_env_update_format", spec)
-	}
-	if !strings.EqualFold(ver, "latest") {
-		return "", "", apperrors.New("invalid_env_update_format", spec)
-	}
-	return repo, name, nil
+	return ParseEnvUpdateSpec(spec)
+}
+
+// ParseUpdateSpecWithChannels is kept for compatibility. Syntax never consults
+// the set of configured channels.
+func ParseUpdateSpecWithChannels(spec string, isChannel func(string) bool) (string, string, error) {
+	_ = isChannel
+	return ParseEnvUpdateSpec(spec)
 }

@@ -13,15 +13,27 @@ import (
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
+// DownloadProgressItem describes a package scheduled for download.
+type DownloadProgressItem struct {
+	Name  string
+	Total int64
+}
+
 // ExecutionOptions carries explicit per-invocation context, caching, dry-run,
 // confirmation, and progress controls into application operations.
 type ExecutionOptions struct {
-	Ctx          context.Context
-	DryRun       bool
-	Yes          bool
-	CacheDir     string
-	ForceRefresh bool
-	StopProgress func()
+	Ctx                context.Context
+	DryRun             bool
+	Yes                bool
+	CacheDir           string
+	ForceRefresh       bool
+	StopProgress       func()
+	OnResolveStart     func()
+	OnResolveStep      func(name, version string)
+	OnDownloadStart    func(items []DownloadProgressItem)
+	OnDownloadProgress func(name string, done, total int64)
+	OnInstallStart     func(total int)
+	OnInstallProgress  func(done, total int)
 }
 
 func (o ExecutionOptions) context() context.Context {
@@ -60,8 +72,8 @@ type packagePlan struct {
 	RemoveArtifacts    []InstalledPackage
 	VerifiedDirs       map[string]error
 	ParallelDownload   bool
-	Confirmed          bool
 	Opts               ExecutionOptions
+	resolveStartOnce   *sync.Once
 }
 
 func newPackagePlan() *packagePlan {
@@ -79,6 +91,7 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *packagePlan {
 		PendingDownloads: map[string]pendingPackageDownload{},
 		VerifiedDirs:     map[string]error{},
 		Opts:             opts,
+		resolveStartOnce: &sync.Once{},
 	}
 }
 
@@ -96,7 +109,7 @@ func clonePackagePlan(source *packagePlan) *packagePlan {
 		clone.PendingDownloads[key] = value
 	}
 	clone.ParallelDownload = source.ParallelDownload
-	clone.Confirmed = source.Confirmed
+	clone.resolveStartOnce = source.resolveStartOnce
 	for key, value := range source.Resolved {
 		clone.Resolved[key] = value
 	}
@@ -158,6 +171,14 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 	if !ok {
 		return appError("channel_not_found", repo)
 	}
+	if plan.resolveStartOnce == nil {
+		plan.resolveStartOnce = &sync.Once{}
+	}
+	plan.resolveStartOnce.Do(func() {
+		if plan.Opts.OnResolveStart != nil {
+			plan.Opts.OnResolveStart()
+		}
+	})
 	index, err := apt.LoadRepositoryIndexCached(plan.Opts.context(), channel, plan.Opts.cacheOptions(), plan.Indexes)
 	if err != nil {
 		return err
@@ -290,6 +311,9 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 		resolved.Provides = entry.Provides
 		plan.Resolved[key] = resolved
 	}
+	if plan.Opts.OnResolveStep != nil {
+		plan.Opts.OnResolveStep(name, version)
+	}
 	return nil
 }
 
@@ -337,6 +361,14 @@ func downloadPendingPackages(plan *packagePlan) error {
 		keys = append(keys, k)
 	}
 	sortStrings(keys)
+	if plan.Opts.OnDownloadStart != nil {
+		items := make([]DownloadProgressItem, 0, len(keys))
+		for _, k := range keys {
+			item := plan.PendingDownloads[k]
+			items = append(items, DownloadProgressItem{Name: item.Name, Total: item.Entry.Size})
+		}
+		plan.Opts.OnDownloadStart(items)
+	}
 
 	workers := 4
 	if len(keys) < workers {
@@ -363,7 +395,21 @@ func downloadPendingPackages(plan *packagePlan) error {
 					return
 				}
 				item := plan.PendingDownloads[k]
-				resolved, downloadErr := downloadRepositoryPackageWithContext(plan.Opts.context(), item.ChannelURL, item.Name, item.Version, item.Entry, item.Repo)
+				var lastTotal int64 = item.Entry.Size
+				resolved, downloadErr := downloadRepositoryPackageWithProgress(plan.Opts.context(), item.ChannelURL, item.Name, item.Version, item.Entry, item.Repo, func(done, total int64) {
+					if total > 0 {
+						lastTotal = total
+					}
+					if plan.Opts.OnDownloadProgress != nil {
+						plan.Opts.OnDownloadProgress(item.Name, done, lastTotal)
+					}
+				})
+				if downloadErr == nil && plan.Opts.OnDownloadProgress != nil {
+					if lastTotal <= 0 {
+						lastTotal = int64(len(resolved.Raw))
+					}
+					plan.Opts.OnDownloadProgress(item.Name, lastTotal, lastTotal)
+				}
 				if downloadErr == nil && item.Entry.Architecture != "" && !strings.EqualFold(goArchitectureForDebian(item.Entry.Architecture), resolved.Manifest.Architecture) {
 					downloadErr = appError("invalid_package", "DEB Architecture does not match the APT Packages index")
 				}
@@ -396,7 +442,8 @@ func installedPackageFromArtifact(artifact PackageArtifact) InstalledPackage {
 		Dir:           packageDirectory(artifact.Hash, artifact.Manifest.Name, artifact.Manifest.Version),
 		Source:        artifact.Source, Dependencies: append([]string{}, artifact.Manifest.Dependencies...),
 		Files: append([]string{}, artifact.Files...), Entrypoints: append([]string{}, artifact.Manifest.Entrypoints...),
-		Modes: cloneFileModes(artifact.Modes),
+		MaintainerScripts: append([]string{}, artifact.Manifest.MaintainerScripts...),
+		Modes:             cloneFileModes(artifact.Modes),
 	}
 }
 
@@ -485,20 +532,6 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if plan.Opts.DryRun {
 		return nil
 	}
-	if !plan.Opts.Yes && !plan.Confirmed {
-		profileDB := databaseForProfile(db, oldSettings)
-		changes := packagePlanChanges(paths, profileDB.Packages, plan)
-		if plan.Resolved != nil {
-			for key, pkg := range profileDB.Packages {
-				if _, retained := plan.Resolved[key]; !retained {
-					changes = append(changes, PackageTransactionItem{Package: pkg, Action: "Remove"})
-				}
-			}
-		}
-		if err := confirmTransactionChanges(changes, plan.Opts); err != nil {
-			return err
-		}
-	}
 	if err := normalizeSettings(&newSettings); err != nil {
 		return err
 	}
@@ -583,14 +616,18 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		keys = append(keys, k)
 	}
 	sortStrings(keys)
+	if len(keys) > 0 && plan.Opts.OnInstallStart != nil {
+		plan.Opts.OnInstallStart(len(keys))
+		plan.Opts.OnInstallProgress(0, len(keys))
+	}
 	moves := []transactionMove{}
-	for _, key := range keys {
+	for idx, key := range keys {
 		a := plan.Artifacts[key]
 		dir := packageDirectory(a.Hash, a.Manifest.Name, a.Manifest.Version)
 		final := filepath.Join(paths.Store, dir)
 		needsExtract := plan.Replace[key]
 		if _, statErr := os.Lstat(final); statErr == nil {
-			checkRecord := InstalledPackage{Name: a.Manifest.Name, Version: a.Manifest.Version, Dir: dir, Files: a.Files, Dependencies: a.Manifest.Dependencies, Entrypoints: a.Manifest.Entrypoints, Modes: a.Modes}
+			checkRecord := InstalledPackage{Name: a.Manifest.Name, Version: a.Manifest.Version, Dir: dir, Files: a.Files, Dependencies: a.Manifest.Dependencies, Entrypoints: a.Manifest.Entrypoints, MaintainerScripts: a.Manifest.MaintainerScripts, Modes: a.Modes}
 			if verifyStoredPackageCached(paths, plan, checkRecord) != nil {
 				needsExtract = true
 			}
@@ -612,6 +649,9 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 		pkg := installedPackageFromArtifact(a)
 		newDB.Artifacts[dir] = pkg
+		if plan.Opts.OnInstallProgress != nil {
+			plan.Opts.OnInstallProgress(idx+1, len(keys))
+		}
 	}
 	if plan.Resolved != nil && newSettings.ProfileName != "" {
 		setProfileClosure(&newDB, newSettings.ProfileName, plan.Resolved)
@@ -890,12 +930,19 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 	if err != nil {
 		return err
 	}
+	for _, request := range requests {
+		if request.Repo != "" {
+			if _, exists := repositoryChannel(settings, request.Repo); !exists {
+				return appError("channel_not_found", request.Repo)
+			}
+		}
+	}
 	active, err := loadSettingsWithOptions(paths, opts.DryRun)
 	if err != nil {
 		return err
 	}
 	newSettings := cloneSettings(settings)
-	db, err := loadDatabase(paths.Database)
+	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -905,16 +952,17 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 	profileDB := databaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
-	if onStart != nil {
-		onStart()
-	}
-	// Keep progress visible during repository lookup and dependency resolution.
+	// Validate that every explicitly requested package exists before showing
+	// resolver progress. Invalid package names should fail without a spinner.
 	for i := range requests {
 		request := &requests[i]
 		request.ResolvedRepo, _, request.SelectedVersion, _, err = apt.FindRepositoryVersionCached(opts.context(), settings, request.Name, request.Version, request.Repo, opts.cacheOptions(), plan.Indexes)
 		if err != nil {
 			return err
 		}
+	}
+	if onStart != nil {
+		onStart()
 	}
 	for _, request := range requests {
 		if err := resolvePackage(paths, settings, profileDB, plan, request.ResolvedRepo, request.Name, request.SelectedVersion, false); err != nil {
@@ -989,10 +1037,6 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 	if opts.DryRun {
 		return nil
 	}
-	if err := confirmTransactionChanges(changes, opts); err != nil {
-		return err
-	}
-	plan.Confirmed = true
 	if err := downloadPendingPackages(plan); err != nil {
 		return err
 	}
@@ -1096,7 +1140,7 @@ func envRemoveManyForProfileWithProgressWithOptions(paths AppPaths, specs []stri
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -1329,7 +1373,7 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -1391,9 +1435,6 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 		}
 		return nil
 	}
-	if onStart != nil {
-		onStart()
-	}
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
 	newSettings := cloneSettings(settings)
@@ -1426,6 +1467,10 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 		if comparison <= 0 {
 			continue
 		}
+		if onStart != nil {
+			onStart()
+			onStart = nil
+		}
 		if err := resolvePackage(paths, settings, profileDB, plan, pkgRepo, installed.Name, latest, false); err != nil {
 			return err
 		}
@@ -1457,10 +1502,6 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 	if opts.DryRun {
 		return nil
 	}
-	if err := confirmTransactionChanges(result.Changes, opts); err != nil {
-		return err
-	}
-	plan.Confirmed = true
 	if err := downloadPendingPackages(plan); err != nil {
 		return err
 	}
@@ -1503,7 +1544,7 @@ func updateProfileWithPlanWithOptions(paths AppPaths, name string, makeCurrent b
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -1551,10 +1592,6 @@ func updateProfileWithPlanWithOptions(paths AppPaths, name string, makeCurrent b
 			}
 		}
 	}
-	if err := confirmTransactionChanges(changes, opts); err != nil {
-		return err
-	}
-	plan.Confirmed = true
 	if err := downloadPendingPackages(plan); err != nil {
 		return err
 	}

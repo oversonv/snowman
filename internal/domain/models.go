@@ -24,12 +24,13 @@ type Settings struct {
 
 // PackageManifest represents parsed package.toml metadata inside a Store package.
 type PackageManifest struct {
-	Name         string
-	Version      string
-	Platform     string
-	Architecture string
-	Dependencies []string
-	Entrypoints  []string
+	Name              string
+	Version           string
+	Platform          string
+	Architecture      string
+	Dependencies      []string
+	Entrypoints       []string
+	MaintainerScripts []string
 }
 
 // PackageArtifact represents a verified, ready-to-extract package archive.
@@ -47,22 +48,23 @@ type PackageArtifact struct {
 
 // InstalledPackage describes a package artifact or profile closure entry in store.json.
 type InstalledPackage struct {
-	Name          string            `json:"name"`
-	Version       string            `json:"version"`
-	Hash          string            `json:"hash"`
-	ManifestHash  string            `json:"manifest_hash"`
-	ChecksumsHash string            `json:"checksums_hash"`
-	Dir           string            `json:"dir"`
-	Source        string            `json:"source"`
-	Description   string            `json:"description,omitempty"`
-	Architecture  string            `json:"architecture,omitempty"`
-	Size          int64             `json:"size,omitempty"`
-	Provides      string            `json:"provides,omitempty"`
-	Dependencies  []string          `json:"dependencies"`
-	Files         []string          `json:"files"`
-	Entrypoints   []string          `json:"entrypoints"`
-	Modes         map[string]uint32 `json:"modes,omitempty"`
-	Frozen        bool              `json:"frozen"`
+	Name              string            `json:"name"`
+	Version           string            `json:"version"`
+	Hash              string            `json:"hash"`
+	ManifestHash      string            `json:"manifest_hash"`
+	ChecksumsHash     string            `json:"checksums_hash"`
+	Dir               string            `json:"dir"`
+	Source            string            `json:"source"`
+	Description       string            `json:"description,omitempty"`
+	Architecture      string            `json:"architecture,omitempty"`
+	Size              int64             `json:"size,omitempty"`
+	Provides          string            `json:"provides,omitempty"`
+	Dependencies      []string          `json:"dependencies"`
+	Files             []string          `json:"files"`
+	Entrypoints       []string          `json:"entrypoints"`
+	MaintainerScripts []string          `json:"maintainer_scripts,omitempty"`
+	Modes             map[string]uint32 `json:"modes,omitempty"`
+	Frozen            bool              `json:"frozen"`
 }
 
 // Database represents the persisted store.json state.

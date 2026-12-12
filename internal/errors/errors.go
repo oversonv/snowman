@@ -16,21 +16,24 @@ type AppError struct {
 var errorMessages = map[string]string{
 	"missing_args":                  "Missing required CLI arguments.",
 	"too_many_args":                 "Too many CLI arguments.",
-	"unknown_option":                "Unknown option.",
 	"unknown_flag":                  "Unknown flag.",
-	"unknown_command":               "Unknown command or subcommand.",
+	"unknown_command":               "Unknown command.",
+	"unknown_subcommand":            "Unknown subcommand.",
+	"invalid_args":                  "Invalid CLI argument.",
 	"unsupported_output":            "Requested output format is not supported for this command.",
 	"unsupported_option":            "Requested option is not supported for this command.",
-	"invalid_env_install_format":    "Package must be specified as <channel#name#version>.",
-	"invalid_env_update_format":     "Updates must be specified as <channel#package|all#latest>.",
-	"invalid_env_remove_format":     "Package must be specified as <name#version>.",
-	"invalid_package_name":          "Package name does not conform to PEP 508.",
+	"invalid_env_install_format":    "Package must be specified as <repo>#<package>#<version>.",
+	"invalid_env_update_format":     "Updates must be specified as <repo>#<package|all>#latest.",
+	"invalid_env_remove_format":     "Package must be specified as <package>#<version|latest>.",
+	"invalid_package_spec":          "Package must be specified as <package>#<version>.",
+	"invalid_package_name":          "Invalid package name.",
 	"invalid_version":               "Version does not conform to Debian or PEP 440 syntax.",
 	"channel_not_found":             "Channel was not found in channels.json.",
 	"channel_already_exists":        "Channel with this name already exists.",
 	"profile_not_found":             "Profile was not found.",
 	"profile_exists":                "A profile with this name already exists.",
 	"package_not_installed":         "Matching package in store was not found.",
+	"package_not_found":             "Package was not found in repository.",
 	"package_not_frozen":            "Package is not frozen.",
 	"version_not_found":             "Requested version was not found in repository.",
 	"timeout":                       "The site has timed out.",
@@ -61,15 +64,17 @@ var errorMessages = map[string]string{
 
 var usageErrorCodes = map[string]bool{
 	"missing_args":               true,
+	"invalid_args":               true,
 	"too_many_args":              true,
-	"unknown_option":             true,
 	"unknown_flag":               true,
 	"unknown_command":            true,
+	"unknown_subcommand":         true,
 	"unsupported_output":         true,
 	"unsupported_option":         true,
 	"invalid_env_install_format": true,
 	"invalid_env_update_format":  true,
 	"invalid_env_remove_format":  true,
+	"invalid_package_spec":       true,
 	"invalid_package_name":       true,
 	"invalid_version":            true,
 }
@@ -84,13 +89,7 @@ func Wrap(code, operation string, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	detail := operation
-	if detail == "" {
-		detail = cause.Error()
-	} else {
-		detail += ": " + cause.Error()
-	}
-	return &AppError{Code: code, Detail: detail, Cause: cause}
+	return &AppError{Code: code, Detail: operation, Cause: cause}
 }
 
 // IsUsageCode reports whether code represents a CLI usage error.

@@ -34,6 +34,9 @@ func formatRepoPackageSpec(repo, name, ver string) string {
 func parseInstallSpec(spec string) (string, string, string, error) {
 	return version.ParseInstallSpec(spec)
 }
+func parseInstallSpecWithChannels(spec string, isChannel func(string) bool) (string, string, string, error) {
+	return version.ParseInstallSpecWithChannels(spec, isChannel)
+}
 func parseRemoveSpec(spec string) (string, string, error) {
 	return version.ParseRemoveSpec(spec)
 }
@@ -42,4 +45,7 @@ func parseFreezeSpec(spec string) (string, string, error) {
 }
 func parseUpdateSpec(spec string) (string, string, error) {
 	return version.ParseUpdateSpec(spec)
+}
+func parseUpdateSpecWithChannels(spec string, isChannel func(string) bool) (string, string, error) {
+	return version.ParseUpdateSpecWithChannels(spec, isChannel)
 }

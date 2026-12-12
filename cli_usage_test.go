@@ -33,6 +33,59 @@ func captureOutputFile(t *testing.T, target **os.File, fn func() int) (int, stri
 	return code, string(data)
 }
 
+func TestUnknownCommandSubcommandAndFlagErrorsAreDistinct(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	cases := []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{
+			name: "unknown command without arguments",
+			argv: []string{"invalidcommandlol67"},
+			want: "error: Unknown command. (invalidcommandlol67)\nhint: run 'snowman help' for usage\n",
+		},
+		{
+			name: "unknown command with trailing token",
+			argv: []string{"invalidcommandlol67", "extra"},
+			want: "error: Unknown command. (invalidcommandlol67)\nhint: run 'snowman help' for usage\n",
+		},
+		{
+			name: "unknown subcommand",
+			argv: []string{"env", "invalidcommandlol67"},
+			want: "error: Unknown subcommand. (env: invalidcommandlol67)\nhint: run 'snowman help' for usage\n",
+		},
+		{
+			name: "unknown subcommand in another group",
+			argv: []string{"channel", "invalidcommandlol67"},
+			want: "error: Unknown subcommand. (channel: invalidcommandlol67)\nhint: run 'snowman help' for usage\n",
+		},
+		{
+			name: "unknown long flag",
+			argv: []string{"env", "list", "--invalidflag"},
+			want: "error: Unknown flag. (--invalidflag)\nhint: run 'snowman help' for usage\n",
+		},
+		{
+			name: "unknown short flag",
+			argv: []string{"-z", "env", "list"},
+			want: "error: Unknown flag. (-z)\nhint: run 'snowman help' for usage\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+				return runCLI(tc.argv)
+			})
+			if code != 2 {
+				t.Fatalf("exit code=%d, want 2; stderr=%q", code, stderr)
+			}
+			if stderr != tc.want {
+				t.Fatalf("stderr mismatch:\ngot:  %q\nwant: %q", stderr, tc.want)
+			}
+		})
+	}
+}
+
 func TestFormatUsagePlainAndColored(t *testing.T) {
 	plain := formatUsage(false)
 	if strings.Contains(plain, "\033[") {
@@ -46,11 +99,12 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"  doctor",
 		"  clean",
 		"  env search [--installed] [query...]",
-		"  env info [channel#]<name>[#version]",
+		"  env info <repo>#<package>#<version>",
 		"  profiles use <name>",
 		"  store gc",
 		"Aliases:",
-		"  install, i <spec>...      alias for env install",
+		"  install, i <repo>#<package>#<version>...",
+		"alias for env install",
 		"Options:",
 		"  --profile NAME  target an environment profile",
 		"Flags:",

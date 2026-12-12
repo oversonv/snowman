@@ -83,8 +83,14 @@ func makeTarFixture(t *testing.T, entries []debFixtureEntry, compressed string) 
 }
 
 func makeDebFixture(t *testing.T, control string, data []debFixtureEntry, compression string) []byte {
+	return makeDebFixtureWithControlEntries(t, control, nil, data, compression)
+}
+
+func makeDebFixtureWithControlEntries(t *testing.T, control string, extraControl []debFixtureEntry, data []debFixtureEntry, compression string) []byte {
 	t.Helper()
-	controlArchive := makeTarFixture(t, []debFixtureEntry{{Name: "./control", Data: []byte(control), Mode: 0o644}}, compression)
+	controlEntries := []debFixtureEntry{{Name: "./control", Data: []byte(control), Mode: 0o644}}
+	controlEntries = append(controlEntries, extraControl...)
+	controlArchive := makeTarFixture(t, controlEntries, compression)
 	dataArchive := makeTarFixture(t, data, compression)
 	controlSuffix := ".tar"
 	dataSuffix := ".tar"
@@ -121,6 +127,53 @@ func makeDebFixture(t *testing.T, control string, data []debFixtureEntry, compre
 		}
 	}
 	return out.Bytes()
+}
+
+func TestDebPackageWithMaintainerScriptsIsAcceptedAndReported(t *testing.T) {
+	control := "Package: uv\nVersion: 0.1.0-1\nArchitecture: all\nDescription: test package\n"
+	deb := makeDebFixtureWithControlEntries(t, control, []debFixtureEntry{
+		{Name: "./postinst", Data: []byte("#!/bin/sh\nuv generate-shell-completion bash > /tmp/uv-completion\n"), Mode: 0o755},
+	}, []debFixtureEntry{
+		{Name: "./usr/bin/uv", Data: []byte("#!/bin/sh\necho uv\n"), Mode: 0o755},
+	}, "")
+
+	archive, err := debToZip(deb)
+	if err != nil {
+		t.Fatalf("Debian package with postinst should be accepted: %v", err)
+	}
+	manifest, files, err := inspectPackageArchive(archive)
+	if err != nil {
+		t.Fatalf("converted package failed validation: %v", err)
+	}
+	if len(manifest.MaintainerScripts) != 1 || manifest.MaintainerScripts[0] != "postinst" {
+		t.Fatalf("maintainer scripts = %#v, want [postinst]", manifest.MaintainerScripts)
+	}
+	if len(manifest.Entrypoints) != 1 || filepath.Base(manifest.Entrypoints[0]) != "uv" {
+		t.Fatalf("package executable was not preserved: %#v", manifest.Entrypoints)
+	}
+	if containsStringValue(files, "payload/postinst") {
+		t.Fatal("maintainer script must not be installed as package payload")
+	}
+}
+
+func TestDebPackageWithNestedPostinstNameIsNotTreatedAsMaintainerScript(t *testing.T) {
+	control := "Package: demo\nVersion: 1.0-1\nArchitecture: all\nDescription: test package\n"
+	deb := makeDebFixtureWithControlEntries(t, control, []debFixtureEntry{
+		{Name: "./docs/postinst", Data: []byte("documentation, not a script"), Mode: 0o644},
+	}, []debFixtureEntry{
+		{Name: "./usr/bin/demo", Data: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755},
+	}, "")
+	archive, err := debToZip(deb)
+	if err != nil {
+		t.Fatalf("nested postinst-looking file should not be treated as a hook: %v", err)
+	}
+	manifest, _, err := inspectPackageArchive(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.MaintainerScripts) != 0 {
+		t.Fatalf("unexpected maintainer scripts: %#v", manifest.MaintainerScripts)
+	}
 }
 
 func TestDebPackageConversionWithoutDpkgDeb(t *testing.T) {

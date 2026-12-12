@@ -396,14 +396,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.0.2" || metadata.Status != "release" || metadata.Data != "2026-12-12" {
+	if metadata.Name != "snowman" || metadata.Version != "1.0.2" || metadata.Status != "release" || metadata.Data != "2026-12-13" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.0.2\nstatus: release\ndata: 2026-12-12\n"
+	want := "name: snowman\nversion: 1.0.2\nstatus: release\ndata: 2026-12-13\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
@@ -879,6 +879,34 @@ func TestProfileLegacyEnabledSyntaxIsNormalized(t *testing.T) {
 	}
 }
 
+func TestEnvInstallMissingPackageDoesNotStartResolverProgress(t *testing.T) {
+	artifact := makeTestPackage(t, "present", "1.0.0", nil, []byte("#!/bin/sh\necho present\n"))
+	server := newTestRepository(t, map[string][]byte{"present": artifact})
+	defer server.Close()
+	paths := pathsForHome(t.TempDir())
+	settings := Settings{Channels: []Channel{{Name: "termux", URL: server.URL}}, Enabled: []string{}}
+	if err := saveSettings(paths.Settings, settings); err != nil {
+		t.Fatal(err)
+	}
+	resolveStarted := false
+	legacyStarted := false
+	opts := ExecutionOptions{OnResolveStart: func() { resolveStarted = true }}
+	err := envInstallManyForProfileWithProgressWithOptions(
+		paths,
+		[]string{"termux#imvalidpackage672636hbs#latest"},
+		"",
+		opts,
+		func() { legacyStarted = true },
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected missing package to fail")
+	}
+	if resolveStarted || legacyStarted {
+		t.Fatalf("resolver progress started for missing package: OnResolveStart=%v onStart=%v", resolveStarted, legacyStarted)
+	}
+}
+
 func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 	artifact := makeTestPackage(t, "neofetch", "1.2.3", nil, []byte("#!/bin/sh\necho neofetch\n"))
 	server := newTestRepository(t, map[string][]byte{"neofetch": artifact})
@@ -910,8 +938,8 @@ func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 }
 
 func TestEnvUpdateAliasIsRegistered(t *testing.T) {
-	if commandArgumentCounts["env update"] != 0 || commandArgumentCounts["set update"] != 0 {
-		t.Fatal("env update should allow optional selector while set update remains unregistered")
+	if commandArgumentCounts["env update"] != 1 || commandArgumentCounts["set update"] != 0 {
+		t.Fatal("env update should require an explicit selector while set update remains unregistered")
 	}
 	options, err := parseArguments([]string{"env", "update", "termux#all#latest", "--profile", "work"})
 	if err != nil || options.handled || options.debug || options.profile != "work" || !sameStrings(options.positional, []string{"env", "update", "termux#all#latest"}) {

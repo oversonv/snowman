@@ -172,7 +172,7 @@ func validShellName(shell string) bool {
 func renderProfileShellEnvironment(paths AppPaths, settings Settings, db Database, shell string) (string, error) {
 	shell = strings.ToLower(strings.TrimSpace(shell))
 	if !validShellName(shell) {
-		return "", appError("invalid_config", "shell must be bash, zsh, or fish")
+		return "", appError("invalid_args", "shell must be bash, zsh, or fish")
 	}
 	packages := packagesForProfile(db, settings.ProfileName)
 	manDirs, bashDirs, zshDirs, fishDirs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -247,8 +247,16 @@ func fishQuote(value string) string {
 }
 
 func renderShellCompletion(shell string) (string, error) {
-	cmds := "help version doctor clean completion install remove update list search shellenv info show files owns why rdepends freeze unfreeze frozen env channel profiles store"
-	flags := "-h --help -n --dry-run -y --yes --refresh --installed --json --version --debug --profile --keyring"
+	cmds := strings.Join(cliTopLevelCompletionWords(), " ")
+	flags := "-h --help -n --dry-run -y --yes --refresh --installed --json --version --debug --profile --keyring --name"
+	groupActions := map[string]string{
+		"env":        strings.Join(cliCompletionActions("env"), " "),
+		"channel":    strings.Join(cliCompletionActions("channel"), " "),
+		"profiles":   strings.Join(cliCompletionActions("profiles"), " "),
+		"store":      strings.Join(cliCompletionActions("store"), " "),
+		"system":     strings.Join(cliCompletionActions("system"), " "),
+		"completion": "bash zsh fish",
+	}
 	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "bash":
 		return fmt.Sprintf(`_snowman_completions() {
@@ -265,15 +273,16 @@ func renderShellCompletion(shell string) (string, error) {
     return 0
   fi
   case "${COMP_WORDS[1]}" in
-    env) COMPREPLY=( $(compgen -W "install i remove r update u list l search s shellenv info show files owns why rdepends freeze f unfreeze uf frozen lf" -- "$cur") ) ;;
-    channel) COMPREPLY=( $(compgen -W "install remove list fetch" -- "$cur") ) ;;
-    profiles) COMPREPLY=( $(compgen -W "list install remove use switch default generations rollback prune update" -- "$cur") ) ;;
-    store) COMPREPLY=( $(compgen -W "gc" -- "$cur") ) ;;
-    completion) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
+    env) COMPREPLY=( $(compgen -W "%s" -- "$cur") ) ;;
+    channel) COMPREPLY=( $(compgen -W "%s" -- "$cur") ) ;;
+    profiles) COMPREPLY=( $(compgen -W "%s" -- "$cur") ) ;;
+    store) COMPREPLY=( $(compgen -W "%s" -- "$cur") ) ;;
+    system) COMPREPLY=( $(compgen -W "%s" -- "$cur") ) ;;
+    completion) COMPREPLY=( $(compgen -W "%s" -- "$cur") ) ;;
   esac
 }
 complete -F _snowman_completions snowman
-`, flags, cmds), nil
+`, flags, cmds, groupActions["env"], groupActions["channel"], groupActions["profiles"], groupActions["store"], groupActions["system"], groupActions["completion"]), nil
 	case "zsh":
 		return fmt.Sprintf(`#compdef snowman
 _snowman() {
@@ -289,41 +298,38 @@ _snowman() {
     return
   fi
   case "$words[2]" in
-    env) compadd install i remove r update u list l search s shellenv info show files owns why rdepends freeze f unfreeze uf frozen lf ;;
-    channel) compadd install remove list fetch ;;
-    profiles) compadd list install remove use switch default generations rollback prune update ;;
-    store) compadd gc ;;
-    completion) compadd bash zsh fish ;;
+    env) compadd %s ;;
+    channel) compadd %s ;;
+    profiles) compadd %s ;;
+    store) compadd %s ;;
+    system) compadd %s ;;
+    completion) compadd %s ;;
   esac
 }
 compdef _snowman snowman
-`, cmds, flags), nil
+`, cmds, flags, groupActions["env"], groupActions["channel"], groupActions["profiles"], groupActions["store"], groupActions["system"], groupActions["completion"]), nil
 	case "fish":
 		var b strings.Builder
 		b.WriteString("# Fish completions for snowman\n")
-		for _, c := range strings.Fields(cmds) {
-			fmt.Fprintf(&b, "complete -c snowman -n '__fish_use_subcommand' -a '%s'\n", c)
+		for _, command := range cliTopLevelCompletionWords() {
+			fmt.Fprintf(&b, "complete -c snowman -n '__fish_use_subcommand' -a '%s'\n", command)
 		}
-		for _, group := range []struct{ name, actions string }{
-			{"env", "install remove update list search shellenv info show files owns why rdepends freeze unfreeze frozen"},
-			{"channel", "install remove list fetch"},
-			{"profiles", "list install remove use switch default generations rollback prune update"},
-			{"store", "gc"},
-			{"completion", "bash zsh fish"},
-		} {
-			for _, action := range strings.Fields(group.actions) {
-				fmt.Fprintf(&b, "complete -c snowman -n '__fish_seen_subcommand_from %s' -a '%s'\n", group.name, action)
+		for _, group := range []string{"env", "channel", "profiles", "store", "system", "completion"} {
+			actions := strings.Fields(groupActions[group])
+			guard := fmt.Sprintf("__fish_seen_subcommand_from %s; and not __fish_seen_subcommand_from %s", group, strings.Join(actions, " "))
+			for _, action := range actions {
+				fmt.Fprintf(&b, "complete -c snowman -n '%s' -a '%s'\n", guard, action)
 			}
 		}
-		for _, f := range strings.Fields(flags) {
-			if strings.HasPrefix(f, "--") {
-				fmt.Fprintf(&b, "complete -c snowman -l '%s'\n", strings.TrimPrefix(f, "--"))
-			} else if strings.HasPrefix(f, "-") {
-				fmt.Fprintf(&b, "complete -c snowman -s '%s'\n", strings.TrimPrefix(f, "-"))
+		for _, flag := range strings.Fields(flags) {
+			if strings.HasPrefix(flag, "--") {
+				fmt.Fprintf(&b, "complete -c snowman -l '%s'\n", strings.TrimPrefix(flag, "--"))
+			} else if strings.HasPrefix(flag, "-") {
+				fmt.Fprintf(&b, "complete -c snowman -s '%s'\n", strings.TrimPrefix(flag, "-"))
 			}
 		}
 		return b.String(), nil
 	default:
-		return "", appError("invalid_config", "unsupported shell "+shell+"; expected bash, zsh, or fish")
+		return "", appError("invalid_args", "unsupported shell "+shell+"; expected bash, zsh, or fish")
 	}
 }

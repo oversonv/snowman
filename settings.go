@@ -1,7 +1,6 @@
 package snowman
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -9,11 +8,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/oversonv/snowman/internal/domain"
-	"github.com/pelletier/go-toml/v2"
+	toml "github.com/oversonv/snowman/internal/toml"
 )
 
 type (
@@ -555,41 +553,33 @@ func warnConflictingProfilePackages(profile string, enabled []string) {
 	}
 }
 
-type profileTOMLDocument struct {
-	Profile *struct {
-		Enabled *[]string `toml:"enabled"`
-	} `toml:"profile"`
-}
-
 func parseProfileTOML(input string) ([]string, error) {
-	var doc profileTOMLDocument
-	dec := toml.NewDecoder(strings.NewReader(input))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
+	doc, err := toml.Parse(input)
+	if err != nil {
 		return nil, err
 	}
-	if doc.Profile == nil || doc.Profile.Enabled == nil {
+	if err := tomlRejectUnknownKeys(doc, "profile"); err != nil {
+		return nil, err
+	}
+	profile, ok := doc["profile"].(map[string]any)
+	if !ok {
 		return nil, fmt.Errorf("profile.enabled must be a TOML array")
 	}
-	return append([]string{}, (*doc.Profile.Enabled)...), nil
+	if err := tomlRejectUnknownKeys(profile, "enabled"); err != nil {
+		return nil, err
+	}
+	enabled, ok := tomlStringArray(profile["enabled"])
+	if !ok {
+		return nil, fmt.Errorf("profile.enabled must be a TOML array")
+	}
+	return enabled, nil
 }
 
 func encodeProfileTOML(enabled []string) string {
 	if enabled == nil {
 		enabled = []string{}
 	}
-	doc := profileTOMLDocument{
-		Profile: &struct {
-			Enabled *[]string `toml:"enabled"`
-		}{
-			Enabled: &enabled,
-		},
-	}
-	raw, err := toml.Marshal(doc)
-	if err != nil {
-		return "[profile]\nenabled = []\n"
-	}
-	return string(raw)
+	return "[profile]\nenabled = " + toml.QuoteArray(enabled) + "\n"
 }
 
 func writeProfile(paths AppPaths, filename string, enabled []string) error {
@@ -780,221 +770,81 @@ func saveSettings(path string, settings Settings) error {
 }
 
 func encodeSettingsTOML(settings Settings) string {
-	channels := make([]channelTOMLDocument, 0, len(settings.Channels))
-	for _, ch := range settings.Channels {
-		name, url := ch.Name, ch.URL
-		channels = append(channels, channelTOMLDocument{
-			Name:         &name,
-			URL:          &url,
-			Distribution: ch.Distribution,
-			Component:    ch.Component,
-			Architecture: ch.Architecture,
-			Keyring:      ch.Keyring,
-		})
+	var out strings.Builder
+	if len(settings.Channels) == 0 {
+		out.WriteString("channels = []\n")
+	} else {
+		out.WriteString("channels = [\n")
+		for _, channel := range settings.Channels {
+			fmt.Fprintf(&out, "  { name = %s, url = %s, distribution = %s, component = %s, architecture = %s, keyring = %s },\n",
+				toml.Quote(channel.Name), toml.Quote(channel.URL), toml.Quote(channel.Distribution),
+				toml.Quote(channel.Component), toml.Quote(channel.Architecture), toml.Quote(channel.Keyring))
+		}
+		out.WriteString("]\n")
 	}
 	enabled := append([]string{}, settings.Enabled...)
 	if enabled == nil {
 		enabled = []string{}
 	}
-	doc := settingsTOMLDocument{
-		Channels: &channels,
-		Enabled:  &enabled,
-	}
-	raw, err := toml.Marshal(doc)
-	if err != nil {
-		return "channels = []\nenabled = []\n"
-	}
-	return string(raw)
-}
-
-type channelTOMLDocument struct {
-	Name         *string `toml:"name"`
-	URL          *string `toml:"url"`
-	Distribution string  `toml:"distribution"`
-	Component    string  `toml:"component"`
-	Architecture string  `toml:"architecture"`
-	Keyring      string  `toml:"keyring"`
-}
-
-type settingsTOMLDocument struct {
-	Channels *[]channelTOMLDocument `toml:"channels"`
-	Enabled  *[]string              `toml:"enabled"`
-}
-
-func normalizeChannelArrayTables(input string) (string, error) {
-	scanner := bufio.NewScanner(strings.NewReader(input))
-	scanner.Buffer(make([]byte, 4096), 1<<20)
-	output := make([]string, 0)
-	channelTables := make([]map[string]string, 0)
-	var current map[string]string
-	hasInlineChannels := false
-	flush := func() error {
-		if current == nil {
-			return nil
-		}
-		if _, ok := current["name"]; !ok {
-			return fmt.Errorf("channel table requires name")
-		}
-		if _, ok := current["url"]; !ok {
-			return fmt.Errorf("channel table requires url")
-		}
-		channelTables = append(channelTables, current)
-		current = nil
-		return nil
-	}
-	for scanner.Scan() {
-		original := scanner.Text()
-		line := strings.TrimSpace(stripTOMLComment(original))
-		if line == "" {
-			if current == nil {
-				output = append(output, original)
-			}
-			continue
-		}
-		if line == "[[channels]]" {
-			if hasInlineChannels {
-				return "", fmt.Errorf("channels cannot mix an array value with [[channels]] tables")
-			}
-			if err := flush(); err != nil {
-				return "", err
-			}
-			current = map[string]string{}
-			continue
-		}
-		if current != nil {
-			key, rawValue, ok := strings.Cut(line, "=")
-			if !ok {
-				return "", fmt.Errorf("expected key = value in [[channels]] table")
-			}
-			fieldName := strings.TrimSpace(key)
-			if fieldName == "channels" || fieldName == "enabled" {
-				if err := flush(); err != nil {
-					return "", err
-				}
-				output = append(output, original)
-				if fieldName == "channels" {
-					hasInlineChannels = true
-				}
-				continue
-			}
-			switch fieldName {
-			case "name", "url", "distribution", "component", "architecture":
-			default:
-				return "", fmt.Errorf("unknown channel field %q", fieldName)
-			}
-			if _, exists := current[fieldName]; exists {
-				return "", fmt.Errorf("duplicate channel field %q", fieldName)
-			}
-			value, err := parseTOMLString(rawValue)
-			if err != nil {
-				return "", fmt.Errorf("channel field %s: %w", fieldName, err)
-			}
-			current[fieldName] = value
-			continue
-		}
-		if strings.HasPrefix(line, "channels ") || strings.HasPrefix(line, "channels=") {
-			if len(channelTables) > 0 {
-				return "", fmt.Errorf("channels cannot mix an array value with [[channels]] tables")
-			}
-			hasInlineChannels = true
-		}
-		output = append(output, original)
-	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	if err := flush(); err != nil {
-		return "", err
-	}
-	if len(channelTables) == 0 {
-		return input, nil
-	}
-	var channels strings.Builder
-	channels.WriteString("channels = [\n")
-	for _, fields := range channelTables {
-		channels.WriteString("  { ")
-		keys := []string{"name", "url", "distribution", "component", "architecture"}
-		first := true
-		for _, key := range keys {
-			value, ok := fields[key]
-			if !ok {
-				continue
-			}
-			if !first {
-				channels.WriteString(", ")
-			}
-			first = false
-			channels.WriteString(key + " = " + strconv.Quote(value))
-		}
-		channels.WriteString(" },\n")
-	}
-	channels.WriteString("]\n")
-	output = append(output, channels.String())
-	return strings.Join(output, "\n"), nil
-}
-
-func stripTOMLComment(line string) string {
-	quoted, escaped := false, false
-	for i, r := range line {
-		if escaped {
-			escaped = false
-			continue
-		}
-		if quoted && r == '\\' {
-			escaped = true
-			continue
-		}
-		if r == '"' {
-			quoted = !quoted
-			continue
-		}
-		if r == '#' && !quoted {
-			return line[:i]
-		}
-	}
-	return line
-}
-
-func parseTOMLString(value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
-		return "", fmt.Errorf("expected basic quoted string")
-	}
-	return strconv.Unquote(value)
+	out.WriteString("enabled = ")
+	out.WriteString(toml.QuoteArray(enabled))
+	out.WriteByte('\n')
+	return out.String()
 }
 
 func parseSettingsTOML(input string) (Settings, error) {
-	normalized, err := normalizeChannelArrayTables(input)
-	if err != nil {
-		return Settings{}, err
-	}
-	input = normalized
 	settings := Settings{Channels: []Channel{}, Enabled: []string{}}
-	var doc settingsTOMLDocument
-	dec := toml.NewDecoder(strings.NewReader(input))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
+	doc, err := toml.Parse(input)
+	if err != nil {
 		return settings, err
 	}
-	if doc.Channels == nil {
-		settings.Channels = defaultSettings().Channels
-	} else {
-		for _, ch := range *doc.Channels {
-			if ch.Name == nil || ch.URL == nil {
-				return settings, fmt.Errorf("channel requires name and url")
-			}
-			settings.Channels = append(settings.Channels, Channel{
-				Name:         *ch.Name,
-				URL:          *ch.URL,
-				Distribution: ch.Distribution,
-				Component:    ch.Component,
-				Architecture: ch.Architecture,
-				Keyring:      ch.Keyring,
-			})
-		}
+	if err := tomlRejectUnknownKeys(doc, "channels", "enabled"); err != nil {
+		return settings, err
 	}
-	if doc.Enabled != nil {
-		settings.Enabled = append([]string{}, (*doc.Enabled)...)
+	if rawChannels, exists := doc["channels"]; exists {
+		entries, ok := rawChannels.([]any)
+		if !ok {
+			return settings, fmt.Errorf("channels must be a TOML array of inline tables or [[channels]] tables")
+		}
+		for _, entry := range entries {
+			fields, ok := entry.(map[string]any)
+			if !ok {
+				return settings, fmt.Errorf("each channel must be a TOML table")
+			}
+			if err := tomlRejectUnknownKeys(fields, "name", "url", "distribution", "component", "architecture", "keyring"); err != nil {
+				return settings, err
+			}
+			name, nameOK := tomlString(fields, "name")
+			repoURL, urlOK := tomlString(fields, "url")
+			if !nameOK || !urlOK {
+				return settings, fmt.Errorf("channel requires name and url as TOML strings")
+			}
+			channel := Channel{Name: name, URL: repoURL}
+			for key, target := range map[string]*string{
+				"distribution": &channel.Distribution,
+				"component":    &channel.Component,
+				"architecture": &channel.Architecture,
+				"keyring":      &channel.Keyring,
+			} {
+				if value, exists := fields[key]; exists {
+					text, ok := value.(string)
+					if !ok {
+						return settings, fmt.Errorf("channel.%s must be a TOML string", key)
+					}
+					*target = text
+				}
+			}
+			settings.Channels = append(settings.Channels, channel)
+		}
+	} else {
+		settings.Channels = defaultSettings().Channels
+	}
+	if rawEnabled, exists := doc["enabled"]; exists {
+		enabled, ok := tomlStringArray(rawEnabled)
+		if !ok {
+			return settings, fmt.Errorf("enabled must be a TOML array of strings")
+		}
+		settings.Enabled = append([]string{}, enabled...)
 	}
 	return settings, nil
 }
@@ -1031,8 +881,21 @@ func channelInstallMany(paths AppPaths, repoURLs []string) error {
 }
 
 func channelInstallManyWithKeyring(paths AppPaths, repoURLs []string, keyring string) error {
+	return channelInstallManyWithOptions(paths, repoURLs, keyring, "")
+}
+
+func channelInstallManyWithOptions(paths AppPaths, repoURLs []string, keyring, explicitName string) error {
 	if len(repoURLs) == 0 {
 		return appError("missing_args", "at least one channel URL is required")
+	}
+	explicitName = strings.TrimSpace(explicitName)
+	if explicitName != "" {
+		if len(repoURLs) > 1 {
+			return appError("invalid_args", "--name can only be used with a single channel URL")
+		}
+		if !channelNamePattern.MatchString(explicitName) {
+			return appError("invalid_args", "invalid channel name")
+		}
 	}
 	settings, err := loadSettings(paths)
 	if err != nil {
@@ -1049,9 +912,12 @@ func channelInstallManyWithKeyring(paths AppPaths, repoURLs []string, keyring st
 	for _, repoURL := range repoURLs {
 		repoURL = strings.TrimSpace(repoURL)
 		if repoURL == "" {
-			return appError("invalid_config", "channel URL cannot be empty")
+			return appError("invalid_args", "channel URL cannot be empty")
 		}
-		name := deriveChannelName(repoURL)
+		name := explicitName
+		if name == "" {
+			name = deriveChannelName(repoURL)
+		}
 		if existingURL, exists := known[name]; exists {
 			if !existing[name] && existingURL == repoURL && requested[name] {
 				continue // Repeated identical URLs in one request are harmless.

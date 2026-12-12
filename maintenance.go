@@ -17,14 +17,14 @@ const (
 )
 
 type doctorCheckItem struct {
-	Status doctorCheckStatus
-	Label  string
-	Detail string
+	Status doctorCheckStatus `json:"status"`
+	Label  string            `json:"label"`
+	Detail string            `json:"detail,omitempty"`
 }
 
 type doctorReport struct {
-	Items    []doctorCheckItem
-	Failures int
+	Items    []doctorCheckItem `json:"items"`
+	Failures int               `json:"failures"`
 }
 
 type storeGCReport struct {
@@ -117,6 +117,26 @@ func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorR
 		add(doctorOK, fmt.Sprintf("store integrity (%d packages verified)", len(db.Packages)), "")
 	}
 
+	if paths.Bin != "" {
+		inPath := false
+		cleanBin := filepath.Clean(paths.Bin)
+		for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+			if filepath.Clean(entry) == cleanBin {
+				inPath = true
+				break
+			}
+		}
+		if !inPath {
+			add(doctorWarn, "bin directory not in PATH", paths.Bin)
+		}
+	}
+	for _, ch := range settings.Channels {
+		if ch.Keyring != "" {
+			if _, err := os.Stat(ch.Keyring); err != nil {
+				add(doctorWarn, fmt.Sprintf("channel %s keyring missing", ch.Name), ch.Keyring)
+			}
+		}
+	}
 	add(doctorOK, fmt.Sprintf("channels configured: %d", len(settings.Channels)), "")
 	return report
 }

@@ -113,12 +113,40 @@ func setDefaultProfile(paths AppPaths, name string) error {
 }
 
 func listProfiles(paths AppPaths) ([]string, string, string, error) {
-	if err := ensureConfiguration(paths); err != nil {
-		return nil, "", "", err
+	return listProfilesWithOptions(paths, false)
+}
+
+func listProfilesWithOptions(paths AppPaths, readOnly bool) ([]string, string, string, error) {
+	if !readOnly {
+		if err := ensureConfiguration(paths); err != nil {
+			return nil, "", "", err
+		}
 	}
 	filenames, err := listProfileFilenames(paths)
+	if os.IsNotExist(err) && readOnly {
+		filenames, err = []string{}, nil
+	}
 	if err != nil {
 		return nil, "", "", appError("io_error", err.Error())
+	}
+	if readOnly {
+		defaultProfile, exists, err := readOptionalProfileLock(paths)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if !exists {
+			defaultProfile = ""
+		}
+		currentProfile := ""
+		if _, err := os.Lstat(paths.CurrentProfile); err == nil {
+			currentProfile, err = readCurrentProfile(paths)
+			if err != nil {
+				return nil, "", "", err
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, "", "", appError("io_error", err.Error())
+		}
+		return filenames, defaultProfile, currentProfile, nil
 	}
 	defaultProfile, err := readProfileLock(paths)
 	if err != nil {

@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.2">Release v1.0.2</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.0.2">Release v1.0.1</a>
 </p>
 
 ---
@@ -103,7 +103,7 @@ snowman store gc
 
 ### Compatibility and security
 
-Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, but rejects packages that use maintainer scripts or triggers. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
+Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, including packages that contain maintainer scripts or triggers. Those scripts are recorded and reported but never executed; package-specific setup performed only by such scripts is therefore skipped. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
 
 Packages run with the permissions of the user who launches them. The Store and profiles are not a security sandbox.
 
@@ -200,7 +200,7 @@ snowman store gc
 
 ### Совместимость и безопасность
 
-Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, но отклоняет пакеты с maintainer scripts и triggers. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
+Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, в том числе пакеты с maintainer scripts и triggers. Имена таких скриптов сохраняются и показываются в предупреждении, но сами скрипты не запускаются; поэтому дополнительная настройка пакета, выполняемая только ими, будет пропущена. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
 
 Пакеты запускаются с правами пользователя, который их запускает. Store и профили не являются песочницей.
 

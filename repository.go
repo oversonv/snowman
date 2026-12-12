@@ -66,6 +66,10 @@ func downloadRepositoryPackage(baseURL, packageName, version string, entry Repos
 }
 
 func downloadRepositoryPackageWithContext(ctx context.Context, baseURL, packageName, version string, entry RepositoryVersion, source string) (PackageArtifact, error) {
+	return downloadRepositoryPackageWithProgress(ctx, baseURL, packageName, version, entry, source, nil)
+}
+
+func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, packageName, version string, entry RepositoryVersion, source string, onProgress func(done, total int64)) (PackageArtifact, error) {
 	path := entry.URL
 	if path == "" {
 		path = entry.File
@@ -80,7 +84,14 @@ func downloadRepositoryPackageWithContext(ctx context.Context, baseURL, packageN
 	if err != nil {
 		return PackageArtifact{}, err
 	}
-	raw, err := fetchBytesLimitedWithContext(ctx, artifactURL, maxRepositoryPackageSize)
+	raw, err := apt.FetchBytesLimitedWithProgress(ctx, artifactURL, maxRepositoryPackageSize, func(done, total int64) {
+		if onProgress != nil {
+			if total <= 0 && entry.Size > 0 {
+				total = entry.Size
+			}
+			onProgress(done, total)
+		}
+	})
 	if err != nil {
 		return PackageArtifact{}, err
 	}
