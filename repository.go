@@ -11,16 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/repository/apt"
-)
-
-type (
-	ChannelStatus     = domain.ChannelStatus
-	RepositoryVersion = domain.RepositoryVersion
-	RepositoryIndex   = domain.RepositoryIndex
-	SearchResult      = domain.SearchResult
-	PackageInfo       = domain.PackageInfo
 )
 
 func fetchChannelStatus(channel Channel) (ChannelStatus, error) {

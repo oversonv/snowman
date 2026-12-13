@@ -10,13 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/oversonv/snowman/internal/domain"
 	toml "github.com/oversonv/snowman/internal/toml"
-)
-
-type (
-	Channel  = domain.Channel
-	Settings = domain.Settings
 )
 
 func defaultSettings() Settings {

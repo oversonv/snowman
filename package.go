@@ -13,16 +13,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/oversonv/snowman/internal/domain"
 	toml "github.com/oversonv/snowman/internal/toml"
 )
 
 var sha256HexPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
-
-type (
-	PackageManifest = domain.PackageManifest
-	PackageArtifact = domain.PackageArtifact
-)
 
 func parsePackageTOML(raw []byte) (PackageManifest, error) {
 	m := PackageManifest{Platform: "all", Architecture: "all", Dependencies: []string{}, Entrypoints: []string{}, MaintainerScripts: []string{}}

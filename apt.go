@@ -6,8 +6,6 @@ import (
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
-type aptRelease = apt.Release
-
 func defaultAPTChannel(channel Channel) Channel {
 	return apt.DefaultChannel(channel)
 }

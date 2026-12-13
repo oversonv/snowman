@@ -16,7 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 )
 
@@ -776,8 +775,6 @@ func (p *operationProgress) closeWithLines(keep ...string) {
 	b.WriteString("\033[?25h")
 	fmt.Fprint(os.Stdout, b.String())
 }
-
-type PackageTransactionItem = domain.PackageTransactionItem
 
 func renderResolved(count int, elapsed time.Duration) {
 	renderResolvedTo(os.Stdout, count, elapsed)

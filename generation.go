@@ -10,15 +10,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/oversonv/snowman/internal/domain"
 )
 
 const generationSchemaVersion = 1
 
 var generationIDPattern = regexp.MustCompile(`^[a-z0-9]+$`)
-
-type ProfileGeneration = domain.ProfileGeneration
 
 func generationDirectory(paths AppPaths, profile string) (string, error) {
 	profilePath, err := profilePath(paths, profile)

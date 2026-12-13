@@ -5,14 +5,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/oversonv/snowman/internal/domain"
-)
-
-type (
-	PackageFilesReport = domain.PackageFilesReport
-	PackageOwnerMatch  = domain.PackageOwnerMatch
-	PackageWhyReport   = domain.PackageWhyReport
 )
 
 func inspectInstalledPackageFiles(paths AppPaths, settings Settings, db Database, spec string) (PackageFilesReport, error) {

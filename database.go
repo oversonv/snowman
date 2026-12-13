@@ -10,16 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/oversonv/snowman/internal/domain"
 )
 
 const databaseSchemaVersion = 5
-
-type (
-	InstalledPackage = domain.InstalledPackage
-	Database         = domain.Database
-)
 
 func emptyDatabase() Database {
 	return Database{
