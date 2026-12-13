@@ -3,6 +3,7 @@ package snowman
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -148,13 +149,13 @@ func tomlStringArray(value any) ([]string, bool) {
 func runtimePlatform() string     { return runtimeGOOS }
 func runtimeArchitecture() string { return runtimeGOARCH }
 
-func inspectPackageArchive(raw []byte) (PackageManifest, []string, error) {
+func inspectPackageArchive(ctx context.Context, raw []byte) (PackageManifest, []string, error) {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := debToZip(raw)
+		converted, err := debToZipWithContext(ctx, raw)
 		if err != nil {
 			return PackageManifest{}, nil, err
 		}
-		return inspectPackageArchive(converted)
+		return inspectPackageArchive(ctx, converted)
 	}
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
@@ -286,9 +287,9 @@ func inspectPackageArchive(raw []byte) (PackageManifest, []string, error) {
 	return manifest, fileNames, nil
 }
 
-func extractPackageArchive(raw []byte, destination string, manifest PackageManifest) ([]string, error) {
+func extractPackageArchive(ctx context.Context, raw []byte, destination string, manifest PackageManifest) ([]string, error) {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := debToZip(raw)
+		converted, err := debToZipWithContext(ctx, raw)
 		if err != nil {
 			return nil, err
 		}

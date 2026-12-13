@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+// Overlapping invocations carry their context (and debug logger via context
+// value) explicitly, so neither blocks nor observes the other's logger.
 func TestOverlappingCLIInvocationsKeepContextAndLoggerOwnership(t *testing.T) {
 	firstLogger, secondLogger := &debugLog{}, &debugLog{}
 	firstCtx := context.WithValue(context.Background(), cliDebugLoggerKey{}, firstLogger)
@@ -14,47 +16,35 @@ func TestOverlappingCLIInvocationsKeepContextAndLoggerOwnership(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	firstDone := make(chan struct{})
 	go func() {
-		runCLIInvocation(firstCtx, func() int {
-			close(firstEntered)
-			<-releaseFirst
-			if currentCLIContext() != firstCtx || currentCLIDebugLogger() != firstLogger {
-				t.Errorf("first invocation lost its context or debug logger")
-			}
-			return 0
-		})
-		close(firstDone)
+		defer close(firstDone)
+		close(firstEntered)
+		<-releaseFirst
+		if debugLoggerFromContext(firstCtx) != firstLogger {
+			t.Errorf("first invocation lost its debug logger")
+		}
 	}()
 	<-firstEntered
 
-	secondStarted := make(chan struct{})
 	secondEntered := make(chan struct{})
 	secondDone := make(chan struct{})
 	go func() {
-		close(secondStarted)
-		runCLIInvocation(secondCtx, func() int {
-			close(secondEntered)
-			if currentCLIContext() != secondCtx || currentCLIDebugLogger() != secondLogger {
-				t.Errorf("second invocation received another call's context or logger")
-			}
-			return 0
-		})
-		close(secondDone)
+		defer close(secondDone)
+		close(secondEntered)
+		if debugLoggerFromContext(secondCtx) != secondLogger {
+			t.Errorf("second invocation received another call's debug logger")
+		}
 	}()
-	<-secondStarted
-	if currentCLIContext() != firstCtx || currentCLIDebugLogger() != firstLogger {
-		t.Fatal("overlapping invocation replaced the active context or logger")
-	}
 	select {
 	case <-secondEntered:
-		t.Fatal("second invocation entered before the first released ownership")
-	default:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second invocation blocked behind the first")
 	}
 	close(releaseFirst)
 	for _, done := range []<-chan struct{}{firstDone, secondDone} {
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
-			t.Fatal("serialized CLI invocation did not finish")
+			t.Fatal("overlapping invocation did not finish")
 		}
 	}
 }

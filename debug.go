@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/url"
@@ -311,7 +312,10 @@ func errorsUnwrap(err error) error {
 
 type cliDebugLoggerKey struct{}
 
-func currentCLIDebugLogger() *debugLog {
-	logger, _ := currentCLIContext().Value(cliDebugLoggerKey{}).(*debugLog)
+func debugLoggerFromContext(ctx context.Context) *debugLog {
+	if ctx == nil {
+		return nil
+	}
+	logger, _ := ctx.Value(cliDebugLoggerKey{}).(*debugLog)
 	return logger
 }

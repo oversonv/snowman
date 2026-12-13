@@ -31,7 +31,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 		"aptRepository":  read("internal/repository/apt/repository.go"),
 	}
 	detected := map[string]bool{}
-	if strings.Contains(functions["cli.go"], "var cliContextState =") && !strings.Contains(functions["cli.go"], "var cliInvocationMu sync.Mutex") {
+	if strings.Contains(functions["cli.go"], "var cliContextState =") {
 		detected["P3-02-1"] = true
 	}
 	if body := architectureFunction(functions["plan.go"], "resolvePackage"); strings.Contains(body, "dependencyErr.Error()") && strings.Contains(body, `appError("dependency_not_found"`) {

@@ -477,7 +477,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 	if err := saveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"env", "install", "termux#neofetch#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "termux#neofetch#latest"}); code != 0 {
 		t.Fatalf("CLI env install termux#neofetch#latest exited with code %d", code)
 	}
 
@@ -546,7 +546,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if err := saveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"env", "install", "termux#demo#1.0.0"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "termux#demo#1.0.0"}); code != 0 {
 		t.Fatalf("install version 1.0.0 exited with code %d", code)
 	}
 
@@ -564,16 +564,16 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if previousGeneration == "" {
 		t.Fatalf("generation for demo#1.0.0 not found: %#v", generations)
 	}
-	if code := runCLI([]string{"env", "install", "termux#demo#2.0.0"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "termux#demo#2.0.0"}); code != 0 {
 		t.Fatalf("install version 2.0.0 exited with code %d", code)
 	}
-	if code := runCLI([]string{"env", "remove", "demo#2.0.0"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "remove", "demo#2.0.0"}); code != 0 {
 		t.Fatalf("remove version 2.0.0 exited with code %d", code)
 	}
 
 	// Rollback must use the retained Store artifact and must not contact APT.
 	offline.Store(true)
-	if code := runCLI([]string{"profiles", "rollback", "default", previousGeneration}); code != 0 {
+	if code := runCLI(context.Background(), []string{"profiles", "rollback", "default", previousGeneration}); code != 0 {
 		t.Fatalf("offline profile rollback exited with code %d", code)
 	}
 	if count := offlineRequests.Load(); count != 0 {

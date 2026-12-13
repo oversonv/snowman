@@ -15,10 +15,6 @@ func parseControlFieldsStrict(raw string) (map[string]string, error) {
 	return deb.ParseControlFieldsStrict(raw)
 }
 
-func debToZip(raw []byte) ([]byte, error) {
-	return deb.ToZip(currentCLIContext(), raw)
-}
-
 func debToZipWithContext(ctx context.Context, raw []byte) ([]byte, error) {
 	return deb.ToZip(ctx, raw)
 }

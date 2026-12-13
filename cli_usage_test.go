@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"context"
 	"io"
 	"os"
 	"strings"
@@ -74,7 +75,7 @@ func TestUnknownCommandSubcommandAndFlagErrorsAreDistinct(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stderr := captureOutputFile(t, &os.Stderr, func() int {
-				return runCLI(tc.argv)
+				return runCLI(context.Background(), tc.argv)
 			})
 			if code != 2 {
 				t.Fatalf("exit code=%d, want 2; stderr=%q", code, stderr)
@@ -135,7 +136,7 @@ func TestRunCLIUsageAndHelp(t *testing.T) {
 	expected := formatUsage(false) + "\n"
 
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
-		return runCLI([]string{})
+		return runCLI(context.Background(), []string{})
 	})
 	if code != 2 {
 		t.Fatalf("no-args exit code = %d, want 2", code)
@@ -146,7 +147,7 @@ func TestRunCLIUsageAndHelp(t *testing.T) {
 
 	for _, argv := range [][]string{{"help"}, {"--help"}, {"-h"}} {
 		code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-			return runCLI(argv)
+			return runCLI(context.Background(), argv)
 		})
 		if code != 0 {
 			t.Fatalf("%v exit code = %d, want 0", argv, code)

@@ -64,7 +64,7 @@ func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			code, stderr := captureOutputFile(t, &os.Stderr, func() int { return runCLI(tc.argv) })
+			code, stderr := captureOutputFile(t, &os.Stderr, func() int { return runCLI(context.Background(), tc.argv) })
 			if code != 2 {
 				t.Fatalf("exit code=%d, want 2; stderr=%q", code, stderr)
 			}
@@ -97,7 +97,7 @@ func TestChannelNotFoundIsSeparatedFromRepositoryLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
-		return runCLI([]string{"env", "install", "missing#pkg#latest"})
+		return runCLI(context.Background(), []string{"env", "install", "missing#pkg#latest"})
 	})
 	if code != 1 || stderr != "error: Channel was not found in channels.json. (missing)\n" {
 		t.Fatalf("channel_not_found response mismatch: code=%d stderr=%q", code, stderr)
@@ -153,7 +153,7 @@ func TestReadOnlyCommandsDoNotCreateHomeOrState(t *testing.T) {
 		{"--json", "system", "doctor"},
 	}
 	for _, argv := range commands {
-		code, stderr := captureOutputFile(t, &os.Stderr, func() int { return runCLI(argv) })
+		code, stderr := captureOutputFile(t, &os.Stderr, func() int { return runCLI(context.Background(), argv) })
 		if code != 0 {
 			t.Fatalf("%v failed: code=%d stderr=%s", argv, code, stderr)
 		}
@@ -173,7 +173,7 @@ func TestProfileFlagSelectsReadOnlyTarget(t *testing.T) {
 	}
 	before := snapshotTestTree(t, paths.Root)
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI([]string{"--profile", "work", "--json", "env", "list"})
+		return runCLI(context.Background(), []string{"--profile", "work", "--json", "env", "list"})
 	})
 	if code != 0 || strings.TrimSpace(stdout) != "[]" {
 		t.Fatalf("--profile work env list failed: code=%d stdout=%q", code, stdout)
@@ -197,7 +197,7 @@ func TestReadOnlyDatabaseInspectionDoesNotMigrateLegacyJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
-		return runCLI([]string{"--json", "env", "list"})
+		return runCLI(context.Background(), []string{"--json", "env", "list"})
 	})
 	if code != 0 {
 		t.Fatalf("read-only env list failed: code=%d stderr=%s", code, stderr)
@@ -225,7 +225,7 @@ func TestUnsupportedFlagCombinationsAreRejected(t *testing.T) {
 		{"--dry-run", "--dry-run", "env", "install", "main#demo#latest"},
 	}
 	for _, argv := range cases {
-		code, stderr := captureOutputFile(t, &os.Stderr, func() int { return runCLI(argv) })
+		code, stderr := captureOutputFile(t, &os.Stderr, func() int { return runCLI(context.Background(), argv) })
 		if code != 2 {
 			t.Errorf("%v exit code=%d, want 2; stderr=%s", argv, code, stderr)
 		}

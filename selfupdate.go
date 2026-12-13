@@ -102,13 +102,12 @@ func expectedChecksum(sums []byte, asset string) (string, error) {
 	return "", appError("io_error", "SHA256SUMS has no entry for "+asset)
 }
 
-func runSelfUpdate(checkOnly bool, dryRun bool) (selfUpdateReport, error) {
+func runSelfUpdate(ctx context.Context, checkOnly bool, dryRun bool) (selfUpdateReport, error) {
 	metadata, err := loadMetadata()
 	if err != nil {
 		return selfUpdateReport{}, err
 	}
 	report := selfUpdateReport{Current: metadata.Version, CheckedOnly: checkOnly || dryRun}
-	ctx := currentCLIContext()
 	tag, err := fetchLatestReleaseTag(ctx)
 	if err != nil {
 		return report, err

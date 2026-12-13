@@ -19,7 +19,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		for _, spec := range args {
 			repoName, _, _, _ := parseInstallSpec(spec)
 			if _, exists := repositoryChannel(settings, repoName); !exists {
-				return reportError(appError("channel_not_found", repoName))
+				return reportError(cliCtx, appError("channel_not_found", repoName))
 			}
 		}
 		packages := []PackageTransactionItem{}
@@ -88,7 +88,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if progress != nil {
 				progress.abort()
 			}
-			return reportError(installErr)
+			return reportError(cliCtx, installErr)
 		}
 		if progress != nil {
 			var result strings.Builder
@@ -139,7 +139,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				}
 			}
 		} else {
-			return reportError(profileErr)
+			return reportError(cliCtx, profileErr)
 		}
 		packages := []PackageTransactionItem{}
 		operationStarted := time.Now()
@@ -167,7 +167,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if progress != nil {
 				progress.abort()
 			}
-			return reportError(removeErr)
+			return reportError(cliCtx, removeErr)
 		}
 		var removeOut strings.Builder
 		if progress == nil {
@@ -200,7 +200,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env list":
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
 			pkgs := packagesForProfile(db, targetProfile.ProfileName)
@@ -209,7 +209,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				items = append(items, pkg)
 			}
 			if err := renderJSONOutput(items); err != nil {
-				return reportError(err)
+				return reportError(cliCtx, err)
 			}
 			break
 		}
@@ -222,7 +222,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		name, version, _ := parseFreezeSpec(arg)
 		frozen := action == "freeze"
 		if err := setFreezeForProfile(paths, arg, profile, frozen); err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if version == "" {
 			if targetProfile, err := loadEnvironmentSettings(paths, profile); err == nil {
@@ -241,12 +241,12 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env frozen":
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		lines := frozenPackages(databaseForProfile(db, targetProfile))
 		if options.jsonOutput {
 			if err := renderJSONOutput(lines); err != nil {
-				return reportError(err)
+				return reportError(cliCtx, err)
 			}
 			break
 		}
@@ -258,10 +258,10 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env update":
 		repoName, _, parseErr := parseUpdateSpec(arg)
 		if parseErr != nil {
-			return reportError(parseErr)
+			return reportError(cliCtx, parseErr)
 		}
 		if _, exists := repositoryChannel(settings, repoName); !exists {
-			return reportError(appError("channel_not_found", repoName))
+			return reportError(cliCtx, appError("channel_not_found", repoName))
 		}
 		updatePlan := envUpdatePlan{}
 		operationStarted := time.Now()
@@ -318,7 +318,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if progress != nil {
 				progress.abort()
 			}
-			return reportError(updateErr)
+			return reportError(cliCtx, updateErr)
 		}
 		var updateOut strings.Builder
 		renderEnvironmentUpdateResultTo(&updateOut, updatePlan, time.Since(installStarted))
@@ -333,21 +333,21 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env shellenv":
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		state, err := loadDatabaseWithOptions(paths.Database, readOnly)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		script, err := renderProfileShellEnvironment(paths, targetProfile, state, arg)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		fmt.Print(script)
 	case "env search":
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, readOnly)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		var progress *operationProgress
 		if !options.installed {
@@ -362,11 +362,11 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			}
 		}
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
 			if err := renderJSONOutput(results); err != nil {
-				return reportError(err)
+				return reportError(cliCtx, err)
 			}
 			break
 		}
@@ -374,14 +374,14 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env info", "env show":
 		repoName, _, _, specErr := parseInstallSpec(arg)
 		if specErr != nil {
-			return reportError(specErr)
+			return reportError(cliCtx, specErr)
 		}
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if _, exists := repositoryChannel(targetProfile, repoName); !exists {
-			return reportError(appError("channel_not_found", repoName))
+			return reportError(cliCtx, appError("channel_not_found", repoName))
 		}
 		var progress *operationProgress
 		progress = startOperationProgress("Fetching")
@@ -394,11 +394,11 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			}
 		}
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
 			if err := renderJSONOutput(info); err != nil {
-				return reportError(err)
+				return reportError(cliCtx, err)
 			}
 			break
 		}
@@ -406,15 +406,15 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env files":
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		report, err := inspectInstalledPackageFiles(paths, targetProfile, db, arg)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
 			if err := renderJSONOutput(report); err != nil {
-				return reportError(err)
+				return reportError(cliCtx, err)
 			}
 			break
 		}
@@ -422,15 +422,15 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env owns":
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		matches, err := findPackageOwningCommand(paths, targetProfile, db, arg)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
 			if err := renderJSONOutput(matches); err != nil {
-				return reportError(err)
+				return reportError(cliCtx, err)
 			}
 			break
 		}
@@ -438,15 +438,15 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env why", "env rdepends":
 		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		report, err := inspectPackageReverseDependencies(targetProfile, db, arg)
 		if err != nil {
-			return reportError(err)
+			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
 			if err := renderJSONOutput(report); err != nil {
-				return reportError(err)
+				return reportError(cliCtx, err)
 			}
 			break
 		}

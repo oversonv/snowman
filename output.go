@@ -325,11 +325,11 @@ func reportWarning(message string) {
 	fmt.Fprintf(os.Stderr, "warning: %s\n", message)
 }
 
-func reportError(err error) int {
+func reportError(ctx context.Context, err error) int {
 	if err == nil {
 		return 0
 	}
-	logDebugError(currentCLIDebugLogger(), err)
+	logDebugError(debugLoggerFromContext(ctx), err)
 	if errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, uvDim("Interrupted."))
 		return 130

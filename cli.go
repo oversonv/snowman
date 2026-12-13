@@ -6,43 +6,11 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
-
-var cliContextState = struct {
-	sync.RWMutex
-	ctx context.Context
-}{ctx: context.Background()}
-
-// RunCLI's downstream operations currently read their context through this
-// package boundary. Serialize exported invocations so that context and logger
-// ownership cannot cross between overlapping commands.
-var cliInvocationMu sync.Mutex
-
-func runCLIInvocation(ctx context.Context, run func() int) int {
-	cliInvocationMu.Lock()
-	defer cliInvocationMu.Unlock()
-	previous := currentCLIContext()
-	setCurrentCLIContext(ctx)
-	defer setCurrentCLIContext(previous)
-	return run()
-}
-
-func currentCLIContext() context.Context {
-	cliContextState.RLock()
-	defer cliContextState.RUnlock()
-	return cliContextState.ctx
-}
-
-func setCurrentCLIContext(ctx context.Context) {
-	cliContextState.Lock()
-	cliContextState.ctx = ctx
-	cliContextState.Unlock()
-}
 
 var topLevelEnvShortcuts = map[string]string{}
 
@@ -213,20 +181,20 @@ func parseArguments(argv []string) (cliOptions, error) {
 	return options, nil
 }
 
-func runCLI(argv []string) (exitCode int) {
+func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	options, err := parseArguments(argv)
 	if err != nil {
-		return reportError(err)
+		return reportError(ctx, err)
 	}
 	if options.helpRequested && options.versionRequested {
-		return reportError(appError("invalid_args", "--help and --version cannot be combined"))
+		return reportError(ctx, appError("invalid_args", "--help and --version cannot be combined"))
 	}
 	if options.helpRequested {
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
-			return reportError(appError("invalid_args", "--help cannot be combined with operation flags"))
+			return reportError(ctx, appError("invalid_args", "--help cannot be combined with operation flags"))
 		}
 		if len(options.positional) > 1 {
-			return reportError(appError("too_many_args", strings.Join(options.positional[1:], " ")))
+			return reportError(ctx, appError("too_many_args", strings.Join(options.positional[1:], " ")))
 		}
 		if len(options.positional) >= 1 {
 			fmt.Fprintln(os.Stdout, formatGroupUsage(options.positional[0], terminalColorsEnabled(os.Stdout)))
@@ -237,7 +205,7 @@ func runCLI(argv []string) (exitCode int) {
 	}
 	if options.versionRequested {
 		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
-			return reportError(appError("invalid_args", "--version cannot be combined with command or operation flags"))
+			return reportError(ctx, appError("invalid_args", "--version cannot be combined with command or operation flags"))
 		}
 		if options.jsonOutput {
 			metadata, metaErr := loadMetadata()
@@ -245,10 +213,10 @@ func runCLI(argv []string) (exitCode int) {
 				metaErr = renderJSONOutput(metadata)
 			}
 			if metaErr != nil {
-				return reportError(appError("io_error", metaErr.Error()))
+				return reportError(ctx, appError("io_error", metaErr.Error()))
 			}
 		} else if verErr := renderLegacyVersion(os.Stdout); verErr != nil {
-			return reportError(appError("io_error", verErr.Error()))
+			return reportError(ctx, appError("io_error", verErr.Error()))
 		}
 		return 0
 	}
@@ -259,10 +227,10 @@ func runCLI(argv []string) (exitCode int) {
 	}
 	if len(positional) >= 1 && positional[0] == "help" {
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
-			return reportError(appError("invalid_args", "help cannot be combined with operation flags"))
+			return reportError(ctx, appError("invalid_args", "help cannot be combined with operation flags"))
 		}
 		if len(positional) > 2 {
-			return reportError(appError("too_many_args", strings.Join(positional[2:], " ")))
+			return reportError(ctx, appError("too_many_args", strings.Join(positional[2:], " ")))
 		}
 		if len(positional) == 1 {
 			renderUsage(os.Stdout)
@@ -273,27 +241,27 @@ func runCLI(argv []string) (exitCode int) {
 	}
 	if len(positional) >= 1 && positional[0] == "completion" {
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
-			return reportError(appError("invalid_args", "completion cannot be combined with operation flags"))
+			return reportError(ctx, appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
 		if len(positional) < 2 {
-			return reportError(appError("missing_args", "expected shell name: bash, zsh, or fish"))
+			return reportError(ctx, appError("missing_args", "expected shell name: bash, zsh, or fish"))
 		}
 		if len(positional) > 2 {
-			return reportError(appError("too_many_args", strings.Join(positional[2:], " ")))
+			return reportError(ctx, appError("too_many_args", strings.Join(positional[2:], " ")))
 		}
 		script, compErr := renderShellCompletion(positional[1])
 		if compErr != nil {
-			return reportError(compErr)
+			return reportError(ctx, compErr)
 		}
 		fmt.Print(script)
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "version" {
 		if options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
-			return reportError(appError("invalid_args", "version cannot be combined with operation flags"))
+			return reportError(ctx, appError("invalid_args", "version cannot be combined with operation flags"))
 		}
 		if len(positional) > 1 {
-			return reportError(appError("too_many_args", strings.Join(positional[1:], " ")))
+			return reportError(ctx, appError("too_many_args", strings.Join(positional[1:], " ")))
 		}
 		if options.jsonOutput {
 			metadata, err := loadMetadata()
@@ -301,10 +269,10 @@ func runCLI(argv []string) (exitCode int) {
 				err = renderJSONOutput(metadata)
 			}
 			if err != nil {
-				return reportError(appError("io_error", err.Error()))
+				return reportError(ctx, appError("io_error", err.Error()))
 			}
 		} else if err := renderVersion(os.Stdout); err != nil {
-			return reportError(appError("io_error", err.Error()))
+			return reportError(ctx, appError("io_error", err.Error()))
 		}
 		return 0
 	}
@@ -332,74 +300,74 @@ func runCLI(argv []string) (exitCode int) {
 			// A lone positional token can only be a complete top-level command.
 			// Known groups and aliases were handled above; anything else is an
 			// unknown command, not a missing argument.
-			return reportError(appError("unknown_command", positional[0]))
+			return reportError(ctx, appError("unknown_command", positional[0]))
 		}
-		return reportError(appError("missing_args", ""))
+		return reportError(ctx, appError("missing_args", ""))
 	}
 	group, action := positional[0], positional[1]
 	if !isKnownCLIGroup(group) {
-		return reportError(appError("unknown_command", group))
+		return reportError(ctx, appError("unknown_command", group))
 	}
 	if group == "env" {
 		action = canonicalEnvAction(action)
 	}
 	command := group + " " + action
-	if logger := currentCLIDebugLogger(); logger != nil {
+	if logger := debugLoggerFromContext(ctx); logger != nil {
 		logger.printf("command selected: %s", command)
 	}
 	definition, ok := cliDefinition(command)
 	if !ok {
-		return reportError(appError("unknown_subcommand", group+": "+action))
+		return reportError(ctx, appError("unknown_subcommand", group+": "+action))
 	}
 	if options.keyring != "" && !definition.Keyring {
-		return reportError(appError("invalid_args", "--keyring can only be used with channel install"))
+		return reportError(ctx, appError("invalid_args", "--keyring can only be used with channel install"))
 	}
 	if options.channelName != "" && !definition.ChannelName {
-		return reportError(appError("invalid_args", "--name can only be used with channel install"))
+		return reportError(ctx, appError("invalid_args", "--name can only be used with channel install"))
 	}
 	if options.jsonOutput && !definition.JSON {
-		return reportError(appError("unsupported_output", "--json is unavailable for this command"))
+		return reportError(ctx, appError("unsupported_output", "--json is unavailable for this command"))
 	}
 	if options.installed && !definition.Installed {
-		return reportError(appError("unsupported_option", "--installed can only be used with env search"))
+		return reportError(ctx, appError("unsupported_option", "--installed can only be used with env search"))
 	}
 	if options.dryRun && !definition.DryRun {
-		return reportError(appError("unsupported_option", "--dry-run is unavailable for this operation"))
+		return reportError(ctx, appError("unsupported_option", "--dry-run is unavailable for this operation"))
 	}
 	if options.yes && !definition.Yes {
-		return reportError(appError("unsupported_option", "--yes is unavailable for this operation"))
+		return reportError(ctx, appError("unsupported_option", "--yes is unavailable for this operation"))
 	}
 	if options.refresh && !definition.Refresh {
-		return reportError(appError("unsupported_option", "--refresh is unavailable for this operation"))
+		return reportError(ctx, appError("unsupported_option", "--refresh is unavailable for this operation"))
 	}
 	if profile != "" {
 		if !definition.Profile {
-			return reportError(appError("invalid_args", "--profile can only be used with env commands"))
+			return reportError(ctx, appError("invalid_args", "--profile can only be used with env commands"))
 		}
 		if !profileNamePattern.MatchString(strings.TrimSpace(profile)) {
-			return reportError(appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
+			return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 		}
 	}
 	args := positional[2:]
 	if len(args) < definition.MinArgs {
 		if code := commandSpecUsageCode(command); code != "" {
-			return reportError(appError(code, ""))
+			return reportError(ctx, appError(code, ""))
 		}
-		return reportError(appError("missing_args", ""))
+		return reportError(ctx, appError("missing_args", ""))
 	}
 	if definition.MaxArgs >= 0 && len(args) > definition.MaxArgs {
 		detail := strings.Join(args[definition.MaxArgs:], " ")
 		if code := commandSpecUsageCode(command); code != "" {
-			return reportError(appError(code, detail))
+			return reportError(ctx, appError(code, detail))
 		}
-		return reportError(appError("too_many_args", detail))
+		return reportError(ctx, appError("too_many_args", detail))
 	}
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
 	}
 	// Validate command arguments before touching configuration or package state.
-	if code := validateCommandSyntax(command, args, arg, options); code >= 0 {
+	if code := validateCommandSyntax(ctx, command, args, arg, options); code >= 0 {
 		return code
 	}
 	// All command, flag, and positional syntax is now validated. Only after
@@ -409,23 +377,21 @@ func runCLI(argv []string) (exitCode int) {
 		if logErr != nil {
 			reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
 		} else {
-			previous := currentCLIContext()
 			started := time.Now()
-			setCurrentCLIContext(context.WithValue(previous, cliDebugLoggerKey{}, logger))
+			ctx = context.WithValue(ctx, cliDebugLoggerKey{}, logger)
 			defer func() {
 				logger.printf("command finished; exit_code=%d duration=%s", exitCode, time.Since(started).Round(time.Millisecond))
 				logger.printf("debug logging stopped")
 				if closeErr := logger.close(); closeErr != nil {
 					reportWarning("Debug log could not be closed cleanly.")
 				}
-				setCurrentCLIContext(previous)
 			}()
 			logger.printf("debug logging started; log=%s", path)
 		}
 	}
 	home, err := fetchPathHome()
 	if err != nil {
-		return reportError(appError("io_error", err.Error()))
+		return reportError(ctx, appError("io_error", err.Error()))
 	}
 	readOnly := !isMutatingCommand(command) && command != "channel fetch" || options.dryRun
 	paths := pathsForHome(home)
@@ -433,9 +399,9 @@ func runCLI(argv []string) (exitCode int) {
 		paths = prepareWritablePaths(paths)
 	}
 	if paths.Bin == "" {
-		return reportError(appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
+		return reportError(ctx, appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
 	}
-	cliCtx := currentCLIContext()
+	cliCtx := ctx
 	cacheOpts := apt.CacheOptions{
 		CacheDir:     paths.Cache,
 		ForceRefresh: options.refresh || command == "channel fetch",
@@ -460,19 +426,19 @@ func runCLI(argv []string) (exitCode int) {
 		// transactions. Their database/configuration readers are non-mutating.
 		if options.dryRun {
 			if _, statErr := os.Lstat(paths.Transaction); statErr == nil {
-				return reportError(appError("transaction_failed", "a pending transaction must be recovered before a dry-run; rerun without --dry-run"))
+				return reportError(ctx, appError("transaction_failed", "a pending transaction must be recovered before a dry-run; rerun without --dry-run"))
 			} else if !os.IsNotExist(statErr) {
-				return reportError(appError("io_error", statErr.Error()))
+				return reportError(ctx, appError("io_error", statErr.Error()))
 			}
 		}
 	} else {
 		unlock, err = acquirePathsLock(paths)
 		if err != nil {
-			return reportError(appError("io_error", err.Error()))
+			return reportError(ctx, appError("io_error", err.Error()))
 		}
 		if err := recoverTransaction(paths); err != nil {
 			unlock()
-			return reportError(appError("transaction_failed", err.Error()))
+			return reportError(ctx, appError("transaction_failed", err.Error()))
 		}
 	}
 	if unlock != nil {
@@ -480,33 +446,33 @@ func runCLI(argv []string) (exitCode int) {
 	}
 	db, err := loadDatabaseWithOptions(paths.Database, readOnly)
 	if err != nil {
-		return reportError(err)
+		return reportError(ctx, err)
 	}
 	settings, err := loadSettingsWithOptions(paths, readOnly)
 	if err != nil {
-		return reportError(err)
+		return reportError(ctx, err)
 	}
 	if paths.SystemRoot && !readOnly {
 		if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 	}
 	isMutatingEnv := command == "env remove" || command == "env update" || command == "env freeze" || command == "env unfreeze"
 	if isMutatingEnv && profile == "" && !readOnly {
 		if err := ensureProfileClosure(paths, &db, settings); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		if err := ensureProfileLaunchers(paths, db, settings); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 	}
 	if group == "env" {
 		return dispatchEnvCommand(command, arg, action, args, paths, db, settings, profile, readOnly, options, execOpts, cacheOpts, cliCtx, &stopActiveProgress)
 	}
-	return dispatchGroupCommand(group, command, arg, args, paths, db, settings, options, execOpts, readOnly)
+	return dispatchGroupCommand(cliCtx, group, command, arg, args, paths, db, settings, options, execOpts, readOnly)
 }
 
 func isKnownCLIGroup(group string) bool {
@@ -550,11 +516,10 @@ func profileDisplayName(name string) string {
 func RunCLI(argv []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runCLIInvocation(ctx, func() int {
-		code := runCLI(argv)
-		if ctx.Err() != nil {
-			return reportError(context.Canceled)
-		}
-		return code
-	})
+	code := runCLI(ctx, argv)
+	if ctx.Err() != nil {
+		return reportError(ctx, context.Canceled)
+	}
+	return code
+
 }

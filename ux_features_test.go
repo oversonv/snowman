@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -118,7 +119,7 @@ func TestDryRunInstallMakesNoChanges(t *testing.T) {
 	}
 
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI([]string{"--dry-run", "install", "main#neofetch#latest"})
+		return runCLI(context.Background(), []string{"--dry-run", "install", "main#neofetch#latest"})
 	})
 	if code != 0 {
 		t.Fatalf("dry-run install exit code = %d, want 0; out=%s", code, stdout)
@@ -152,7 +153,7 @@ func TestStoreGCAndDoctorCLI(t *testing.T) {
 	}
 
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI([]string{"store", "gc"})
+		return runCLI(context.Background(), []string{"store", "gc"})
 	})
 	if code != 0 {
 		t.Fatalf("store gc exit code = %d, want 0; out=%s", code, stdout)
@@ -182,7 +183,7 @@ func TestDryRunDoesNotDownloadDeb(t *testing.T) {
 	}
 
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI([]string{"--dry-run", "install", "main#neofetch#latest"})
+		return runCLI(context.Background(), []string{"--dry-run", "install", "main#neofetch#latest"})
 	})
 	if code != 0 {
 		t.Fatalf("dry-run install exit code = %d, want 0; out=%s", code, stdout)
@@ -201,14 +202,14 @@ func TestDryRunDoesNotDownloadDeb(t *testing.T) {
 func TestGroupHelpAndHelpTopic(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
-		return runCLI([]string{"profiles"})
+		return runCLI(context.Background(), []string{"profiles"})
 	})
 	if code != 2 || !strings.Contains(stderr, "profiles list") {
 		t.Fatalf("runCLI(profiles) = (%d, %q)", code, stderr)
 	}
 
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI([]string{"help", "profiles"})
+		return runCLI(context.Background(), []string{"help", "profiles"})
 	})
 	if code != 0 || !strings.Contains(stdout, "profiles rollback") {
 		t.Fatalf("runCLI(help profiles) = (%d, %q)", code, stdout)
@@ -235,7 +236,7 @@ func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
 	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"-y", "install", "main#hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"-y", "install", "main#hello#latest"}); code != 0 {
 		t.Fatalf("install hello failed with code %d", code)
 	}
 
@@ -252,7 +253,7 @@ func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
 		{"--json", "search", "--installed"},
 	} {
 		code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-			return runCLI(argv)
+			return runCLI(context.Background(), argv)
 		})
 		if code != 0 {
 			t.Fatalf("%v exit code = %d, want 0; out=%s", argv, code, stdout)
@@ -266,13 +267,13 @@ func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
 func TestShellCompletionCLI(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "fish"} {
 		code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-			return runCLI([]string{"completion", shell})
+			return runCLI(context.Background(), []string{"completion", shell})
 		})
 		if code != 0 || !strings.Contains(stdout, "snowman") {
 			t.Fatalf("completion %s = (%d, %q)", shell, code, stdout)
 		}
 	}
-	if code := runCLI([]string{"completion", "powershell"}); code == 0 {
+	if code := runCLI(context.Background(), []string{"completion", "powershell"}); code == 0 {
 		t.Fatal("expected unsupported shell to fail")
 	}
 }

@@ -140,11 +140,11 @@ func TestDebPackageWithMaintainerScriptsIsAcceptedAndReported(t *testing.T) {
 		{Name: "./usr/bin/uv", Data: []byte("#!/bin/sh\necho uv\n"), Mode: 0o755},
 	}, "")
 
-	archive, err := debToZip(deb)
+	archive, err := debToZipWithContext(context.Background(), deb)
 	if err != nil {
 		t.Fatalf("Debian package with postinst should be accepted: %v", err)
 	}
-	manifest, files, err := inspectPackageArchive(archive)
+	manifest, files, err := inspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatalf("converted package failed validation: %v", err)
 	}
@@ -166,11 +166,11 @@ func TestDebPackageWithNestedPostinstNameIsNotTreatedAsMaintainerScript(t *testi
 	}, []debFixtureEntry{
 		{Name: "./usr/bin/demo", Data: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755},
 	}, "")
-	archive, err := debToZip(deb)
+	archive, err := debToZipWithContext(context.Background(), deb)
 	if err != nil {
 		t.Fatalf("nested postinst-looking file should not be treated as a hook: %v", err)
 	}
-	manifest, _, err := inspectPackageArchive(archive)
+	manifest, _, err := inspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,11 +188,11 @@ func TestDebPackageConversionWithoutDpkgDeb(t *testing.T) {
 		{Name: "./data/data/com.termux/files/usr/share/demo/data.txt", Data: []byte("payload")},
 	}, "")
 	t.Setenv("PATH", t.TempDir())
-	archive, err := debToZip(deb)
+	archive, err := debToZipWithContext(context.Background(), deb)
 	if err != nil {
 		t.Fatalf("native .deb parser failed without dpkg-deb: %v", err)
 	}
-	manifest, files, err := inspectPackageArchive(archive)
+	manifest, files, err := inspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatalf("converted archive failed validation: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestDebPackageConversionWithoutDpkgDeb(t *testing.T) {
 		t.Fatal("relative Debian symlink was not preserved in the staging archive")
 	}
 	destination := filepath.Join(t.TempDir(), "store")
-	if _, err := extractPackageArchive(archive, destination, manifest); err != nil {
+	if _, err := extractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
 		t.Fatalf("package extraction failed: %v", err)
 	}
 	linkTarget, err := os.Readlink(filepath.Join(destination, "payload", "bin", "demo-link"))
@@ -236,7 +236,7 @@ func TestDebPackageConversionGzipAndXz(t *testing.T) {
 	for _, compression := range []string{"gz", "xz"} {
 		t.Run(compression, func(t *testing.T) {
 			deb := makeDebFixture(t, control, []debFixtureEntry{{Name: "./usr/bin/sample", Data: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755}}, compression)
-			if _, err := debToZip(deb); err != nil {
+			if _, err := debToZipWithContext(context.Background(), deb); err != nil {
 				t.Fatalf("failed to parse %s-compressed Debian archives: %v", compression, err)
 			}
 		})
@@ -245,13 +245,13 @@ func TestDebPackageConversionGzipAndXz(t *testing.T) {
 
 func TestDebParserRejectsMalformedArchivesAndTraversal(t *testing.T) {
 	for _, raw := range [][]byte{nil, []byte("bad"), []byte("!<arch>\nshort")} {
-		if _, err := debToZip(raw); err == nil {
+		if _, err := debToZipWithContext(context.Background(), raw); err == nil {
 			t.Errorf("malformed ar archive accepted: %q", raw)
 		}
 	}
 	control := "Package: bad\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
 	deb := makeDebFixture(t, control, []debFixtureEntry{{Name: "./../../outside", Data: []byte("escape")}}, "")
-	if _, err := debToZip(deb); err == nil {
+	if _, err := debToZipWithContext(context.Background(), deb); err == nil {
 		t.Fatal("path traversal in data.tar was accepted")
 	}
 }
@@ -259,7 +259,7 @@ func TestDebParserRejectsMalformedArchivesAndTraversal(t *testing.T) {
 func TestDebParserRejectsDuplicateControlFields(t *testing.T) {
 	control := "Package: safe\nPackage: shadow\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
 	deb := makeDebFixture(t, control, []debFixtureEntry{{Name: "./usr/bin/demo", Data: []byte("x"), Mode: 0o755}}, "")
-	if _, err := debToZip(deb); err == nil {
+	if _, err := debToZipWithContext(context.Background(), deb); err == nil {
 		t.Fatal("duplicate Debian control fields were accepted")
 	}
 }
@@ -270,11 +270,11 @@ func TestDebParserMapsAbsoluteTermuxSymlinksToRelativeStorePaths(t *testing.T) {
 		{Name: "./data/data/com.termux/files/usr/bin/tool", Data: []byte("x"), Mode: 0o755},
 		{Name: "./data/data/com.termux/files/usr/bin/tool-alias", Linkname: "/data/data/com.termux/files/usr/bin/tool", Type: tar.TypeSymlink},
 	}, "")
-	archive, err := debToZip(deb)
+	archive, err := debToZipWithContext(context.Background(), deb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, _, err := inspectPackageArchive(archive)
+	manifest, _, err := inspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,16 +358,16 @@ func TestDebianRelativeLibrarySymlinkRemainsInsidePayload(t *testing.T) {
 		{Name: "./usr/lib/libdemo.so", Linkname: "libdemo.so.1", Type: tar.TypeSymlink, Mode: 0o777},
 		{Name: "./usr/bin/demo-lib", Linkname: "../lib/libdemo.so", Type: tar.TypeSymlink, Mode: 0o777},
 	}, "")
-	archive, err := debToZip(deb)
+	archive, err := debToZipWithContext(context.Background(), deb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, _, err := inspectPackageArchive(archive)
+	manifest, _, err := inspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "store")
-	if _, err := extractPackageArchive(archive, destination, manifest); err != nil {
+	if _, err := extractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
 		t.Fatal(err)
 	}
 	linkPath := filepath.Join(destination, "payload", "bin", "demo-lib")
@@ -388,7 +388,7 @@ func TestDebParserPreservesEmptyDirectories(t *testing.T) {
 		{Name: "./usr/bin/dirs", Data: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755},
 		{Name: "./usr/share/dirs/empty", Type: tar.TypeDir, Mode: 0o750},
 	}, "")
-	archive, err := debToZip(deb)
+	archive, err := debToZipWithContext(context.Background(), deb)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,12 +405,12 @@ func TestDebParserPreservesEmptyDirectories(t *testing.T) {
 	if !found {
 		t.Fatal("empty directory was dropped from the converted package archive")
 	}
-	manifest, _, err := inspectPackageArchive(archive)
+	manifest, _, err := inspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "store")
-	if _, err := extractPackageArchive(archive, destination, manifest); err != nil {
+	if _, err := extractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(destination, "payload", "usr", "share", "dirs", "empty"))

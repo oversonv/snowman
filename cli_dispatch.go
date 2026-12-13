@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"runtime"
@@ -9,7 +10,7 @@ import (
 	"time"
 )
 
-func dispatchChannelCommand(command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool) int {
+func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
@@ -17,7 +18,7 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 	switch command {
 	case "channel install":
 		if err := channelInstallManyWithOptions(paths, args, keyring, channelName); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		for _, repoURL := range args {
 			name := strings.TrimSpace(channelName)
@@ -28,7 +29,7 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 		}
 	case "channel remove":
 		if err := channelRemoveMany(paths, args); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		for _, name := range args {
 			renderActionSuccess("Removed channel", name, "")
@@ -50,7 +51,7 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 		} else {
 			channel, ok := repositoryChannel(settings, arg)
 			if !ok {
-				return reportError(appError("channel_not_found", arg))
+				return reportError(ctx, appError("channel_not_found", arg))
 			}
 			targets = append(targets, channel)
 		}
@@ -64,7 +65,7 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 			if !jsonOutput {
 				progress = startOperationProgress("Checking channel")
 			}
-			status, err := fetchChannelStatus(channel)
+			status, err := fetchChannelStatus(ctx, channel)
 			if progress != nil {
 				if err == nil {
 					progress.complete()
@@ -73,7 +74,7 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 				}
 			}
 			if err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 			if jsonOutput {
 				jsonResults = append(jsonResults, channelFetchJSON{Channel: channel, Status: status})
@@ -83,14 +84,14 @@ func dispatchChannelCommand(command string, args []string, settings Settings, pa
 		}
 		if jsonOutput {
 			if err := renderJSONOutput(jsonResults); err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 		}
 	}
 	return 0
 }
 
-func dispatchProfileCommand(command string, args []string, paths AppPaths, execOpts ExecutionOptions, readOnly bool) int {
+func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, execOpts ExecutionOptions, readOnly bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
@@ -98,21 +99,21 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 	switch command {
 	case "profiles list":
 		if err := renderProfiles(paths, readOnly); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 	case "profiles install":
 		if err := installProfile(paths, arg); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		renderActionSuccess("Created profile", arg, "")
 	case "profiles remove":
 		if err := removeProfile(paths, arg); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		renderActionSuccess("Removed profile", arg, "")
 	case "profiles default":
 		if err := setDefaultProfile(paths, arg); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		renderActionSuccess("Set default profile", arg, "")
 	case "profiles prune":
@@ -122,16 +123,16 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 		}
 		removed, err := pruneProfileGenerations(paths, arg, keep)
 		if err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		remaining, _, err := listProfileGenerations(paths, arg)
 		if err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		fmt.Printf("%s %d profile generations; %d remain with current retained. Run %s to reclaim unreferenced Store files.\n", uvAccent("Pruned"), removed, len(remaining), uvAccent("snowman store gc"))
 	case "profiles generations":
 		if err := renderProfileGenerations(paths, arg); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 	case "profiles rollback":
 		genID := ""
@@ -156,7 +157,7 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 			}
 		}
 		if err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		targetLabel := "to previous generation"
 		if genID != "" {
@@ -170,7 +171,7 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 		}
 	case "profiles use", "profiles switch":
 		if err := useProfile(paths, arg); err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		renderActionSuccess("Loaded profile", arg, "")
 	case "profiles update":
@@ -231,7 +232,7 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 			if progress != nil {
 				progress.abort()
 			}
-			return reportError(updateErr)
+			return reportError(ctx, updateErr)
 		}
 		var updatedSettings Settings
 		var err error
@@ -244,7 +245,7 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 			if progress != nil {
 				progress.abort()
 			}
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		var profOut strings.Builder
 		if progress == nil {
@@ -264,35 +265,35 @@ func dispatchProfileCommand(command string, args []string, paths AppPaths, execO
 	return 0
 }
 
-func dispatchGroupCommand(group, command, arg string, args []string, paths AppPaths, db Database, settings Settings, options cliOptions, execOpts ExecutionOptions, readOnly bool) int {
+func dispatchGroupCommand(ctx context.Context, group, command, arg string, args []string, paths AppPaths, db Database, settings Settings, options cliOptions, execOpts ExecutionOptions, readOnly bool) int {
 	switch group {
 	case "channel":
 		if command == "channel list" && options.jsonOutput {
 			if err := renderJSONOutput(settings.Channels); err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 			return 0
 		}
-		return dispatchChannelCommand(command, args, settings, paths, options.keyring, options.channelName, options.jsonOutput)
+		return dispatchChannelCommand(ctx, command, args, settings, paths, options.keyring, options.channelName, options.jsonOutput)
 	case "profiles":
 		if command == "profiles list" && options.jsonOutput {
 			profiles, defaultProf, currentProf, err := listProfilesWithOptions(paths, readOnly)
 			if err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 			if err := renderJSONOutput(struct {
 				Profiles []string `json:"profiles"`
 				Current  string   `json:"current"`
 				Default  string   `json:"default"`
 			}{Profiles: profiles, Current: currentProf, Default: defaultProf}); err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 			return 0
 		}
 		if command == "profiles generations" && options.jsonOutput {
 			gens, currentGen, err := listProfileGenerations(paths, arg)
 			if err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 			items := make([]struct {
 				Number  int  `json:"number"`
@@ -311,23 +312,23 @@ func dispatchGroupCommand(group, command, arg string, args []string, paths AppPa
 				Current     string `json:"current_generation"`
 				Generations any    `json:"generations"`
 			}{arg, currentGen, items}); err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 			return 0
 		}
-		return dispatchProfileCommand(command, args, paths, execOpts, readOnly)
+		return dispatchProfileCommand(ctx, command, args, paths, execOpts, readOnly)
 	case "store", "system":
 		if command == "system self-update" {
 			if arg != "" && arg != "--check" {
-				return reportError(appError("invalid_args", "self-update accepts only --check"))
+				return reportError(ctx, appError("invalid_args", "self-update accepts only --check"))
 			}
-			report, err := runSelfUpdate(arg == "--check" || options.checkOnly, options.dryRun)
+			report, err := runSelfUpdate(ctx, arg == "--check" || options.checkOnly, options.dryRun)
 			if err != nil {
-				return reportError(err)
+				return reportError(ctx, err)
 			}
 			if options.jsonOutput {
 				if err := renderJSONOutput(report); err != nil {
-					return reportError(err)
+					return reportError(ctx, err)
 				}
 				return 0
 			}
@@ -346,7 +347,7 @@ func dispatchGroupCommand(group, command, arg string, args []string, paths AppPa
 			report := collectDoctorReport(paths, db, settings)
 			if options.jsonOutput {
 				if err := renderJSONOutput(report); err != nil {
-					return reportError(err)
+					return reportError(ctx, err)
 				}
 				if report.Failures > 0 {
 					return 1
@@ -358,15 +359,15 @@ func dispatchGroupCommand(group, command, arg string, args []string, paths AppPa
 		if !options.dryRun {
 			preview, previewErr := collectStoreGC(paths, db, true)
 			if previewErr != nil {
-				return reportError(previewErr)
+				return reportError(ctx, previewErr)
 			}
 			if confirmErr := confirmStoreGC(preview, execOpts); confirmErr != nil {
-				return reportError(confirmErr)
+				return reportError(ctx, confirmErr)
 			}
 		}
 		gcReport, err := collectStoreGC(paths, db, options.dryRun)
 		if err != nil {
-			return reportError(err)
+			return reportError(ctx, err)
 		}
 		renderStoreGCReport(gcReport)
 	}

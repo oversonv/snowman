@@ -466,7 +466,7 @@ func newTestRepositoryWithRequestHook(t *testing.T, artifacts map[string][]byte,
 	artifactFiles := map[string]artifactEntry{}
 	paragraphs := []string{}
 	for key, raw := range artifacts {
-		manifest, _, err := inspectPackageArchive(raw)
+		manifest, _, err := inspectPackageArchive(context.Background(), raw)
 		if err != nil {
 			t.Fatalf("test fixture is not a valid .deb: %v", err)
 		}
@@ -856,8 +856,8 @@ func TestCLIValidatesInstallSpecBeforeLoadingSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, spec := range []string{"#hh", "main#hh#", "invalid/repo#hh", "main#hh#bad version", "main#hh#1.0#2", "main:hh==1.0", "hh==1.0"} {
-		if code := runCLI([]string{"env", "install", spec}); code != 2 {
-			t.Errorf("runCLI(%q) exit code = %d, want 2", spec, code)
+		if code := runCLI(context.Background(), []string{"env", "install", spec}); code != 2 {
+			t.Errorf("runCLI(context.Background(), %q) exit code = %d, want 2", spec, code)
 		}
 	}
 }
@@ -969,7 +969,7 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"env", "install", "main#figlet#2.2.5-3", "main#eza#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#figlet#2.2.5-3", "main#eza#latest"}); code != 0 {
 		t.Fatalf("multi-package install failed with exit code %d", code)
 	}
 	settings, err := loadSettings(paths)
@@ -979,7 +979,7 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 	if !sameStrings(settings.Enabled, []string{"eza#0.20.0", "figlet#2.2.5-3"}) {
 		t.Fatalf("multi-package install did not enable both roots: %#v", settings.Enabled)
 	}
-	if code := runCLI([]string{"env", "remove", "figlet#latest", "eza#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "remove", "figlet#latest", "eza#latest"}); code != 0 {
 		t.Fatalf("multi-package remove failed with exit code %d", code)
 	}
 	settings, err = loadSettings(paths)
@@ -1227,7 +1227,7 @@ func TestProfilesUpdateRepairsConflictingCurrentProfileRoots(t *testing.T) {
 	if err := os.WriteFile(profile.ProfilePath, []byte(encodeProfileTOML([]string{"python#3.10.0", "python#3.12.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"profiles", "update"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"profiles", "update"}); code != 0 {
 		t.Fatalf("profiles update failed to apply normalized conflicting roots: exit %d", code)
 	}
 	updated, err := loadSettings(paths)
@@ -1257,7 +1257,7 @@ func TestEnvInstallRepairsMissingStoreArtifact(t *testing.T) {
 	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"env", "install", "main#demo#1.0.0"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#demo#1.0.0"}); code != 0 {
 		t.Fatalf("initial install failed with exit code %d", code)
 	}
 	db, err := loadDatabase(paths.Database)
@@ -1268,7 +1268,7 @@ func TestEnvInstallRepairsMissingStoreArtifact(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(paths.Store, dir)); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI([]string{"env", "install", "main#demo#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#demo#latest"}); code != 0 {
 		t.Fatalf("repair install failed with exit code %d", code)
 	}
 	if err := verifyStoredPackage(paths, db.Artifacts[dir]); err != nil {

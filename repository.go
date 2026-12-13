@@ -14,8 +14,8 @@ import (
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
-func fetchChannelStatus(channel Channel) (ChannelStatus, error) {
-	return apt.FetchChannelStatus(currentCLIContext(), channel)
+func fetchChannelStatus(ctx context.Context, channel Channel) (ChannelStatus, error) {
+	return apt.FetchChannelStatus(ctx, channel)
 }
 
 const (
@@ -91,7 +91,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 			return PackageArtifact{}, appError("invalid_package", err.Error())
 		}
 	}
-	manifest, files, err := inspectPackageArchive(storeRaw)
+	manifest, files, err := inspectPackageArchive(ctx, storeRaw)
 	if err != nil {
 		return PackageArtifact{}, appError("invalid_package", err.Error())
 	}
@@ -106,7 +106,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if normalizePackageName(manifest.Name) != normalizePackageName(packageName) || !identityMatches {
 		return PackageArtifact{}, appError("invalid_package", "archive identity does not match repository index")
 	}
-	manifestHash, checksumsHash, err := packageMetadataHashes(storeRaw)
+	manifestHash, checksumsHash, err := packageMetadataHashes(ctx, storeRaw)
 	if err != nil {
 		return PackageArtifact{}, err
 	}
@@ -157,9 +157,9 @@ func latestRepositoryVersion(versions map[string]RepositoryVersion) (RepositoryV
 	return apt.LatestRepositoryVersion(versions)
 }
 
-func packageMetadataHashes(raw []byte) (string, string, error) {
+func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, error) {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := debToZip(raw)
+		converted, err := debToZipWithContext(ctx, raw)
 		if err != nil {
 			return "", "", err
 		}

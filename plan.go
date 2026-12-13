@@ -642,7 +642,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 				moves = append(moves, transactionMove{Kind: "remove", Source: final, Destination: backup})
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
-			if _, err := extractPackageArchive(a.Raw, stage, a.Manifest); err != nil {
+			if _, err := extractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
 				return appError("invalid_package", err.Error())
 			}
 			moves = append(moves, transactionMove{Kind: "install", Source: stage, Destination: final})
