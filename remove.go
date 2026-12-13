@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/store"
 	"strings"
 )
@@ -29,11 +30,11 @@ func envRemoveManyForProfileWithProgressWithOptions(paths AppPaths, specs []stri
 	if len(specs) == 0 {
 		return appError("invalid_env_remove_format", "at least one package spec is required")
 	}
-	settings, err := loadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
+	settings, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
 	if err != nil {
 		return err
 	}
-	active, err := loadSettingsWithOptions(paths, opts.DryRun)
+	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -67,9 +68,9 @@ func envRemoveManyForProfileWithProgressWithOptions(paths AppPaths, specs []stri
 	if onStart != nil {
 		onStart()
 	}
-	newSettings := cloneSettings(settings)
+	newSettings := config.CloneSettings(settings)
 	for _, installed := range targets {
-		if err := removeEnabledPackage(&newSettings, installed.Name, installed.Version); err != nil {
+		if err := config.RemoveEnabledPackage(&newSettings, installed.Name, installed.Version); err != nil {
 			return err
 		}
 	}

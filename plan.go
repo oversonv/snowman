@@ -10,10 +10,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	"github.com/oversonv/snowman/internal/version"
+	"sort"
 )
 
 // DownloadProgressItem describes a package scheduled for download.
@@ -363,7 +366,7 @@ func downloadPendingPackages(plan *packagePlan) error {
 	for k := range plan.PendingDownloads {
 		keys = append(keys, k)
 	}
-	sortStrings(keys)
+	sort.Strings(keys)
 	if plan.Opts.OnDownloadStart != nil {
 		items := make([]DownloadProgressItem, 0, len(keys))
 		for _, k := range keys {
@@ -535,12 +538,12 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if plan.Opts.DryRun {
 		return nil
 	}
-	if err := normalizeSettings(&newSettings); err != nil {
+	if err := settingsformat.NormalizeSettings(&newSettings); err != nil {
 		return err
 	}
-	profileChanged := oldSettings.EnabledNeedsNormalization || encodeProfileTOML(oldSettings.Enabled) != encodeProfileTOML(newSettings.Enabled)
+	profileChanged := oldSettings.EnabledNeedsNormalization || settingsformat.EncodeProfileTOML(oldSettings.Enabled) != settingsformat.EncodeProfileTOML(newSettings.Enabled)
 	loadedChanged := switchLoaded && oldActive.ProfileName != newActive.ProfileName
-	activeChanged := encodeProfileTOML(oldActive.Enabled) != encodeProfileTOML(newActive.Enabled) || oldActive.ProfileName != newActive.ProfileName
+	activeChanged := settingsformat.EncodeProfileTOML(oldActive.Enabled) != settingsformat.EncodeProfileTOML(newActive.Enabled) || oldActive.ProfileName != newActive.ProfileName
 	closureChanged := db.SchemaVersion < store.SchemaVersion
 	metadataChanged := false
 	if plan.Resolved != nil {
@@ -618,7 +621,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	for k := range plan.Artifacts {
 		keys = append(keys, k)
 	}
-	sortStrings(keys)
+	sort.Strings(keys)
 	if len(keys) > 0 && plan.Opts.OnInstallStart != nil {
 		plan.Opts.OnInstallStart(len(keys))
 		plan.Opts.OnInstallProgress(0, len(keys))
@@ -756,7 +759,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		journal.ProfileName = newSettings.ProfileName
 		journal.ProfileExisted = profileExisted
 		journal.ProfileBackup = profileBackup
-		journal.ProfileContent = []byte(encodeProfileTOML(newSettings.Enabled))
+		journal.ProfileContent = []byte(settingsformat.EncodeProfileTOML(newSettings.Enabled))
 	}
 	if loadedChanged {
 		currentExisted, currentBackup, currentErr := transaction.DatabaseBackup(paths.CurrentProfile)
@@ -776,6 +779,22 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		return appError("transaction_failed", err.Error())
 	}
 	return nil
+}
+
+// commitConfigPlan adapts a prepared config.CommitPlan to the root package
+// planner; the planner itself moves in a later phase.
+func commitConfigPlan(paths AppPaths, db Database, plan config.CommitPlan, oldSettings, newSettings, oldActive, newActive Settings, switchLoaded bool) error {
+	p := newPackagePlan()
+	p.Resolved = plan.Resolved
+	p.Frozen = plan.Frozen
+	p.ActivateGeneration = plan.ActivateGeneration
+	return commitPackagePlan(paths, db, p, oldSettings, newSettings, oldActive, newActive, switchLoaded)
+}
+
+func configPlanChanges(paths AppPaths, current, resolved map[string]InstalledPackage) []PackageTransactionItem {
+	p := newPackagePlan()
+	p.Resolved = resolved
+	return packagePlanChanges(paths, current, p)
 }
 
 func validateInstalledDependencies(db Database) error {

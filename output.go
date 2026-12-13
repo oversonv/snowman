@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/config"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 )
 
@@ -511,7 +512,7 @@ func renderPackageWhyReport(report PackageWhyReport) {
 }
 
 func renderProfileGenerations(paths AppPaths, name string) error {
-	generations, current, err := listProfileGenerations(paths, name)
+	generations, current, err := config.ListProfileGenerations(paths, name)
 	if err != nil {
 		return err
 	}
@@ -535,7 +536,7 @@ func renderProfileGenerations(paths AppPaths, name string) error {
 
 func renderProfiles(paths AppPaths, readOnly ...bool) error {
 	inspectOnly := len(readOnly) > 0 && readOnly[0]
-	profiles, defaultProfile, currentProfile, err := listProfilesWithOptions(paths, inspectOnly)
+	profiles, defaultProfile, currentProfile, err := config.ListProfilesWithOptions(paths, inspectOnly)
 	if err != nil {
 		return err
 	}

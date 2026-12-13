@@ -1,6 +1,10 @@
 package snowman
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/oversonv/snowman/internal/settingsformat"
+)
 
 func FuzzReadDebArNoPanic(f *testing.F) {
 	f.Add([]byte("!<arch>\n"))
@@ -31,7 +35,7 @@ func FuzzParseSettingsTOMLNoPanic(f *testing.F) {
 	f.Add("[[channels]]\nname = \"termux\"\nurl = \"https://example.invalid/repo\"\n")
 	f.Add("enabled = true")
 	f.Fuzz(func(t *testing.T, raw string) {
-		_, _ = parseSettingsTOML(raw)
+		_, _ = settingsformat.ParseSettingsTOML(raw)
 	})
 }
 

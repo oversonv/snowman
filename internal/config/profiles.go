@@ -1,32 +1,52 @@
-package snowman
+package config
 
 import (
-	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/store"
-	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
+	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
+	pkgversion "github.com/oversonv/snowman/internal/version"
 )
 
-func installProfile(paths AppPaths, name string) error {
-	if err := ensureConfiguration(paths); err != nil {
+// CommitPlan carries the already-resolved package closure to the caller's
+// transaction committer (which lives in the root package for now).
+type CommitPlan struct {
+	Resolved           map[string]domain.InstalledPackage
+	Frozen             map[string]string
+	ActivateGeneration string
+}
+
+// CommitFunc applies a prepared profile plan transactionally.
+type CommitFunc func(paths platform.AppPaths, db domain.Database, plan CommitPlan, oldSettings, newSettings, oldActive, newActive domain.Settings, switchLoaded bool) error
+
+// PlanChangesFunc reports the package changes implied by a resolved closure.
+type PlanChangesFunc func(paths platform.AppPaths, current, resolved map[string]domain.InstalledPackage) []domain.PackageTransactionItem
+
+func InstallProfile(paths platform.AppPaths, name string) error {
+	if err := EnsureConfiguration(paths); err != nil {
 		return err
 	}
-	filename, err := profileFilename(name)
+	filename, err := ProfileFilename(name)
 	if err != nil {
 		return err
 	}
-	path, err := profilePath(paths, filename)
+	path, err := ProfilePath(paths, filename)
 	if err != nil {
 		return err
 	}
 	if _, err := os.Lstat(path); err == nil {
-		return appError("profile_exists", name)
+		return apperrors.New("profile_exists", name)
 	} else if !os.IsNotExist(err) {
-		return wrapAppError("io_error", "inspect profile path", err)
+		return apperrors.Wrap("io_error", "inspect profile path", err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
@@ -35,12 +55,12 @@ func installProfile(paths AppPaths, name string) error {
 	newDB := store.CloneDatabase(db)
 	newDB.ProfileClosures[filename] = map[string]string{}
 	newDB.ProfileFrozen[filename] = map[string]string{}
-	settings := Settings{Enabled: []string{}, ProfileName: filename, ProfilePath: path}
+	settings := domain.Settings{Enabled: []string{}, ProfileName: filename, ProfilePath: path}
 	generation, err := profilefiles.NewGeneration(settings.Enabled, newDB.ProfileClosures[filename], newDB.ProfileFrozen[filename], filename)
 	if err != nil {
 		return err
 	}
-	profileChange, err := transaction.CaptureFileChange(path, []byte(encodeProfileTOML(nil)), 0o644, false)
+	profileChange, err := transaction.CaptureFileChange(path, []byte(settingsformat.EncodeProfileTOML(nil)), 0o644, false)
 	if err != nil {
 		return err
 	}
@@ -52,36 +72,39 @@ func installProfile(paths AppPaths, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureDirectory(paths.Staging, 0o755); err != nil {
-		return wrapAppError("io_error", "prepare profile creation transaction", err)
+	if err := platform.EnsureDirectory(paths.Staging, 0o755); err != nil {
+		return apperrors.Wrap("io_error", "prepare profile creation transaction", err)
 	}
 	stageRoot, err := os.MkdirTemp(paths.Staging, "txn-profile-create-")
 	if err != nil {
-		return wrapAppError("io_error", "prepare profile creation transaction", err)
+		return apperrors.Wrap("io_error", "prepare profile creation transaction", err)
 	}
 	existed, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		_ = os.RemoveAll(stageRoot)
-		return wrapAppError("io_error", "save profile creation recovery data", err)
+		return apperrors.Wrap("io_error", "save profile creation recovery data", err)
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: []transaction.FileChange{profileChange, manifestChange, pointerChange}}
 	if err := transaction.Apply(paths, journal, newDB); err != nil {
-		return wrapAppError("transaction_failed", "create profile", err)
+		return apperrors.Wrap("transaction_failed", "create profile", err)
 	}
 	return nil
 }
 
-// useProfile changes which saved profile is active without resolving newer
+// UseProfile changes which saved profile is active without resolving newer
 // repository versions. The selected profile's pinned closure stays unchanged.
-func useProfile(paths AppPaths, name string) error {
-	if err := ensureConfiguration(paths); err != nil {
+func UseProfile(paths platform.AppPaths, name string, commit CommitFunc) error {
+	if commit == nil {
+		return apperrors.New("invalid_config", "profile commit hook is unavailable")
+	}
+	if err := EnsureConfiguration(paths); err != nil {
 		return err
 	}
-	target, err := loadNamedSettings(paths, name)
+	target, err := LoadNamedSettings(paths, name)
 	if err != nil {
 		return err
 	}
-	active, err := loadSettings(paths)
+	active, err := LoadSettings(paths)
 	if err != nil {
 		return err
 	}
@@ -92,44 +115,43 @@ func useProfile(paths AppPaths, name string) error {
 	if err := store.EnsureProfileClosure(paths, &db, target); err != nil {
 		return err
 	}
-	plan := newPackagePlan()
-	plan.Resolved = store.PackagesForProfile(db, target.ProfileName)
-	return commitPackagePlan(paths, db, plan, target, target, active, target, true)
+	plan := CommitPlan{Resolved: store.PackagesForProfile(db, target.ProfileName)}
+	return commit(paths, db, plan, target, target, active, target, true)
 }
 
-func setDefaultProfile(paths AppPaths, name string) error {
-	if err := ensureConfiguration(paths); err != nil {
+func SetDefaultProfile(paths platform.AppPaths, name string) error {
+	if err := EnsureConfiguration(paths); err != nil {
 		return err
 	}
-	target, err := loadNamedSettings(paths, name)
+	target, err := LoadNamedSettings(paths, name)
 	if err != nil {
 		return err
 	}
 	if _, err := os.Stat(target.ProfilePath); err != nil {
-		return appError("profile_not_found", name)
+		return apperrors.New("profile_not_found", name)
 	}
 	filename := target.ProfileName
-	if err := atomicWriteFile(paths.ProfilesLock, []byte(filename+"\n"), 0o600); err != nil {
-		return wrapAppError("io_error", "set default profile", err)
+	if err := platform.AtomicWriteFile(paths.ProfilesLock, []byte(filename+"\n"), 0o600); err != nil {
+		return apperrors.Wrap("io_error", "set default profile", err)
 	}
 	return nil
 }
 
-func listProfilesWithOptions(paths AppPaths, readOnly bool) ([]string, string, string, error) {
+func ListProfilesWithOptions(paths platform.AppPaths, readOnly bool) ([]string, string, string, error) {
 	if !readOnly {
-		if err := ensureConfiguration(paths); err != nil {
+		if err := EnsureConfiguration(paths); err != nil {
 			return nil, "", "", err
 		}
 	}
-	filenames, err := listProfileFilenames(paths)
+	filenames, err := ListProfileFilenames(paths)
 	if os.IsNotExist(err) && readOnly {
 		filenames, err = []string{}, nil
 	}
 	if err != nil {
-		return nil, "", "", appError("io_error", err.Error())
+		return nil, "", "", apperrors.New("io_error", err.Error())
 	}
 	if readOnly {
-		defaultProfile, exists, err := readOptionalProfileLock(paths)
+		defaultProfile, exists, err := ReadOptionalProfileLock(paths)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -138,44 +160,44 @@ func listProfilesWithOptions(paths AppPaths, readOnly bool) ([]string, string, s
 		}
 		currentProfile := ""
 		if _, err := os.Lstat(paths.CurrentProfile); err == nil {
-			currentProfile, err = readCurrentProfile(paths)
+			currentProfile, err = ReadCurrentProfile(paths)
 			if err != nil {
 				return nil, "", "", err
 			}
 		} else if !os.IsNotExist(err) {
-			return nil, "", "", appError("io_error", err.Error())
+			return nil, "", "", apperrors.New("io_error", err.Error())
 		}
 		return filenames, defaultProfile, currentProfile, nil
 	}
-	defaultProfile, err := readProfileLock(paths)
+	defaultProfile, err := ReadProfileLock(paths)
 	if err != nil {
 		return nil, "", "", err
 	}
-	currentProfile, err := readCurrentProfile(paths)
+	currentProfile, err := ReadCurrentProfile(paths)
 	if err != nil {
 		return nil, "", "", err
 	}
 	return filenames, defaultProfile, currentProfile, nil
 }
 
-func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, string, error) {
-	filename, err := profileFilename(name)
+func ListProfileGenerations(paths platform.AppPaths, name string) ([]domain.ProfileGeneration, string, error) {
+	filename, err := ProfileFilename(name)
 	if err != nil {
 		return nil, "", err
 	}
-	profileFile, err := profilePath(paths, filename)
+	profileFile, err := ProfilePath(paths, filename)
 	if err != nil {
 		return nil, "", err
 	}
 	profileInfo, err := os.Lstat(profileFile)
 	if os.IsNotExist(err) {
-		return nil, "", appError("profile_not_found", name)
+		return nil, "", apperrors.New("profile_not_found", name)
 	}
 	if err != nil {
-		return nil, "", wrapAppError("io_error", "inspect profile", err)
+		return nil, "", apperrors.Wrap("io_error", "inspect profile", err)
 	}
 	if !profileInfo.Mode().IsRegular() {
-		return nil, "", appError("invalid_config", "profile must be a regular file")
+		return nil, "", apperrors.New("invalid_config", "profile must be a regular file")
 	}
 	dir, err := profilefiles.Directory(paths.Profiles, filename)
 	if err != nil {
@@ -187,18 +209,18 @@ func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, s
 	}
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
-		return []ProfileGeneration{}, current, nil
+		return []domain.ProfileGeneration{}, current, nil
 	}
 	if err != nil {
-		return nil, "", wrapAppError("io_error", "list profile generations", err)
+		return nil, "", apperrors.Wrap("io_error", "list profile generations", err)
 	}
-	generations := make([]ProfileGeneration, 0, len(entries))
+	generations := make([]domain.ProfileGeneration, 0, len(entries))
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".json") {
-			return nil, "", appError("invalid_database", "generation directory contains an unsupported entry")
+			return nil, "", apperrors.New("invalid_database", "generation directory contains an unsupported entry")
 		}
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return nil, "", appError("invalid_database", "generation directory contains a non-regular manifest")
+			return nil, "", apperrors.New("invalid_database", "generation directory contains a non-regular manifest")
 		}
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		manifestPath, err := profilefiles.ManifestPath(paths.Profiles, filename, id)
@@ -220,7 +242,7 @@ func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, s
 			}
 		}
 		if !found {
-			return nil, "", appError("invalid_database", "current generation pointer references a missing manifest")
+			return nil, "", apperrors.New("invalid_database", "current generation pointer references a missing manifest")
 		}
 	}
 	sort.Slice(generations, func(i, j int) bool {
@@ -232,21 +254,21 @@ func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, s
 	return generations, current, nil
 }
 
-func resolveGenerationSelector(generations []ProfileGeneration, current, selector string) (string, error) {
+func resolveGenerationSelector(generations []domain.ProfileGeneration, current, selector string) (string, error) {
 	if selector == "" {
 		for i, generation := range generations {
 			if generation.ID == current {
 				if i == 0 {
-					return "", appError("invalid_config", "no older generation available for rollback")
+					return "", apperrors.New("invalid_config", "no older generation available for rollback")
 				}
 				return generations[i-1].ID, nil
 			}
 		}
-		return "", appError("invalid_database", "current profile generation is missing")
+		return "", apperrors.New("invalid_database", "current profile generation is missing")
 	}
 	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector && len(selector) < 4 {
 		if number > len(generations) {
-			return "", appError("profile_not_found", "generation "+selector)
+			return "", apperrors.New("profile_not_found", "generation "+selector)
 		}
 		return generations[number-1].ID, nil
 	}
@@ -255,19 +277,19 @@ func resolveGenerationSelector(generations []ProfileGeneration, current, selecto
 			return selector, nil
 		}
 	}
-	return "", appError("profile_not_found", "generation "+selector)
+	return "", apperrors.New("profile_not_found", "generation "+selector)
 }
 
-// pruneProfileGenerations removes old history manifests but always retains the
+// PruneProfileGenerations removes old history manifests but always retains the
 // current generation. Store artifacts are collected separately by `store gc`.
-func pruneProfileGenerations(paths AppPaths, name string, keep int) (int, error) {
+func PruneProfileGenerations(paths platform.AppPaths, name string, keep int) (int, error) {
 	if keep < 1 {
-		return 0, appError("invalid_config", "generation retention count must be at least one")
+		return 0, apperrors.New("invalid_config", "generation retention count must be at least one")
 	}
-	if err := ensureConfiguration(paths); err != nil {
+	if err := EnsureConfiguration(paths); err != nil {
 		return 0, err
 	}
-	generations, current, err := listProfileGenerations(paths, name)
+	generations, current, err := ListProfileGenerations(paths, name)
 	if err != nil {
 		return 0, err
 	}
@@ -286,19 +308,19 @@ func pruneProfileGenerations(paths AppPaths, name string, keep int) (int, error)
 		}
 		change, err := transaction.CaptureFileChange(path, nil, 0o644, true)
 		if err != nil {
-			return 0, wrapAppError("io_error", "prepare profile history cleanup", err)
+			return 0, apperrors.Wrap("io_error", "prepare profile history cleanup", err)
 		}
 		changes = append(changes, change)
 	}
 	if len(changes) == 0 {
 		return 0, nil
 	}
-	if err := ensureDirectory(paths.Staging, 0o755); err != nil {
+	if err := platform.EnsureDirectory(paths.Staging, 0o755); err != nil {
 		return 0, err
 	}
 	stageRoot, err := os.MkdirTemp(paths.Staging, "txn-profile-prune-")
 	if err != nil {
-		return 0, wrapAppError("io_error", "prepare profile history cleanup", err)
+		return 0, apperrors.Wrap("io_error", "prepare profile history cleanup", err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
@@ -312,20 +334,23 @@ func pruneProfileGenerations(paths AppPaths, name string, keep int) (int, error)
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: changes}
 	if err := transaction.Apply(paths, journal, db); err != nil {
-		return 0, wrapAppError("transaction_failed", "prune profile history", err)
+		return 0, apperrors.Wrap("transaction_failed", "prune profile history", err)
 	}
 	return len(changes), nil
 }
 
-func rollbackProfileWithPlan(paths AppPaths, name, id string, onPlan func([]PackageTransactionItem)) error {
-	if err := ensureConfiguration(paths); err != nil {
+func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan func([]domain.PackageTransactionItem), commit CommitFunc, planChanges PlanChangesFunc) error {
+	if commit == nil {
+		return apperrors.New("invalid_config", "profile commit hook is unavailable")
+	}
+	if err := EnsureConfiguration(paths); err != nil {
 		return err
 	}
-	filename, err := profileFilename(name)
+	filename, err := ProfileFilename(name)
 	if err != nil {
 		return err
 	}
-	gens, currentID, listErr := listProfileGenerations(paths, name)
+	gens, currentID, listErr := ListProfileGenerations(paths, name)
 	if listErr != nil {
 		return listErr
 	}
@@ -348,70 +373,70 @@ func rollbackProfileWithPlan(paths AppPaths, name, id string, onPlan func([]Pack
 	if err := store.ValidateProfileGeneration(paths, generation, db); err != nil {
 		return err
 	}
-	settings, err := loadNamedSettings(paths, name)
+	settings, err := LoadNamedSettings(paths, name)
 	if err != nil {
 		return err
 	}
-	active, err := loadSettings(paths)
+	active, err := LoadSettings(paths)
 	if err != nil {
 		return err
 	}
-	plan := newPackagePlan()
-	plan.Resolved = make(map[string]InstalledPackage, len(generation.Closure))
-	plan.Frozen = generation.Frozen
-	plan.ActivateGeneration = generation.ID
+	plan := CommitPlan{Resolved: make(map[string]domain.InstalledPackage, len(generation.Closure)), Frozen: generation.Frozen, ActivateGeneration: generation.ID}
 	for name, artifactID := range generation.Closure {
 		pkg, exists := db.Artifacts[artifactID]
 		if !exists {
-			return appError("invalid_database", "generation references a missing Store artifact: "+artifactID)
+			return apperrors.New("invalid_database", "generation references a missing Store artifact: "+artifactID)
 		}
-		pkg.Frozen = versionsEqual(generation.Frozen[name], pkg.Version)
-		plan.Resolved[normalizePackageName(name)] = pkg
+		pkg.Frozen = pkgversion.Equal(generation.Frozen[name], pkg.Version)
+		plan.Resolved[pkgversion.NormalizePackageName(name)] = pkg
 	}
-	newSettings := cloneSettings(settings)
+	newSettings := CloneSettings(settings)
 	newSettings.Enabled = append([]string{}, generation.Enabled...)
 	newActive := active
 	if active.ProfileName == filename {
-		newActive = cloneSettings(newSettings)
+		newActive = CloneSettings(newSettings)
 	}
 	if onPlan != nil {
+		if planChanges == nil {
+			return apperrors.New("invalid_config", "profile plan changes hook is unavailable")
+		}
 		current := store.PackagesForProfile(db, filename)
-		changes := packagePlanChanges(paths, current, plan)
+		changes := planChanges(paths, current, plan.Resolved)
 		for key, pkg := range current {
 			if _, retained := plan.Resolved[key]; !retained {
-				changes = append(changes, PackageTransactionItem{Package: pkg, Action: "Remove"})
+				changes = append(changes, domain.PackageTransactionItem{Package: pkg, Action: "Remove"})
 			}
 		}
 		onPlan(changes)
 	}
-	return commitPackagePlan(paths, db, plan, settings, newSettings, active, newActive, false)
+	return commit(paths, db, plan, settings, newSettings, active, newActive, false)
 }
 
-func removeProfile(paths AppPaths, name string) error {
-	if err := ensureConfiguration(paths); err != nil {
+func RemoveProfile(paths platform.AppPaths, name string) error {
+	if err := EnsureConfiguration(paths); err != nil {
 		return err
 	}
-	filename, err := profileFilename(name)
+	filename, err := ProfileFilename(name)
 	if err != nil {
 		return err
 	}
-	path, err := profilePath(paths, filename)
+	path, err := ProfilePath(paths, filename)
 	if err != nil {
 		return err
 	}
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return appError("profile_not_found", name)
+		return apperrors.New("profile_not_found", name)
 	}
 	if err != nil {
-		return appError("io_error", err.Error())
+		return apperrors.New("io_error", err.Error())
 	}
 	if !info.Mode().IsRegular() {
-		return appError("invalid_config", "profile is not a regular file")
+		return apperrors.New("invalid_config", "profile is not a regular file")
 	}
-	profiles, err := listProfileFilenames(paths)
+	profiles, err := ListProfileFilenames(paths)
 	if err != nil {
-		return appError("io_error", err.Error())
+		return apperrors.New("io_error", err.Error())
 	}
 	remaining := make([]string, 0, len(profiles)-1)
 	for _, candidate := range profiles {
@@ -419,11 +444,11 @@ func removeProfile(paths AppPaths, name string) error {
 			remaining = append(remaining, candidate)
 		}
 	}
-	defaultProfile, err := readProfileLock(paths)
+	defaultProfile, err := ReadProfileLock(paths)
 	if err != nil {
 		return err
 	}
-	currentProfile, err := readCurrentProfile(paths)
+	currentProfile, err := ReadCurrentProfile(paths)
 	if err != nil {
 		return err
 	}
@@ -446,22 +471,22 @@ func removeProfile(paths AppPaths, name string) error {
 	if err != nil {
 		return err
 	}
-	active, err := loadProfileSettings(paths, currentProfile)
+	active, err := LoadProfileSettings(paths, currentProfile)
 	if err != nil {
 		return err
 	}
-	var next Settings
+	var next domain.Settings
 	if newCurrent != "" {
-		next, err = loadProfileSettings(paths, newCurrent)
+		next, err = LoadProfileSettings(paths, newCurrent)
 		if err != nil {
 			return err
 		}
 	} else {
-		channels, _, channelErr := readChannels(paths.Channels)
+		channels, _, channelErr := ReadChannels(paths.Channels)
 		if channelErr != nil {
 			return channelErr
 		}
-		next = Settings{Channels: channels, Enabled: []string{}}
+		next = domain.Settings{Channels: channels, Enabled: []string{}}
 	}
 	if currentProfile == filename && next.ProfileName != "" {
 		if err := store.EnsureProfileClosure(paths, &db, next); err != nil {
@@ -476,12 +501,12 @@ func removeProfile(paths AppPaths, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureDirectory(paths.Staging, 0o755); err != nil {
-		return wrapAppError("io_error", "prepare profile removal transaction", err)
+	if err := platform.EnsureDirectory(paths.Staging, 0o755); err != nil {
+		return apperrors.Wrap("io_error", "prepare profile removal transaction", err)
 	}
 	stageRoot, err := os.MkdirTemp(paths.Staging, "txn-profile-remove-")
 	if err != nil {
-		return wrapAppError("io_error", "prepare profile removal transaction", err)
+		return apperrors.Wrap("io_error", "prepare profile removal transaction", err)
 	}
 	cleanupStage := func() { _ = os.RemoveAll(stageRoot) }
 	files := make([]transaction.FileChange, 0, 5)
@@ -501,7 +526,7 @@ func removeProfile(paths AppPaths, name string) error {
 		for _, entry := range entries {
 			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".json") {
 				cleanupStage()
-				return appError("invalid_database", "profile generation directory contains an unsupported entry")
+				return apperrors.New("invalid_database", "profile generation directory contains an unsupported entry")
 			}
 			change, changeErr := transaction.CaptureFileChange(filepath.Join(generationDir, entry.Name()), nil, 0o644, true)
 			if changeErr != nil {
@@ -512,7 +537,7 @@ func removeProfile(paths AppPaths, name string) error {
 		}
 	} else if !os.IsNotExist(readErr) {
 		cleanupStage()
-		return wrapAppError("io_error", "list profile generation files", readErr)
+		return apperrors.Wrap("io_error", "list profile generation files", readErr)
 	}
 	if pointer, pointerErr := profilefiles.PointerPath(paths.Profiles, filename); pointerErr == nil {
 		change, changeErr := transaction.CaptureFileChange(pointer, nil, 0o600, true)
@@ -558,14 +583,14 @@ func removeProfile(paths AppPaths, name string) error {
 	exists, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		cleanupStage()
-		return wrapAppError("io_error", "save profile removal recovery data", err)
+		return apperrors.Wrap("io_error", "save profile removal recovery data", err)
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Links: links, Files: files}
 	if err := transaction.Apply(paths, journal, newDB); err != nil {
-		return wrapAppError("transaction_failed", "remove profile", err)
+		return apperrors.Wrap("transaction_failed", "remove profile", err)
 	}
 	_ = os.Remove(generationDir)
 	_ = os.Remove(filepath.Dir(generationDir))
-	syncDirectory(paths.Profiles)
+	platform.SyncDirectory(paths.Profiles)
 	return nil
 }

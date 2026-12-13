@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
@@ -81,7 +82,7 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 		requestByName[key] = request
 		requests = append(requests, request)
 	}
-	settings, err := loadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
+	settings, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -92,11 +93,11 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 			}
 		}
 	}
-	active, err := loadSettingsWithOptions(paths, opts.DryRun)
+	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
 	if err != nil {
 		return err
 	}
-	newSettings := cloneSettings(settings)
+	newSettings := config.CloneSettings(settings)
 	db, err := store.LoadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
@@ -127,7 +128,7 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 		if !ok || !isValidVersion(root.Version) {
 			return appError("invalid_version", "resolver did not produce a concrete package version for "+request.Name)
 		}
-		if err := setEnabledPackage(&newSettings, request.Name, root.Version); err != nil {
+		if err := config.SetEnabledPackage(&newSettings, request.Name, root.Version); err != nil {
 			return err
 		}
 	}

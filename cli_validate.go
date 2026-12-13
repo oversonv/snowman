@@ -2,7 +2,9 @@ package snowman
 
 import (
 	"context"
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,7 +69,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 			if len(args) > 1 {
 				return reportError(ctx, appError("invalid_args", "--name can only be used with a single channel URL"))
 			}
-			if !channelNamePattern.MatchString(options.channelName) {
+			if !settingsformat.ValidChannelName(options.channelName) {
 				return reportError(ctx, appError("invalid_args", "invalid channel name"))
 			}
 		}
@@ -83,16 +85,16 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 			}
 			name := options.channelName
 			if name == "" {
-				name = deriveChannelName(value)
+				name = config.DeriveChannelName(value)
 			}
-			if !channelNamePattern.MatchString(name) || derivedNames[name] {
+			if !settingsformat.ValidChannelName(name) || derivedNames[name] {
 				return reportError(ctx, appError("invalid_args", "channel URL produces an invalid or duplicate channel name"))
 			}
 			derivedNames[name] = true
 		}
 	case "channel remove":
 		for _, value := range args {
-			if !channelNamePattern.MatchString(value) {
+			if !settingsformat.ValidChannelName(value) {
 				return reportError(ctx, appError("invalid_args", "invalid channel name"))
 			}
 		}
@@ -100,7 +102,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 		if len(args) > 0 && strings.TrimSpace(arg) == "" {
 			return reportError(ctx, appError("invalid_args", "invalid channel name"))
 		}
-		if arg != "" && !strings.EqualFold(arg, "all") && !channelNamePattern.MatchString(arg) {
+		if arg != "" && !strings.EqualFold(arg, "all") && !settingsformat.ValidChannelName(arg) {
 			return reportError(ctx, appError("invalid_args", "invalid channel name"))
 		}
 	case "profiles install", "profiles remove", "profiles update", "profiles use", "profiles switch", "profiles default", "profiles prune", "profiles generations", "profiles rollback":
@@ -108,7 +110,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 			return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 		}
 		if arg != "" {
-			if !profileNamePattern.MatchString(strings.TrimSpace(arg)) {
+			if _, err := profilefiles.Filename(arg); err != nil {
 				return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 			}
 		}

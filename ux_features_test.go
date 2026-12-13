@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"context"
+	"github.com/oversonv/snowman/internal/config"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -114,7 +115,7 @@ func TestDryRunInstallMakesNoChanges(t *testing.T) {
 	t.Setenv("HOME", home)
 	paths := pathsForHome(home)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 
@@ -128,7 +129,7 @@ func TestDryRunInstallMakesNoChanges(t *testing.T) {
 		t.Fatalf("expected dry-run notice in output, got: %s", stdout)
 	}
 
-	reloaded, err := loadSettings(paths)
+	reloaded, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestStoreGCAndDoctorCLI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	paths := pathsForHome(home)
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	orphan := filepath.Join(paths.Store, "orphan-pkg-1.0")
@@ -178,7 +179,7 @@ func TestDryRunDoesNotDownloadDeb(t *testing.T) {
 	t.Setenv("HOME", home)
 	paths := pathsForHome(home)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 
@@ -233,7 +234,7 @@ func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	paths := pathsForHome(home)
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if code := runCLI(context.Background(), []string{"-y", "install", "main#hello#latest"}); code != 0 {

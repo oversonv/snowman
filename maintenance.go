@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"os/exec"
@@ -152,13 +153,13 @@ func collectStoreGC(paths AppPaths, db Database, dryRun bool) (storeGCReport, er
 			referenced[artifactID] = true
 		}
 	}
-	profiles, err := listProfileFilenames(paths)
+	profiles, err := config.ListProfileFilenames(paths)
 	if err != nil {
 		return storeGCReport{}, wrapAppError("io_error", "list profiles for Store garbage collection", err)
 	}
 	for _, profile := range profiles {
 		name := strings.TrimSuffix(profile, ".toml")
-		generations, _, err := listProfileGenerations(paths, name)
+		generations, _, err := config.ListProfileGenerations(paths, name)
 		if err != nil {
 			return storeGCReport{}, err
 		}

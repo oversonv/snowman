@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
@@ -17,14 +19,14 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 	if err := os.MkdirAll(paths.Store, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	profilePath, err := profilePath(paths, "default.toml")
+	profilePath, err := config.ProfilePath(paths, "default.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(profilePath, []byte(encodeProfileTOML([]string{"demo#1.0.0", "tool#1.0.0"})), 0o644); err != nil {
+	if err := os.WriteFile(profilePath, []byte(settingsformat.EncodeProfileTOML([]string{"demo#1.0.0", "tool#1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	demo := writeIntegrityFixturePackage(t, paths, "demo")

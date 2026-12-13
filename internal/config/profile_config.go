@@ -1,0 +1,265 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
+	"github.com/oversonv/snowman/internal/store"
+	pkgversion "github.com/oversonv/snowman/internal/version"
+)
+
+func reportWarning(message string) {
+	if stderrColorsEnabled() {
+		_, _ = os.Stderr.WriteString("\033[33mwarning\033[0m: " + message + "\n")
+		return
+	}
+	_, _ = os.Stderr.WriteString("warning: " + message + "\n")
+}
+
+func stderrColorsEnabled() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	info, err := os.Stderr.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func ProfileFilename(name string) (string, error) {
+	return profilefiles.Filename(name)
+}
+
+func ProfilePath(paths platform.AppPaths, filename string) (string, error) {
+	if filename == "profiles.lock" || filepath.Base(filename) != filename || !strings.HasSuffix(filename, ".toml") {
+		return "", apperrors.New("invalid_config", "invalid profile filename")
+	}
+	name := strings.TrimSuffix(filename, ".toml")
+	valid, err := ProfileFilename(name)
+	if err != nil || valid != filename {
+		return "", apperrors.New("invalid_config", "invalid profile filename")
+	}
+	path := filepath.Join(paths.Profiles, filename)
+	if !platform.PathWithin(paths.Profiles, path) {
+		return "", apperrors.New("invalid_config", "profile path is outside the profiles directory")
+	}
+	return path, nil
+}
+
+func ReadOptionalProfileLock(paths platform.AppPaths) (string, bool, error) {
+	info, err := os.Lstat(paths.ProfilesLock)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, apperrors.New("io_error", err.Error())
+	}
+	if !info.Mode().IsRegular() {
+		return "", true, apperrors.New("invalid_config", "profiles.lock must be a regular file")
+	}
+	raw, err := os.ReadFile(paths.ProfilesLock)
+	if err != nil {
+		return "", false, apperrors.New("io_error", err.Error())
+	}
+	filename := strings.TrimSpace(string(raw))
+	if _, err := ProfilePath(paths, filename); err != nil {
+		return "", true, apperrors.New("invalid_config", "profiles.lock contains an invalid profile filename")
+	}
+	return filename, true, nil
+}
+
+func ReadProfileLock(paths platform.AppPaths) (string, error) {
+	filename, exists, err := ReadOptionalProfileLock(paths)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", apperrors.New("invalid_config", "profiles.lock is missing")
+	}
+	info, err := os.Lstat(filepath.Join(paths.Profiles, filename))
+	if err != nil || !info.Mode().IsRegular() {
+		return "", apperrors.New("invalid_config", "profiles.lock references a missing profile: "+filename)
+	}
+	return filename, nil
+}
+
+func ReadCurrentProfile(paths platform.AppPaths) (string, error) {
+	info, err := os.Lstat(paths.CurrentProfile)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", apperrors.New("invalid_config", "current profile marker must be a regular file")
+	}
+	raw, err := os.ReadFile(paths.CurrentProfile)
+	if err != nil {
+		return "", err
+	}
+	filename := strings.TrimSpace(string(raw))
+	if _, err := ProfilePath(paths, filename); err != nil {
+		return "", apperrors.New("invalid_config", "current profile marker contains an invalid filename")
+	}
+	info, err = os.Lstat(filepath.Join(paths.Profiles, filename))
+	if err != nil || !info.Mode().IsRegular() {
+		return "", apperrors.New("invalid_config", "current profile does not exist: "+filename)
+	}
+	return filename, nil
+}
+
+func LoadProfileSettings(paths platform.AppPaths, filename string) (domain.Settings, error) {
+	path, err := ProfilePath(paths, filename)
+	if err != nil {
+		return domain.Settings{}, err
+	}
+	channels, exists, err := ReadChannels(paths.Channels)
+	if err != nil {
+		return domain.Settings{}, err
+	}
+	if !exists {
+		return domain.Settings{}, apperrors.New("invalid_config", "channels.json is missing")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return domain.Settings{}, apperrors.New("invalid_config", "profile must be a regular file: "+filename)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return domain.Settings{}, apperrors.New("invalid_config", "profile cannot be read: "+filename)
+	}
+	enabled, err := settingsformat.ParseProfileTOML(string(raw))
+	if err != nil {
+		return domain.Settings{}, apperrors.New("invalid_config", filename+": "+err.Error())
+	}
+	warnConflictingProfilePackages(filename, enabled)
+	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}
+	settings.GenerationID, err = profilefiles.ReadCurrent(paths.Profiles, filename)
+	if err != nil {
+		return domain.Settings{}, err
+	}
+	originalEnabled := append([]string(nil), settings.Enabled...)
+	if err := settingsformat.NormalizeSettings(&settings); err != nil {
+		return domain.Settings{}, err
+	}
+	settings.EnabledNeedsNormalization = !store.SameStrings(originalEnabled, settings.Enabled)
+	return settings, nil
+}
+
+func warnConflictingProfilePackages(profile string, enabled []string) {
+	packageNames := map[string]string{}
+	versionsByPackage := map[string][]string{}
+	duplicatesByPackage := map[string][]string{}
+	for _, spec := range enabled {
+		name, version, err := pkgversion.ParseStoredPackageVersion(spec)
+		if err != nil {
+			continue
+		}
+		key := pkgversion.NormalizePackageName(name)
+		if _, exists := packageNames[key]; !exists {
+			packageNames[key] = name
+		}
+		seenVersion := false
+		for _, previous := range versionsByPackage[key] {
+			if pkgversion.Equal(previous, version) {
+				seenVersion = true
+				duplicateWarned := false
+				for _, duplicate := range duplicatesByPackage[key] {
+					if pkgversion.Equal(duplicate, previous) {
+						duplicateWarned = true
+						break
+					}
+				}
+				if !duplicateWarned {
+					duplicatesByPackage[key] = append(duplicatesByPackage[key], previous)
+				}
+				break
+			}
+		}
+		if !seenVersion {
+			versionsByPackage[key] = append(versionsByPackage[key], version)
+		}
+	}
+
+	keys := make([]string, 0, len(versionsByPackage))
+	for key := range versionsByPackage {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		versions := versionsByPackage[key]
+		if len(versions) > 1 {
+			sort.Slice(versions, func(i, j int) bool {
+				comparison, err := pkgversion.Compare(versions[i], versions[j])
+				return err == nil && comparison < 0
+			})
+			older := make([]string, 0, len(versions)-1)
+			for _, version := range versions[:len(versions)-1] {
+				older = append(older, pkgversion.FormatPackageVersion(packageNames[key], version))
+			}
+			newer := pkgversion.FormatPackageVersion(packageNames[key], versions[len(versions)-1])
+			reportWarning(fmt.Sprintf("profile %s contains conflicting versions for %s: %s; newer version %s takes priority", profile, packageNames[key], strings.Join(older, ", "), newer))
+		}
+		for _, version := range duplicatesByPackage[key] {
+			reportWarning(fmt.Sprintf("profile %s repeats %s; duplicate entry will be ignored", profile, pkgversion.FormatPackageVersion(packageNames[key], version)))
+		}
+	}
+}
+
+func WriteProfile(paths platform.AppPaths, filename string, enabled []string) error {
+	path, err := ProfilePath(paths, filename)
+	if err != nil {
+		return err
+	}
+	settings := domain.Settings{Channels: []domain.Channel{}, Enabled: enabled}
+	if err := settingsformat.NormalizeSettings(&settings); err != nil {
+		return err
+	}
+	return platform.AtomicWriteFile(path, []byte(settingsformat.EncodeProfileTOML(settings.Enabled)), 0o644)
+}
+
+func writeProfileLock(paths platform.AppPaths, filename string) error {
+	if _, err := ProfilePath(paths, filename); err != nil {
+		return err
+	}
+	return platform.AtomicWriteFile(paths.ProfilesLock, []byte(filename+"\n"), 0o600)
+}
+
+func ListProfileFilenames(paths platform.AppPaths) ([]string, error) {
+	entries, err := os.ReadDir(paths.Profiles)
+	if err != nil {
+		return nil, err
+	}
+	filenames := []string{}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".toml") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+			if _, err := ProfilePath(paths, entry.Name()); err == nil {
+				filenames = append(filenames, entry.Name())
+			}
+		}
+	}
+	sort.Strings(filenames)
+	return filenames, nil
+}
+
+func newestProfile(paths platform.AppPaths, filenames []string) string {
+	newest := filenames[0]
+	newestInfo, _ := os.Stat(filepath.Join(paths.Profiles, newest))
+	for _, filename := range filenames[1:] {
+		info, err := os.Stat(filepath.Join(paths.Profiles, filename))
+		if err != nil {
+			continue
+		}
+		if newestInfo == nil || info.ModTime().After(newestInfo.ModTime()) || info.ModTime().Equal(newestInfo.ModTime()) && filename < newest {
+			newest, newestInfo = filename, info
+		}
+	}
+	return newest
+}

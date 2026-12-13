@@ -1,35 +1,23 @@
-package snowman
+package config
 
 import (
 	"net/url"
-	"regexp"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/domain"
+	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/settingsformat"
+	pkgversion "github.com/oversonv/snowman/internal/version"
 )
 
-var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-
-func normalizeSettings(settings *Settings) error {
-	return settingsformat.NormalizeSettings(settings)
-}
-
-func saveSettings(path string, settings Settings) error {
-	if err := normalizeSettings(&settings); err != nil {
+func SaveSettings(path string, settings domain.Settings) error {
+	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		return err
 	}
-	return atomicWriteFile(path, []byte(encodeSettingsTOML(settings)), 0o644)
+	return platform.AtomicWriteFile(path, []byte(settingsformat.EncodeSettingsTOML(settings)), 0o644)
 }
 
-func encodeSettingsTOML(settings Settings) string {
-	return settingsformat.EncodeSettingsTOML(settings)
-}
-
-func parseSettingsTOML(input string) (Settings, error) {
-	return settingsformat.ParseSettingsTOML(input)
-}
-
-func deriveChannelName(repoURL string) string {
+func DeriveChannelName(repoURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(repoURL))
 	if err == nil && (strings.EqualFold(parsed.Hostname(), "pypi.org") || strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".pypi.org")) {
 		return "pypi"
@@ -60,18 +48,18 @@ func mergeProfileEnabled(primary, legacy []string) []string {
 	merged := append([]string(nil), primary...)
 	seen := map[string]bool{}
 	for _, spec := range primary {
-		name, _, err := parseStoredPackageVersion(spec)
+		name, _, err := pkgversion.ParseStoredPackageVersion(spec)
 		if err == nil {
-			seen[normalizePackageName(name)] = true
+			seen[pkgversion.NormalizePackageName(name)] = true
 		}
 	}
 	for _, spec := range legacy {
-		name, _, err := parseStoredPackageVersion(spec)
-		if err != nil || seen[normalizePackageName(name)] {
+		name, _, err := pkgversion.ParseStoredPackageVersion(spec)
+		if err != nil || seen[pkgversion.NormalizePackageName(name)] {
 			continue
 		}
 		merged = append(merged, spec)
-		seen[normalizePackageName(name)] = true
+		seen[pkgversion.NormalizePackageName(name)] = true
 	}
 	return merged
 }

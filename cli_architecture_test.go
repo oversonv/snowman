@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -31,7 +32,7 @@ func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 	}))
 	defer server.Close()
 	paths := pathsForHome(home)
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshotTestTree(t, paths.Root)
@@ -93,7 +94,7 @@ func TestChannelNotFoundIsSeparatedFromRepositoryLookup(t *testing.T) {
 	}))
 	defer server.Close()
 	paths := pathsForHome(home)
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
@@ -168,7 +169,7 @@ func TestProfileFlagSelectsReadOnlyTarget(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	paths := pathsForHome(home)
-	if err := installProfile(paths, "work"); err != nil {
+	if err := config.InstallProfile(paths, "work"); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshotTestTree(t, paths.Root)

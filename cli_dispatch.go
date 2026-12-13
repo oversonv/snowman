@@ -3,6 +3,7 @@ package snowman
 import (
 	"context"
 	"fmt"
+	"github.com/oversonv/snowman/internal/config"
 	"os"
 	"runtime"
 	"strconv"
@@ -17,18 +18,18 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 	}
 	switch command {
 	case "channel install":
-		if err := channelInstallManyWithOptions(paths, args, keyring, channelName); err != nil {
+		if err := config.ChannelInstallManyWithOptions(paths, args, keyring, channelName); err != nil {
 			return reportError(ctx, err)
 		}
 		for _, repoURL := range args {
 			name := strings.TrimSpace(channelName)
 			if name == "" {
-				name = deriveChannelName(repoURL)
+				name = config.DeriveChannelName(repoURL)
 			}
 			renderActionSuccess("Added channel", name, repoURL)
 		}
 	case "channel remove":
-		if err := channelRemoveMany(paths, args); err != nil {
+		if err := config.ChannelRemoveMany(paths, args); err != nil {
 			return reportError(ctx, err)
 		}
 		for _, name := range args {
@@ -102,17 +103,17 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			return reportError(ctx, err)
 		}
 	case "profiles install":
-		if err := installProfile(paths, arg); err != nil {
+		if err := config.InstallProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Created profile", arg, "")
 	case "profiles remove":
-		if err := removeProfile(paths, arg); err != nil {
+		if err := config.RemoveProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Removed profile", arg, "")
 	case "profiles default":
-		if err := setDefaultProfile(paths, arg); err != nil {
+		if err := config.SetDefaultProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Set default profile", arg, "")
@@ -121,11 +122,11 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		if len(args) > 1 {
 			keep, _ = strconv.Atoi(args[1])
 		}
-		removed, err := pruneProfileGenerations(paths, arg, keep)
+		removed, err := config.PruneProfileGenerations(paths, arg, keep)
 		if err != nil {
 			return reportError(ctx, err)
 		}
-		remaining, _, err := listProfileGenerations(paths, arg)
+		remaining, _, err := config.ListProfileGenerations(paths, arg)
 		if err != nil {
 			return reportError(ctx, err)
 		}
@@ -142,13 +143,13 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		var changes []PackageTransactionItem
 		var progress *operationProgress
 		operationStarted := time.Now()
-		err := rollbackProfileWithPlan(paths, arg, genID, func(resolved []PackageTransactionItem) {
+		err := config.RollbackProfileWithPlan(paths, arg, genID, func(resolved []PackageTransactionItem) {
 			changes = resolved
 			progress = startOperationProgress("Updates")
 			if progress == nil {
 				fmt.Printf("%s\n", uvDim("Restoring profile generation..."))
 			}
-		})
+		}, commitConfigPlan, configPlanChanges)
 		if progress != nil {
 			if err == nil {
 				progress.complete()
@@ -170,7 +171,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			renderActionSuccess("Restored profile", arg, targetLabel)
 		}
 	case "profiles use", "profiles switch":
-		if err := useProfile(paths, arg); err != nil {
+		if err := config.UseProfile(paths, arg, commitConfigPlan); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Loaded profile", arg, "")
@@ -237,9 +238,9 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		var updatedSettings Settings
 		var err error
 		if arg == "" {
-			updatedSettings, err = loadDefaultSettingsWithOptions(paths, execOpts.DryRun)
+			updatedSettings, err = config.LoadDefaultSettingsWithOptions(paths, execOpts.DryRun)
 		} else {
-			updatedSettings, err = loadNamedSettingsWithOptions(paths, arg, execOpts.DryRun)
+			updatedSettings, err = config.LoadNamedSettingsWithOptions(paths, arg, execOpts.DryRun)
 		}
 		if err != nil {
 			if progress != nil {
@@ -277,7 +278,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 		return dispatchChannelCommand(ctx, command, args, settings, paths, options.keyring, options.channelName, options.jsonOutput)
 	case "profiles":
 		if command == "profiles list" && options.jsonOutput {
-			profiles, defaultProf, currentProf, err := listProfilesWithOptions(paths, readOnly)
+			profiles, defaultProf, currentProf, err := config.ListProfilesWithOptions(paths, readOnly)
 			if err != nil {
 				return reportError(ctx, err)
 			}
@@ -291,7 +292,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			return 0
 		}
 		if command == "profiles generations" && options.jsonOutput {
-			gens, currentGen, err := listProfileGenerations(paths, arg)
+			gens, currentGen, err := config.ListProfileGenerations(paths, arg)
 			if err != nil {
 				return reportError(ctx, err)
 			}

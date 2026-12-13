@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
@@ -126,7 +127,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env remove":
 		resolvedArgs := append([]string(nil), args...)
 		name, version, _ := parseRemoveSpec(arg)
-		if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
+		if targetProfile, profileErr := config.LoadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
 			profilePkgs := store.PackagesForProfile(db, targetProfile.ProfileName)
 			for idx, spec := range resolvedArgs {
 				rName, rVer, rErr := parseRemoveSpec(spec)
@@ -177,7 +178,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if len(packages) == 0 {
 			if len(args) == 1 {
 				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
-				if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
+				if targetProfile, profileErr := config.LoadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
 					if why, whyErr := inspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
 						fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), uvText(strings.Join(why.DeclaredBy, ", ")))
 					}
@@ -199,7 +200,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			fmt.Print(removeOut.String())
 		}
 	case "env list":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -226,7 +227,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			return reportError(cliCtx, err)
 		}
 		if version == "" {
-			if targetProfile, err := loadEnvironmentSettings(paths, profile); err == nil {
+			if targetProfile, err := config.LoadEnvironmentSettings(paths, profile); err == nil {
 				if curDB, err := store.LoadDatabase(paths.Database); err == nil {
 					if pkg, ok := store.PackagesForProfile(curDB, targetProfile.ProfileName)[normalizePackageName(name)]; ok {
 						version = pkg.Version
@@ -240,7 +241,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderSimpleSuccess(verb, name, version)
 	case "env frozen":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -332,7 +333,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			fmt.Print(updateOut.String())
 		}
 	case "env shellenv":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -346,7 +347,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		fmt.Print(script)
 	case "env search":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, readOnly)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, readOnly)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -377,7 +378,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if specErr != nil {
 			return reportError(cliCtx, specErr)
 		}
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -405,7 +406,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderPackageInfo(info)
 	case "env files":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -421,7 +422,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderPackageFilesReport(report)
 	case "env owns":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -437,7 +438,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderPackageOwnerMatches(matches)
 	case "env why", "env rdepends":
-		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}

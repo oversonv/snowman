@@ -22,12 +22,14 @@ import (
 	"time"
 
 	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/settingsformat"
 )
 
 func currentProfileDatabase(t *testing.T, paths AppPaths, db Database) Database {
 	t.Helper()
-	settings, err := loadSettings(paths)
+	settings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatalf("load current profile: %v", err)
 	}
@@ -90,11 +92,11 @@ enabled = [
   "tool#2.0.0",
 ]
 `
-	settings, err := parseSettingsTOML(input)
+	settings, err := settingsformat.ParseSettingsTOML(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := normalizeSettings(&settings); err != nil {
+	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		t.Fatal(err)
 	}
 	if len(settings.Channels) != 1 || settings.Channels[0].Name != "main" {
@@ -103,8 +105,8 @@ enabled = [
 	if len(settings.Enabled) != 2 || settings.Enabled[0] != "demo#1.10.0" || settings.Enabled[1] != "tool#2.0.0" {
 		t.Fatalf("unexpected enabled list: %#v", settings.Enabled)
 	}
-	encoded := encodeSettingsTOML(settings)
-	again, err := parseSettingsTOML(encoded)
+	encoded := settingsformat.EncodeSettingsTOML(settings)
+	again, err := settingsformat.ParseSettingsTOML(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +120,7 @@ func TestSettingsPreferNewerConflictingEnabledVersion(t *testing.T) {
 		Channels: []Channel{{Name: "main", URL: "https://example.org/repo"}},
 		Enabled:  []string{"neofetch#1.0.0", "Neofetch#2.0.0"},
 	}
-	if err := normalizeSettings(&settings); err != nil {
+	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		t.Fatalf("normalize conflicting versions: %v", err)
 	}
 	if len(settings.Enabled) != 1 || settings.Enabled[0] != "neofetch#2.0.0" {
@@ -129,23 +131,23 @@ func TestSettingsPreferNewerConflictingEnabledVersion(t *testing.T) {
 func TestProfileLoadWarnsForConflictingAndDuplicateEnabledVersions(t *testing.T) {
 	paths := pathsForHome(t.TempDir())
 	for _, profile := range []string{"conflict", "duplicate"} {
-		if err := installProfile(paths, profile); err != nil {
+		if err := config.InstallProfile(paths, profile); err != nil {
 			t.Fatalf("install profile %s: %v", profile, err)
 		}
 	}
 
-	conflictPath, err := profilePath(paths, "conflict.toml")
+	conflictPath, err := config.ProfilePath(paths, "conflict.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(conflictPath, []byte(encodeProfileTOML([]string{"python#3.14", "python#3.15"})), 0o644); err != nil {
+	if err := os.WriteFile(conflictPath, []byte(settingsformat.EncodeProfileTOML([]string{"python#3.14", "python#3.15"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	duplicatePath, err := profilePath(paths, "duplicate.toml")
+	duplicatePath, err := config.ProfilePath(paths, "duplicate.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(duplicatePath, []byte(encodeProfileTOML([]string{"python#3.14", "python#3.14"})), 0o644); err != nil {
+	if err := os.WriteFile(duplicatePath, []byte(settingsformat.EncodeProfileTOML([]string{"python#3.14", "python#3.14"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,7 +160,7 @@ func TestProfileLoadWarnsForConflictingAndDuplicateEnabledVersions(t *testing.T)
 		}
 		previousStderr := os.Stderr
 		os.Stderr = stderrFile
-		settings, loadErr := loadProfileSettings(paths, filename)
+		settings, loadErr := config.LoadProfileSettings(paths, filename)
 		os.Stderr = previousStderr
 		if closeErr := stderrFile.Close(); closeErr != nil {
 			t.Fatal(closeErr)
@@ -216,7 +218,7 @@ func TestLegacyChannelsMigrationBootstrapsProfile(t *testing.T) {
 	if err := os.WriteFile(paths.Channels, legacy, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := loadSettings(paths)
+	settings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,10 +228,10 @@ func TestLegacyChannelsMigrationBootstrapsProfile(t *testing.T) {
 	if _, err := os.Stat(paths.Settings); !os.IsNotExist(err) {
 		t.Fatalf("legacy settings file should not be recreated: %v", err)
 	}
-	if _, exists, err := readChannels(paths.Channels); err != nil || !exists {
+	if _, exists, err := config.ReadChannels(paths.Channels); err != nil || !exists {
 		t.Fatalf("channel data was not retained: exists=%t err=%v", exists, err)
 	}
-	if _, err := readProfileLock(paths); err != nil {
+	if _, err := config.ReadProfileLock(paths); err != nil {
 		t.Fatalf("default profile was not bootstrapped: %v", err)
 	}
 }
@@ -258,7 +260,7 @@ func TestDependencyAlternativeFailureDoesNotLeakPartialPlan(t *testing.T) {
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#app#1.0.0"); err != nil {
@@ -286,7 +288,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#demo#2.0.0"); err != nil {
@@ -321,7 +323,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	}
 	linkPath := filepath.Join(paths.Bin, "demo")
 	linkTarget, err := os.Readlink(linkPath)
-	profile, profileErr := loadSettings(paths)
+	profile, profileErr := config.LoadSettings(paths)
 	if profileErr != nil {
 		t.Fatal(profileErr)
 	}
@@ -365,23 +367,23 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := setFreeze(paths, "demo#2.0.0", true); err != nil {
 		t.Fatal(err)
 	}
-	activeProfile, err := loadSettings(paths)
+	activeProfile, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(encodeProfileTOML([]string{"child#1.0.0", "demo#1.0.0"})), 0o644); err != nil {
+	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(settingsformat.EncodeProfileTOML([]string{"child#1.0.0", "demo#1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := setUpdate(paths); err == nil {
 		t.Fatal("set update must respect freeze")
 	}
-	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(encodeProfileTOML(activeProfile.Enabled)), 0o644); err != nil {
+	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(settingsformat.EncodeProfileTOML(activeProfile.Enabled)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := setFreeze(paths, "demo#2.0.0", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(encodeProfileTOML([]string{"child#1.0.0", "demo#1.0.0"})), 0o644); err != nil {
+	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(settingsformat.EncodeProfileTOML([]string{"child#1.0.0", "demo#1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := setUpdate(paths); err != nil {
@@ -748,7 +750,7 @@ func TestLegacyChannelsMigrationDoesNotOverwriteCorruptFile(t *testing.T) {
 	if err := os.WriteFile(paths.Channels, legacy, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadSettings(paths); err == nil {
+	if _, err := config.LoadSettings(paths); err == nil {
 		t.Fatal("corrupted legacy configuration should be rejected")
 	}
 	if _, err := os.Stat(paths.Settings); !os.IsNotExist(err) {
@@ -818,11 +820,11 @@ func TestLoadSettingsMigratesLegacyPlaceholder(t *testing.T) {
 	if err := os.WriteFile(paths.Settings, []byte("enabled = true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := loadSettings(paths)
+	settings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatalf("legacy placeholder should migrate: %v", err)
 	}
-	expectedDefaults := defaultSettings()
+	expectedDefaults := settingsformat.DefaultSettings()
 	for i := range expectedDefaults.Channels {
 		expectedDefaults.Channels[i] = defaultAPTChannel(expectedDefaults.Channels[i])
 	}
@@ -841,7 +843,7 @@ func TestLoadSettingsMigratesLegacyPlaceholder(t *testing.T) {
 	if err != nil || string(archived) != "enabled = true\n" {
 		t.Fatalf("legacy placeholder was not preserved in its migration archive: %q err=%v", archived, err)
 	}
-	if _, exists, err := readChannels(paths.Channels); err != nil || !exists {
+	if _, exists, err := config.ReadChannels(paths.Channels); err != nil || !exists {
 		t.Fatalf("platform default channels were not persisted: exists=%t err=%v", exists, err)
 	}
 	if _, err := os.Lstat(paths.Settings); !os.IsNotExist(err) {
@@ -868,17 +870,17 @@ func TestCLIValidatesInstallSpecBeforeLoadingSettings(t *testing.T) {
 
 func TestProfileLegacyEnabledSyntaxIsNormalized(t *testing.T) {
 	paths := pathsForHome(t.TempDir())
-	if err := installProfile(paths, "legacy"); err != nil {
+	if err := config.InstallProfile(paths, "legacy"); err != nil {
 		t.Fatal(err)
 	}
-	path, err := profilePath(paths, "legacy.toml")
+	path, err := config.ProfilePath(paths, "legacy.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("[profile]\nenabled = ['neofetch==7.1.0-1']\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := loadNamedSettings(paths, "legacy")
+	settings, err := config.LoadNamedSettings(paths, "legacy")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,7 +895,7 @@ func TestEnvInstallMissingPackageDoesNotStartResolverProgress(t *testing.T) {
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "termux", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	resolveStarted := false
@@ -921,13 +923,13 @@ func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#neofetch#latest"); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := loadSettings(paths)
+	settings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,13 +972,13 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	t.Setenv("HOME", filepath.Dir(paths.Root))
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if code := runCLI(context.Background(), []string{"env", "install", "main#figlet#2.2.5-3", "main#eza#latest"}); code != 0 {
 		t.Fatalf("multi-package install failed with exit code %d", code)
 	}
-	settings, err := loadSettings(paths)
+	settings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -986,7 +988,7 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 	if code := runCLI(context.Background(), []string{"env", "remove", "figlet#latest", "eza#latest"}); code != 0 {
 		t.Fatalf("multi-package remove failed with exit code %d", code)
 	}
-	settings, err = loadSettings(paths)
+	settings, err = config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -998,20 +1000,20 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 func TestChannelMultiInstallAndRemoveAreAtomic(t *testing.T) {
 	paths := pathsForHome(t.TempDir())
 	initial := Settings{Channels: []Channel{{Name: "base", URL: "https://example.org/base"}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, initial); err != nil {
+	if err := config.SaveSettings(paths.Settings, initial); err != nil {
 		t.Fatal(err)
 	}
-	baseline, err := loadSettings(paths)
+	baseline, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Different URLs may derive the same channel name. Reject the whole request.
-	err = channelInstallMany(paths, []string{"https://github.com/one/shared", "https://gitlab.com/two/shared"})
+	err = config.ChannelInstallMany(paths, []string{"https://github.com/one/shared", "https://gitlab.com/two/shared"})
 	if err == nil {
 		t.Fatal("expected derived-name collision to fail")
 	}
-	settings, err := loadSettings(paths)
+	settings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1024,10 +1026,10 @@ func TestChannelMultiInstallAndRemoveAreAtomic(t *testing.T) {
 		}
 	}
 
-	if err := channelInstallMany(paths, []string{"https://example.org/alpha", "https://example.org/beta", "https://example.org/alpha"}); err != nil {
+	if err := config.ChannelInstallMany(paths, []string{"https://example.org/alpha", "https://example.org/beta", "https://example.org/alpha"}); err != nil {
 		t.Fatalf("multi-install with repeated identical URL failed: %v", err)
 	}
-	settings, err = loadSettings(paths)
+	settings, err = config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1036,21 +1038,21 @@ func TestChannelMultiInstallAndRemoveAreAtomic(t *testing.T) {
 	}
 
 	// A missing name must prevent removal of every requested channel.
-	err = channelRemoveMany(paths, []string{"alpha", "missing"})
+	err = config.ChannelRemoveMany(paths, []string{"alpha", "missing"})
 	if err == nil {
 		t.Fatal("expected removal of missing channel to fail")
 	}
-	settings, err = loadSettings(paths)
+	settings, err = config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(settings.Channels) != len(baseline.Channels)+2 {
 		t.Fatalf("failed multi-remove partially changed channels: %#v", settings.Channels)
 	}
-	if err := channelRemoveMany(paths, []string{"alpha", "beta", "alpha"}); err != nil {
+	if err := config.ChannelRemoveMany(paths, []string{"alpha", "beta", "alpha"}); err != nil {
 		t.Fatalf("multi-remove failed: %v", err)
 	}
-	settings, err = loadSettings(paths)
+	settings, err = config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1073,13 +1075,13 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "termux", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "termux#python#3.14.0"); err != nil {
 		t.Fatalf("install old Python: %v", err)
 	}
-	oldSettings, err := loadSettings(paths)
+	oldSettings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1087,7 +1089,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	if err := envInstall(paths, "termux#python#3.15.2"); err != nil {
 		t.Fatalf("install new Python: %v", err)
 	}
-	current, err := loadSettings(paths)
+	current, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1132,13 +1134,13 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#beta#1.0.0"); err != nil {
 		t.Fatalf("install default profile fixture: %v", err)
 	}
-	if err := installProfile(paths, "work"); err != nil {
+	if err := config.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
 	if err := updateProfile(paths, "work", true); err != nil {
@@ -1147,11 +1149,11 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err := envInstall(paths, "main#alpha#1.0.0"); err != nil {
 		t.Fatalf("install into current work profile: %v", err)
 	}
-	current, err := loadSettings(paths)
+	current, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaultSettings, err := loadDefaultSettings(paths)
+	defaultSettings, err := config.LoadDefaultSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1164,11 +1166,11 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err := updateEnvironmentForProfileWithPlan(paths, "main#all#latest", "default", nil, nil); err != nil {
 		t.Fatalf("update inactive default profile explicitly: %v", err)
 	}
-	current, err = loadSettings(paths)
+	current, err = config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaultSettings, err = loadDefaultSettings(paths)
+	defaultSettings, err = config.LoadDefaultSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1194,14 +1196,14 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err := envRemoveForProfileWithProgress(paths, "beta#2.0.0", "default", nil, nil); err != nil {
 		t.Fatalf("remove package from inactive profile: %v", err)
 	}
-	defaultSettings, err = loadDefaultSettings(paths)
+	defaultSettings, err = config.LoadDefaultSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(defaultSettings.Enabled) != 0 {
 		t.Fatalf("remove did not clear target profile root: %#v", defaultSettings.Enabled)
 	}
-	current, err = loadSettings(paths)
+	current, err = config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1222,23 +1224,23 @@ func TestProfilesUpdateRepairsConflictingCurrentProfileRoots(t *testing.T) {
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	t.Setenv("HOME", filepath.Dir(paths.Root))
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#python#3.10.0"); err != nil {
 		t.Fatalf("install initial Python: %v", err)
 	}
-	profile, err := loadSettings(paths)
+	profile, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(profile.ProfilePath, []byte(encodeProfileTOML([]string{"python#3.10.0", "python#3.12.0"})), 0o644); err != nil {
+	if err := os.WriteFile(profile.ProfilePath, []byte(settingsformat.EncodeProfileTOML([]string{"python#3.10.0", "python#3.12.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if code := runCLI(context.Background(), []string{"profiles", "update"}); code != 0 {
 		t.Fatalf("profiles update failed to apply normalized conflicting roots: exit %d", code)
 	}
-	updated, err := loadSettings(paths)
+	updated, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1262,7 +1264,7 @@ func TestEnvInstallRepairsMissingStoreArtifact(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	paths := pathsForHome(home)
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if code := runCLI(context.Background(), []string{"env", "install", "main#demo#1.0.0"}); code != 0 {
@@ -1291,7 +1293,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1303,7 +1305,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	}
 	assertEnabled := func(want bool) {
 		t.Helper()
-		got, err := loadSettings(paths)
+		got, err := config.LoadSettings(paths)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1319,7 +1321,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 		path := filepath.Join(paths.Bin, "neofetch")
 		_, err := os.Lstat(path)
 		if want && err != nil {
-			settings, settingsErr := loadSettings(paths)
+			settings, settingsErr := config.LoadSettings(paths)
 			db, databaseErr := store.LoadDatabase(paths.Database)
 			launcher := ""
 			entrypoint := ""
@@ -1375,7 +1377,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	assertEnabled(false)
 	assertLink(false)
 	removedDir := currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir
-	if _, err := pruneProfileGenerations(paths, "default", 1); err != nil {
+	if _, err := config.PruneProfileGenerations(paths, "default", 1); err != nil {
 		t.Fatalf("prune generations: %v", err)
 	}
 	db, err = store.LoadDatabase(paths.Database)
@@ -1394,12 +1396,12 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	assertEnabled(true)
 	assertLink(true)
 
-	settings, err = loadSettings(paths)
+	settings, err = config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
 	settings.Enabled = []string{}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	db, err = store.LoadDatabase(paths.Database)
@@ -1421,13 +1423,13 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	server := newTestRepository(t, map[string][]byte{"shared": artifact})
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
-	if err := saveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#shared#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := installProfile(paths, "work"); err != nil {
+	if err := config.InstallProfile(paths, "work"); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstallForProfileWithProgress(paths, "main#shared#1.0.0", "work", nil, nil); err != nil {
@@ -1451,7 +1453,7 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 		t.Fatalf("Store artifact was removed while retained generations still reference it: %v", err)
 	}
 	for _, profile := range []string{"default", "work"} {
-		if _, err := pruneProfileGenerations(paths, profile, 1); err != nil {
+		if _, err := config.PruneProfileGenerations(paths, profile, 1); err != nil {
 			t.Fatalf("prune %s generations: %v", profile, err)
 		}
 	}
@@ -1476,13 +1478,13 @@ func TestDependencyPackagesDoNotPublishCommandsUnlessEnabled(t *testing.T) {
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#app#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := loadSettings(paths)
+	loaded, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1517,13 +1519,13 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	defer server.Close()
 	paths := pathsForHome(t.TempDir())
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#app#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := loadSettings(paths)
+	settings, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1563,7 +1565,7 @@ func TestTransactionRollbackRestoresSettings(t *testing.T) {
 	}
 	oldSettings := Settings{Channels: []Channel{}, Enabled: []string{"old#1.0.0"}}
 	newSettings := Settings{Channels: []Channel{}, Enabled: []string{"new#2.0.0"}}
-	if err := saveSettings(paths.Settings, oldSettings); err != nil {
+	if err := config.SaveSettings(paths.Settings, oldSettings); err != nil {
 		t.Fatal(err)
 	}
 	backup, err := os.ReadFile(paths.Settings)
@@ -1580,7 +1582,7 @@ func TestTransactionRollbackRestoresSettings(t *testing.T) {
 		SettingsChanged: true,
 		SettingsExisted: true,
 		SettingsBackup:  backup,
-		SettingsContent: []byte(encodeSettingsTOML(newSettings)),
+		SettingsContent: []byte(settingsformat.EncodeSettingsTOML(newSettings)),
 	}
 	if err := atomicWriteJSON(paths.Transaction, journal); err != nil {
 		t.Fatal(err)
@@ -1591,7 +1593,7 @@ func TestTransactionRollbackRestoresSettings(t *testing.T) {
 	if err := transaction.Recover(paths); err != nil {
 		t.Fatalf("transaction recovery failed: %v", err)
 	}
-	actual, err := loadSettings(paths)
+	actual, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1612,7 +1614,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 		Channels: []Channel{{Name: "first", URL: first.URL}, {Name: "second", URL: second.URL}},
 		Enabled:  []string{},
 	}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "second#tool#1.0.0"); err != nil {

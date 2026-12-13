@@ -4,7 +4,9 @@ import (
 	"github.com/oversonv/snowman/internal/store"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"sort"
 )
 
 func setFreeze(paths AppPaths, spec string, frozen bool) error {
@@ -16,7 +18,7 @@ func setFreezeForProfile(paths AppPaths, spec, profile string, frozen bool) erro
 	if err != nil {
 		return err
 	}
-	settings, err := loadEnvironmentSettings(paths, profile)
+	settings, err := config.LoadEnvironmentSettings(paths, profile)
 	if err != nil {
 		return err
 	}
@@ -44,7 +46,7 @@ func setFreezeForProfile(paths AppPaths, spec, profile string, frozen bool) erro
 		}
 		return appError("package_not_frozen", spec)
 	}
-	active, err := loadSettings(paths)
+	active, err := config.LoadSettings(paths)
 	if err != nil {
 		return err
 	}
@@ -101,7 +103,7 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 	if err != nil {
 		return err
 	}
-	settings, err := loadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
+	settings, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -160,7 +162,7 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 		}
 		updateKeys = append(updateKeys, key)
 	}
-	sortStrings(updateKeys)
+	sort.Strings(updateKeys)
 	if len(updateKeys) == 0 {
 		if onPlan != nil {
 			onPlan(result)
@@ -169,7 +171,7 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 	}
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
-	newSettings := cloneSettings(settings)
+	newSettings := config.CloneSettings(settings)
 	for _, key := range updateKeys {
 		installed := selected[key]
 		pkgRepo := repo
@@ -206,7 +208,7 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 		if err := resolvePackage(paths, settings, profileDB, plan, pkgRepo, installed.Name, latest, false); err != nil {
 			return err
 		}
-		if err := setEnabledPackage(&newSettings, installed.Name, latest); err != nil {
+		if err := config.SetEnabledPackage(&newSettings, installed.Name, latest); err != nil {
 			return err
 		}
 	}
@@ -237,7 +239,7 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 	if err := downloadPendingPackages(plan); err != nil {
 		return err
 	}
-	active, err := loadSettingsWithOptions(paths, opts.DryRun)
+	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -263,16 +265,16 @@ func updateProfileWithPlanWithOptions(paths AppPaths, name string, makeCurrent b
 	var settings Settings
 	var err error
 	if name == "" {
-		settings, err = loadDefaultSettingsWithOptions(paths, opts.DryRun)
+		settings, err = config.LoadDefaultSettingsWithOptions(paths, opts.DryRun)
 	} else {
-		settings, err = loadNamedSettingsWithOptions(paths, name, opts.DryRun)
+		settings, err = config.LoadNamedSettingsWithOptions(paths, name, opts.DryRun)
 	}
 	if err != nil {
 		return err
 	}
-	newSettings := cloneSettings(settings)
+	newSettings := config.CloneSettings(settings)
 	newSettings.Enabled = []string{}
-	active, err := loadSettingsWithOptions(paths, opts.DryRun)
+	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
 	if err != nil {
 		return err
 	}
@@ -302,7 +304,7 @@ func updateProfileWithPlanWithOptions(paths AppPaths, name string, makeCurrent b
 		if strings.EqualFold(resolvedVersion, "latest") || !isValidVersion(resolvedVersion) {
 			return appError("invalid_version", "resolver did not produce a concrete package version")
 		}
-		if err := setEnabledPackage(&newSettings, packageName, resolvedVersion); err != nil {
+		if err := config.SetEnabledPackage(&newSettings, packageName, resolvedVersion); err != nil {
 			return err
 		}
 	}

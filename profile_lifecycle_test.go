@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
 	"os"
@@ -12,19 +13,19 @@ import (
 
 func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	paths := pathsForHome(t.TempDir())
-	if _, err := loadSettings(paths); err != nil {
+	if _, err := config.LoadSettings(paths); err != nil {
 		t.Fatalf("initialize profile configuration: %v", err)
 	}
-	if err := installProfile(paths, "work"); err != nil {
+	if err := config.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
-	if err := setDefaultProfile(paths, "work"); err != nil {
+	if err := config.SetDefaultProfile(paths, "work"); err != nil {
 		t.Fatalf("set work as default: %v", err)
 	}
-	if err := useProfile(paths, "work"); err != nil {
+	if err := config.UseProfile(paths, "work", commitConfigPlan); err != nil {
 		t.Fatalf("load work profile: %v", err)
 	}
-	current, err := loadSettings(paths)
+	current, err := config.LoadSettings(paths)
 	if err != nil || current.ProfileName != "work.toml" {
 		t.Fatalf("current profile = %q, err=%v; want work.toml", current.ProfileName, err)
 	}
@@ -33,7 +34,7 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load profile database: %v", err)
 	}
-	profileSettings, err := loadNamedSettings(paths, "work")
+	profileSettings, err := config.LoadNamedSettings(paths, "work")
 	if err != nil {
 		t.Fatalf("load work settings: %v", err)
 	}
@@ -66,21 +67,21 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	if err := atomicWriteFile(filepath.Join(paths.Profiles, "work", ".generation"), []byte("testgen2\n"), 0o600); err != nil {
 		t.Fatalf("select current generation: %v", err)
 	}
-	removed, err := pruneProfileGenerations(paths, "work", 2)
+	removed, err := config.PruneProfileGenerations(paths, "work", 2)
 	if err != nil || removed != 2 {
 		t.Fatalf("prune removed %d generations, err=%v; want 2", removed, err)
 	}
-	generations, currentID, err := listProfileGenerations(paths, "work")
+	generations, currentID, err := config.ListProfileGenerations(paths, "work")
 	if err != nil || len(generations) != 2 || currentID != "testgen2" {
 		t.Fatalf("after prune generations=%d current=%q err=%v; want 2 and testgen2", len(generations), currentID, err)
 	}
-	if err := setDefaultProfile(paths, "default"); err != nil {
+	if err := config.SetDefaultProfile(paths, "default"); err != nil {
 		t.Fatalf("restore default fallback: %v", err)
 	}
-	if err := removeProfile(paths, "work"); err != nil {
+	if err := config.RemoveProfile(paths, "work"); err != nil {
 		t.Fatalf("remove active work profile: %v", err)
 	}
-	current, err = loadSettings(paths)
+	current, err = config.LoadSettings(paths)
 	if err != nil || current.ProfileName != "default.toml" {
 		t.Fatalf("current profile after removing work = %q, err=%v; want default.toml", current.ProfileName, err)
 	}

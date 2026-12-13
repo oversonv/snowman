@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"os/exec"
@@ -337,7 +338,7 @@ func TestAndroidEnvInstallPublishesCommandIntoPrefixBin(t *testing.T) {
 	prefix := filepath.Join(t.TempDir(), "termux-prefix")
 	paths := pathsForHomeForPlatform(home, "android", prefix)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := envInstall(paths, "main#snowman-path-test#1.0.0"); err != nil {
@@ -351,7 +352,7 @@ func TestAndroidEnvInstallPublishesCommandIntoPrefixBin(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(paths.LegacyBin, "snowman-path-test")); !os.IsNotExist(err) {
 		t.Fatalf("command was unexpectedly published in legacy ~/snow/bin: %v", err)
 	}
-	loaded, err := loadSettings(paths)
+	loaded, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}

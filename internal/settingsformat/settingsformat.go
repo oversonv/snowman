@@ -19,6 +19,9 @@ import (
 
 var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// ValidChannelName reports whether name is a valid channel name.
+func ValidChannelName(name string) bool { return channelNamePattern.MatchString(name) }
+
 func NormalizeSettings(settings *domain.Settings) error {
 	channels := make([]domain.Channel, 0, len(settings.Channels))
 	seenChannels := map[string]bool{}

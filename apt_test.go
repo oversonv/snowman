@@ -20,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/settingsformat"
 )
 
 func containsStringValue(values []string, wanted string) bool {
@@ -314,18 +316,18 @@ func TestTermuxChannelDefaultsAndSettingsTOMLRoundTrip(t *testing.T) {
 		t.Fatalf("wrong Termux X11 defaults: %#v", x11)
 	}
 	settings := Settings{Channels: []Channel{channel}, Enabled: []string{}}
-	encoded := encodeSettingsTOML(settings)
-	parsed, err := parseSettingsTOML(encoded)
+	encoded := settingsformat.EncodeSettingsTOML(settings)
+	parsed, err := settingsformat.ParseSettingsTOML(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := normalizeSettings(&parsed); err != nil {
+	if err := settingsformat.NormalizeSettings(&parsed); err != nil {
 		t.Fatal(err)
 	}
 	if len(parsed.Channels) != 1 || parsed.Channels[0].Distribution != "stable" || parsed.Channels[0].Component != "main" {
 		t.Fatalf("APT channel did not survive TOML round trip: %#v", parsed.Channels)
 	}
-	empty, err := parseSettingsTOML("channels = []\nenabled = []\n")
+	empty, err := settingsformat.ParseSettingsTOML("channels = []\nenabled = []\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,11 +345,11 @@ component = "main"
 
 enabled = []
 `
-	settings, err := parseSettingsTOML(input)
+	settings, err := settingsformat.ParseSettingsTOML(input)
 	if err != nil {
 		t.Fatalf("standard TOML [[channels]] syntax was rejected: %v", err)
 	}
-	if err := normalizeSettings(&settings); err != nil {
+	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		t.Fatal(err)
 	}
 	if len(settings.Channels) != 1 || settings.Channels[0].Name != "termux" || settings.Channels[0].Distribution != "stable" || settings.Channels[0].Component != "main" {
@@ -361,7 +363,7 @@ func TestSettingsParserRejectsMixedChannelTableSyntax(t *testing.T) {
 name = "termux"
 url = "https://packages-cf.termux.dev/apt/termux-main"
 `
-	if _, err := parseSettingsTOML(input); err == nil {
+	if _, err := settingsformat.ParseSettingsTOML(input); err == nil {
 		t.Fatal("mixed channels array and array-table syntax was accepted")
 	}
 }
@@ -371,11 +373,11 @@ func TestSettingsExampleParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := parseSettingsTOML(string(raw))
+	settings, err := settingsformat.ParseSettingsTOML(string(raw))
 	if err != nil {
 		t.Fatalf("settings.example.toml is not accepted by the runtime parser: %v", err)
 	}
-	if err := normalizeSettings(&settings); err != nil {
+	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		t.Fatal(err)
 	}
 	if len(settings.Channels) != 1 || settings.Channels[0].Name != "termux" {
@@ -476,7 +478,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 		Name: "termux", URL: server.URL + basePath,
 		Distribution: "stable", Component: "main", Architecture: architecture,
 	}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if code := runCLI(context.Background(), []string{"env", "install", "termux#neofetch#latest"}); code != 0 {
@@ -545,14 +547,14 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	settings := Settings{Channels: []Channel{{
 		Name: "termux", URL: server.URL, Distribution: "stable", Component: "main", Architecture: runtimeDebianArchitecture(),
 	}}, Enabled: []string{}}
-	if err := saveSettings(paths.Settings, settings); err != nil {
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
 	if code := runCLI(context.Background(), []string{"env", "install", "termux#demo#1.0.0"}); code != 0 {
 		t.Fatalf("install version 1.0.0 exited with code %d", code)
 	}
 
-	generations, _, err := listProfileGenerations(paths, "default")
+	generations, _, err := config.ListProfileGenerations(paths, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +583,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if count := offlineRequests.Load(); count != 0 {
 		t.Fatalf("rollback made %d repository request(s) while offline", count)
 	}
-	profile, err := loadDefaultSettings(paths)
+	profile, err := config.LoadDefaultSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}

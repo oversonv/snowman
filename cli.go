@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
@@ -346,7 +348,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if !definition.Profile {
 			return reportError(ctx, appError("invalid_args", "--profile can only be used with env commands"))
 		}
-		if !profileNamePattern.MatchString(strings.TrimSpace(profile)) {
+		if _, err := profilefiles.Filename(profile); err != nil {
 			return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 		}
 	}
@@ -450,7 +452,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if err != nil {
 		return reportError(ctx, err)
 	}
-	settings, err := loadSettingsWithOptions(paths, readOnly)
+	settings, err := config.LoadSettingsWithOptions(paths, readOnly)
 	if err != nil {
 		return reportError(ctx, err)
 	}
