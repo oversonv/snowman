@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/klauspost/compress/zstd"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
@@ -17,12 +19,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/oversonv/snowman/internal/app"
-	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/settingsformat"
@@ -408,14 +411,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.2.2" || metadata.Status != "release" || metadata.Data != "2026-12-13" {
+	if metadata.Name != "snowman" || metadata.Version != "1.3.0" || metadata.Status != "release" || metadata.Data != "2026-12-13" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.2.2\nstatus: release\ndata: 2026-12-13\n"
+	want := "name: snowman\nversion: 1.3.0\nstatus: release\ndata: 2026-12-13\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
@@ -448,17 +451,63 @@ func makeTestPackage(t *testing.T, name, version string, dependencies []string, 
 				if op == "==" {
 					op = "="
 				}
-				item += " (" + op + " " + constraintVersion + ")"
+				item += op + constraintVersion
 			}
 			parts = append(parts, item)
 		}
 		depends = append(depends, strings.Join(parts, " | "))
 	}
-	control := "Package: " + name + "\nVersion: " + version + "\nArchitecture: all\nDescription: Snowman integration fixture\n"
-	if len(depends) > 0 {
-		control += "Depends: " + strings.Join(depends, ", ") + "\n"
+	platformName := "linux"
+	if runtime.GOOS == "android" {
+		platformName = "android"
 	}
-	return makeDebFixture(t, control, []debFixtureEntry{{Name: "./usr/bin/" + name, Data: payload, Mode: 0o755}}, "")
+	quoteList := func(items []string) string {
+		quoted := make([]string, len(items))
+		for i, item := range items {
+			quoted[i] = strconv.Quote(item)
+		}
+		return "[" + strings.Join(quoted, ", ") + "]"
+	}
+	manifest := "[package]\n" +
+		"name = " + strconv.Quote(name) + "\n" +
+		"version = " + strconv.Quote(version) + "\n" +
+		"platform = " + strconv.Quote(platformName) + "\n" +
+		"architecture = \"all\"\n" +
+		"license = \"MIT\"\n" +
+		"dependencies = " + quoteList(depends) + "\n" +
+		"entrypoints = " + quoteList([]string{"payload/bin/" + name}) + "\n"
+	payloadSum := sha256.Sum256(payload)
+	checksums := fmt.Sprintf("%s  payload/bin/%s\n", hex.EncodeToString(payloadSum[:]), name)
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	writeEntry := func(entryName string, content []byte, mode int64) {
+		hdr := &tar.Header{Name: entryName, Mode: mode, Size: int64(len(content)), Typeflag: tar.TypeReg}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEntry("format-version", []byte("SPKG/2\n"), 0o644)
+	writeEntry("package.toml", []byte(manifest), 0o644)
+	writeEntry("checksums.sha256", []byte(checksums), 0o644)
+	writeEntry("payload/bin/"+name, payload, 0o755)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var compressed bytes.Buffer
+	enc, err := zstd.NewWriter(&compressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enc.Write(tarBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
 }
 
 func newTestRepository(t *testing.T, artifacts map[string][]byte) *httptest.Server {
@@ -467,90 +516,73 @@ func newTestRepository(t *testing.T, artifacts map[string][]byte) *httptest.Serv
 
 func newTestRepositoryWithRequestHook(t *testing.T, artifacts map[string][]byte, requestHook func(http.ResponseWriter, *http.Request) bool) *httptest.Server {
 	t.Helper()
-	type artifactEntry struct {
-		filename string
-		content  []byte
+	type entry struct {
+		Name              string   `json:"name"`
+		Version           string   `json:"version"`
+		Architecture      string   `json:"architecture"`
+		License           string   `json:"license"`
+		Filename          string   `json:"filename"`
+		SHA256            string   `json:"sha256"`
+		Size              int64    `json:"size"`
+		Dependencies      []string `json:"dependencies"`
+		Entrypoints       []string `json:"entrypoints"`
+		MaintainerScripts []string `json:"maintainer_scripts,omitempty"`
 	}
-	artifactFiles := map[string]artifactEntry{}
-	paragraphs := []string{}
+	artifactFiles := map[string][]byte{}
+	entries := []entry{}
 	for key, raw := range artifacts {
 		manifest, _, err := store.InspectPackageArchive(context.Background(), raw)
 		if err != nil {
-			t.Fatalf("test fixture is not a valid .deb: %v", err)
+			t.Fatalf("test fixture is not a valid .spkg: %v", err)
 		}
-		name := manifest.Name
-		version := manifest.Version
 		arch := manifest.Architecture
 		if arch == "" {
 			arch = "all"
 		}
-		filename := fmt.Sprintf("pool/main/%s/%s/%s_%s_%s.deb", name[:1], name, name, version, arch)
-		controlRaw := testDebControl(t, raw)
-		fields, err := deb.ParseControlFieldsStrict(string(controlRaw))
-		if err != nil {
-			t.Fatal(err)
-		}
+		filename := fmt.Sprintf("packages/%s_%s_%s.spkg", manifest.Name, manifest.Version, arch)
 		sum := sha256.Sum256(raw)
-		paragraph := fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: %s\nFilename: %s\nSize: %d\nSHA256: %s\n", name, version, arch, filename, len(raw), hex.EncodeToString(sum[:]))
-		if fields["pre-depends"] != "" {
-			paragraph += "Pre-Depends: " + strings.ReplaceAll(fields["pre-depends"], "\n", "\n ") + "\n"
-		}
-		if fields["depends"] != "" {
-			paragraph += "Depends: " + strings.ReplaceAll(fields["depends"], "\n", "\n ") + "\n"
-		}
-		paragraphs = append(paragraphs, paragraph)
-		artifactFiles[filename] = artifactEntry{filename: filename, content: raw}
+		entries = append(entries, entry{
+			Name: manifest.Name, Version: manifest.Version, Architecture: arch,
+			License: "MIT", Filename: filename, SHA256: hex.EncodeToString(sum[:]),
+			Size: int64(len(raw)), Dependencies: manifest.Dependencies,
+			Entrypoints: manifest.Entrypoints, MaintainerScripts: manifest.MaintainerScripts,
+		})
+		artifactFiles[filename] = raw
 		_ = key
 	}
-	packagesRaw := []byte(strings.Join(paragraphs, "\n"))
-	compressed := gzipBytes(t, packagesRaw)
-	sum := sha256.Sum256(compressed)
-	architecture := platform.DebianArchitecture()
-	release := fmt.Sprintf("Origin: Snowman test repository\nSuite: stable\nCodename: stable\nDate: %s\nArchitectures: %s\nComponents: main\nSHA256:\n %s %d main/binary-%s/Packages.gz\n", time.Now().UTC().Format(time.RFC1123), architecture, hex.EncodeToString(sum[:]), len(compressed), architecture)
-	signature := signAPTTestRelease(t, []byte(release))
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Name != entries[j].Name {
+			return entries[i].Name < entries[j].Name
+		}
+		return entries[i].Version < entries[j].Version
+	})
+	indexRaw, err := json.Marshal(struct {
+		Format   int     `json:"format"`
+		Channel  string  `json:"channel"`
+		Packages []entry `json:"packages"`
+	}{Format: 2, Channel: "snowpkg", Packages: entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := signAPTTestRelease(t, indexRaw)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requestHook != nil && requestHook(w, r) {
 			return
 		}
 		switch r.URL.Path {
-		case "/dists/stable/Release":
-			_, _ = w.Write([]byte(release))
-		case "/dists/stable/Release.gpg":
+		case "/index.json":
+			_, _ = w.Write(indexRaw)
+		case "/index.json.sig":
 			_, _ = w.Write(signature)
-		case "/dists/stable/main/binary-" + architecture + "/Packages.gz":
-			_, _ = w.Write(compressed)
 		default:
-			if artifact, ok := artifactFiles[strings.TrimPrefix(r.URL.Path, "/")]; ok {
-				_, _ = w.Write(artifact.content)
+			if content, ok := artifactFiles[strings.TrimPrefix(r.URL.Path, "/")]; ok {
+				_, _ = w.Write(content)
 				return
 			}
 			http.NotFound(w, r)
 		}
 	}))
 	return server
-}
-
-func testDebControl(t *testing.T, raw []byte) []byte {
-	t.Helper()
-	members, err := deb.ReadDebAr(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, member := range members {
-		if strings.HasPrefix(member.Name, "control.tar") {
-			decoded, err := deb.DecompressDebTar(context.Background(), member.Data, member.Name, deb.MaxDebControlSize)
-			if err != nil {
-				t.Fatal(err)
-			}
-			control, err := deb.ReadDebControlTar(decoded)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return control
-		}
-	}
-	t.Fatal("fixture .deb has no control archive")
-	return nil
 }
 
 func TestCompatibleReleaseSpecifier(t *testing.T) {
@@ -675,7 +707,7 @@ func TestPEP440WildcardSpecifiers(t *testing.T) {
 		spec    string
 		want    bool
 	}{
-		{"1.2.2", "==1.2.*", true},
+		{"1.3.0", "==1.2.*", true},
 		{"1.2.9rc1", "==1.2.*", true},
 		{"1.3.0", "==1.2.*", false},
 		{"1.3.0", "!=1.2.*", true},
@@ -727,15 +759,15 @@ func TestPEP440SpecifierEdgeCases(t *testing.T) {
 }
 
 func TestRepositorySelectionUsesDebianVersionOrdering(t *testing.T) {
-	packages := []string{
-		"Package: demo\nVersion: 1.0~rc1-1\nArchitecture: all\nFilename: pool/demo-rc.deb\nSize: 100\nSHA256: " + strings.Repeat("a", 64),
-		"Package: demo\nVersion: 1.0-1\nArchitecture: all\nFilename: pool/demo-final.deb\nSize: 100\nSHA256: " + strings.Repeat("b", 64),
+	artifacts := map[string][]byte{
+		"demo@1.0~rc1-1": makeTestPackage(t, "demo", "1.0~rc1-1", nil, []byte("#!/bin/sh\necho rc\n")),
+		"demo@1.0-1":     makeTestPackage(t, "demo", "1.0-1", nil, []byte("#!/bin/sh\necho final\n")),
 	}
-	server := testAPTRepository(t, platform.DebianArchitecture(), packages)
+	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture()}}}
+	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}}
 	if _, err := apt.LoadRepositoryIndex(context.Background(), settings.Channels[0], apt.CacheOptions{}); err != nil {
-		t.Fatalf("failed loading test APT repository: %v", err)
+		t.Fatalf("failed loading test snowpkg repository: %v", err)
 	}
 	_, _, version, _, err := apt.SelectRepositoryVersionCached(context.Background(), settings, "demo", ">=1.0~rc1-1", "", apt.CacheOptions{}, nil)
 	if err != nil || version != "1.0-1" {

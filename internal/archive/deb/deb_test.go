@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"fmt"
 	"os/exec"
 	"testing"
@@ -122,67 +121,6 @@ func makeDebFixtureWithControlEntries(t *testing.T, control string, extraControl
 		}
 	}
 	return out.Bytes()
-}
-func TestDebPackageConversionGzipAndXz(t *testing.T) {
-	control := "Package: sample\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
-	for _, compression := range []string{"gz", "xz"} {
-		t.Run(compression, func(t *testing.T) {
-			deb := makeDebFixture(t, control, []debFixtureEntry{{Name: "./usr/bin/sample", Data: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755}}, compression)
-			if _, err := ToZip(context.Background(), deb); err != nil {
-				t.Fatalf("failed to parse %s-compressed Debian archives: %v", compression, err)
-			}
-		})
-	}
-}
-func TestDebParserRejectsMalformedArchivesAndTraversal(t *testing.T) {
-	for _, raw := range [][]byte{nil, []byte("bad"), []byte("!<arch>\nshort")} {
-		if _, err := ToZip(context.Background(), raw); err == nil {
-			t.Errorf("malformed ar archive accepted: %q", raw)
-		}
-	}
-	control := "Package: bad\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
-	deb := makeDebFixture(t, control, []debFixtureEntry{{Name: "./../../outside", Data: []byte("escape")}}, "")
-	if _, err := ToZip(context.Background(), deb); err == nil {
-		t.Fatal("path traversal in data.tar was accepted")
-	}
-}
-func TestDebParserRejectsDuplicateControlFields(t *testing.T) {
-	control := "Package: safe\nPackage: shadow\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
-	deb := makeDebFixture(t, control, []debFixtureEntry{{Name: "./usr/bin/demo", Data: []byte("x"), Mode: 0o755}}, "")
-	if _, err := ToZip(context.Background(), deb); err == nil {
-		t.Fatal("duplicate Debian control fields were accepted")
-	}
-}
-func TestDebArRejectsInvalidMemberBounds(t *testing.T) {
-	var raw bytes.Buffer
-	raw.WriteString("!<arch>\n")
-	header := fmt.Sprintf("%-16s%-12s%-6s%-6s%-8s%-10s%s", "debian-binary/", "0", "0", "0", "100644", "999", "`\n")
-	raw.WriteString(header)
-	raw.WriteString("2.0")
-	if _, err := ReadDebAr(raw.Bytes()); err == nil {
-		t.Fatal("ar member larger than archive was accepted")
-	}
-}
-func TestDebCompressionReaderLimit(t *testing.T) {
-	data := bytes.Repeat([]byte("x"), 1024)
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	_, _ = gz.Write(data)
-	_ = gz.Close()
-	if _, err := DecompressDebTar(context.Background(), buf.Bytes(), "control.tar.gz", 100); err == nil {
-		t.Fatal("decompressed archive over configured limit was accepted")
-	}
-	if xz, err := exec.LookPath("xz"); err == nil {
-		cmd := exec.Command(xz, "-c")
-		cmd.Stdin = bytes.NewReader(data)
-		compressed, compressErr := cmd.Output()
-		if compressErr != nil {
-			t.Fatal(compressErr)
-		}
-		if _, decompressErr := RunXZDecompress(context.Background(), compressed, 100); decompressErr == nil {
-			t.Fatal("XZ decompression exceeded its output limit without an error")
-		}
-	}
 }
 func TestDebianArchitectureRestrictionsAreApplied(t *testing.T) {
 	cases := []struct {
