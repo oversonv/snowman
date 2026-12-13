@@ -25,7 +25,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	}
 	functions := map[string]string{
 		"cli.go":         read("cli.go"),
-		"operations.go":  read("operations.go"),
+		"plan.go":        read("plan.go"),
 		"transaction.go": read("transaction.go"),
 		"database.go":    read("database.go"),
 		"repository.go":  read("repository.go"),
@@ -34,7 +34,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	if strings.Contains(functions["cli.go"], "var cliContextState =") && !strings.Contains(functions["cli.go"], "var cliInvocationMu sync.Mutex") {
 		detected["P3-02-1"] = true
 	}
-	if body := architectureFunction(functions["operations.go"], "resolvePackage"); strings.Contains(body, "dependencyErr.Error()") && strings.Contains(body, `appError("dependency_not_found"`) {
+	if body := architectureFunction(functions["plan.go"], "resolvePackage"); strings.Contains(body, "dependencyErr.Error()") && strings.Contains(body, `appError("dependency_not_found"`) {
 		detected["P3-03-1"] = true
 	}
 	if body := architectureFunction(functions["transaction.go"], "applyTransactionObserved"); strings.Contains(body, `fmt.Errorf("%v; rollback failed: %w", cause, rollbackErr)`) {
@@ -167,7 +167,10 @@ func TestArchitectureLayerBoundaries(t *testing.T) {
 
 	// Domain and maintenance files must not read currentPlanControl or print directly to stdout.
 	domainFiles := []string{
-		"operations.go",
+		"plan.go",
+		"install.go",
+		"remove.go",
+		"update.go",
 		"settings.go",
 		"profiles.go",
 		"inspect.go",
