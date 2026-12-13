@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,7 +100,7 @@ func TestRootDataAndCommandLinksMigrateFromHome(t *testing.T) {
 		t.Fatalf("old Snowman data was not moved: %v", err)
 	}
 	pkg := InstalledPackage{Name: "demo", Version: "1.0", Dir: dir, Entrypoints: []string{"payload/bin/demo"}}
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Packages["demo"] = pkg
 	db.Artifacts[dir] = pkg
 	db.ProfileClosures["default.toml"] = map[string]string{"demo": dir}
@@ -134,7 +135,7 @@ func TestLegacyNixBinLinksMigrateIntoTermuxPathAndRunByName(t *testing.T) {
 	if err := os.Symlink(entrypoint, filepath.Join(paths.LegacyBin, "neofetch")); err != nil {
 		t.Fatal(err)
 	}
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Packages["neofetch"] = InstalledPackage{
 		Name: "neofetch", Version: "1.0-1", Dir: storeDir,
 		Entrypoints: []string{"payload/bin/neofetch"},
@@ -192,7 +193,7 @@ func TestLegacyLinkMigrationDoesNotOverwriteExistingTermuxCommand(t *testing.T) 
 	if err := os.WriteFile(conflict, []byte("existing Termux command"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Packages["neofetch"] = InstalledPackage{Name: "neofetch", Version: "1.0-1", Dir: storeDir, Entrypoints: []string{"payload/bin/neofetch"}}
 	db.Artifacts[storeDir] = db.Packages["neofetch"]
 	db.ProfileClosures["default.toml"] = map[string]string{"neofetch": storeDir}
@@ -226,7 +227,7 @@ func TestStartupRemovesStaleSnowmanBinLinkForDisabledPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Packages["neofetch"] = InstalledPackage{
 		Name: "neofetch", Version: "1.0-1", Dir: storeDir,
 		Entrypoints: []string{"payload/bin/neofetch"},
@@ -265,7 +266,7 @@ func TestStartupPreservesNativeTermuxBinaryWhenSnowmanPackageIsDisabled(t *testi
 		t.Fatal(err)
 	}
 
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Packages["neofetch"] = InstalledPackage{
 		Name: "neofetch", Version: "1.0-1", Dir: storeDir,
 		Entrypoints: []string{"payload/bin/neofetch"},
@@ -310,7 +311,7 @@ func TestStartupRemovesDisabledLegacyNixBinLink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Packages["neofetch"] = InstalledPackage{
 		Name: "neofetch", Version: "1.0-1", Dir: storeDir,
 		Entrypoints: []string{"payload/bin/neofetch"},
@@ -397,7 +398,7 @@ func TestLegacyMigrationReplacesStaleSnowmanLinkInTermuxBin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Packages["neofetch"] = InstalledPackage{
 		Name: "neofetch", Version: "2.0-1", Dir: "new-neofetch",
 		Entrypoints: []string{"payload/bin/neofetch"},

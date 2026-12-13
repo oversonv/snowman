@@ -3,6 +3,7 @@ package snowman
 import (
 	"context"
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"os/signal"
 	"strings"
@@ -444,7 +445,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if unlock != nil {
 		defer unlock()
 	}
-	db, err := loadDatabaseWithOptions(paths.Database, readOnly)
+	db, err := store.LoadDatabaseWithOptions(paths.Database, readOnly)
 	if err != nil {
 		return reportError(ctx, err)
 	}
@@ -459,7 +460,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	}
 	isMutatingEnv := command == "env remove" || command == "env update" || command == "env freeze" || command == "env unfreeze"
 	if isMutatingEnv && profile == "" && !readOnly {
-		if err := ensureProfileClosure(paths, &db, settings); err != nil {
+		if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
 			return reportError(ctx, err)
 		}
 		if err := ensureProfileLaunchers(paths, db, settings); err != nil {

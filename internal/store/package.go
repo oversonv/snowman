@@ -1,4 +1,4 @@
-package snowman
+package store
 
 import (
 	"archive/zip"
@@ -14,13 +14,20 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/domain"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/repository/apt"
 	toml "github.com/oversonv/snowman/internal/toml"
+	versionpkg "github.com/oversonv/snowman/internal/version"
 )
+
+const maxPackagePayloadSize = apt.MaxPackagePayloadSize
 
 var sha256HexPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
 
-func parsePackageTOML(raw []byte) (PackageManifest, error) {
-	m := PackageManifest{Platform: "all", Architecture: "all", Dependencies: []string{}, Entrypoints: []string{}, MaintainerScripts: []string{}}
+func ParsePackageTOML(raw []byte) (domain.PackageManifest, error) {
+	m := domain.PackageManifest{Platform: "all", Architecture: "all", Dependencies: []string{}, Entrypoints: []string{}, MaintainerScripts: []string{}}
 	doc, err := toml.Parse(string(raw))
 	if err != nil {
 		return m, err
@@ -72,22 +79,22 @@ func parsePackageTOML(raw []byte) (PackageManifest, error) {
 			return m, fmt.Errorf("package.maintainer_scripts must be a TOML array of strings")
 		}
 	}
-	if !isValidPackageName(m.Name) || !isValidVersion(m.Version) {
+	if !versionpkg.IsValidPackageName(m.Name) || !versionpkg.IsValid(m.Version) {
 		return m, fmt.Errorf("package.toml requires a valid package name and Debian or PEP 440 version")
 	}
-	if m.Platform != "all" && m.Platform != runtimePlatform() {
-		return m, fmt.Errorf("package platform %q does not match %q", m.Platform, runtimePlatform())
+	if m.Platform != "all" && m.Platform != platform.GOOS {
+		return m, fmt.Errorf("package platform %q does not match %q", m.Platform, platform.GOOS)
 	}
-	if m.Architecture != "all" && m.Architecture != runtimeArchitecture() {
-		return m, fmt.Errorf("package architecture %q does not match %q", m.Architecture, runtimeArchitecture())
+	if m.Architecture != "all" && m.Architecture != platform.GOARCH {
+		return m, fmt.Errorf("package architecture %q does not match %q", m.Architecture, platform.GOARCH)
 	}
 	for _, dep := range m.Dependencies {
-		if _, err := parseDependencyGroup(dep); err != nil {
+		if _, err := ParseDependencyGroup(dep); err != nil {
 			return m, fmt.Errorf("invalid dependency %q: %w", dep, err)
 		}
 	}
 	for _, entry := range m.Entrypoints {
-		if !safeArchivePath(entry) || !strings.HasPrefix(filepath.ToSlash(entry), "payload/bin/") {
+		if !platform.SafeArchivePath(entry) || !strings.HasPrefix(filepath.ToSlash(entry), "payload/bin/") {
 			return m, fmt.Errorf("invalid entrypoint %q", entry)
 		}
 	}
@@ -146,20 +153,17 @@ func tomlStringArray(value any) ([]string, bool) {
 	return result, true
 }
 
-func runtimePlatform() string     { return runtimeGOOS }
-func runtimeArchitecture() string { return runtimeGOARCH }
-
-func inspectPackageArchive(ctx context.Context, raw []byte) (PackageManifest, []string, error) {
+func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManifest, []string, error) {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := debToZipWithContext(ctx, raw)
+		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
-			return PackageManifest{}, nil, err
+			return domain.PackageManifest{}, nil, err
 		}
-		return inspectPackageArchive(ctx, converted)
+		return InspectPackageArchive(ctx, converted)
 	}
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
-		return PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
+		return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
 	}
 	files := map[string]*zip.File{}
 	var packageTOML, checksums []byte
@@ -167,36 +171,36 @@ func inspectPackageArchive(ctx context.Context, raw []byte) (PackageManifest, []
 	for _, f := range reader.File {
 		name := filepath.ToSlash(f.Name)
 		checkName := strings.TrimSuffix(name, "/")
-		if !safeArchivePath(checkName) {
-			return PackageManifest{}, nil, fmt.Errorf("unsafe archive path %q", name)
+		if !platform.SafeArchivePath(checkName) {
+			return domain.PackageManifest{}, nil, fmt.Errorf("unsafe archive path %q", name)
 		}
 		if f.FileInfo().IsDir() {
 			continue
 		}
 		if _, exists := files[name]; exists {
-			return PackageManifest{}, nil, fmt.Errorf("duplicate archive path %q", name)
+			return domain.PackageManifest{}, nil, fmt.Errorf("duplicate archive path %q", name)
 		}
 		files[name] = f
 		if name == "package.toml" {
-			packageTOML, err = readZipFile(f)
+			packageTOML, err = ReadZipFile(f)
 			if err != nil {
-				return PackageManifest{}, nil, err
+				return domain.PackageManifest{}, nil, err
 			}
 		}
 		if name == "checksums.sha256" {
-			checksums, err = readZipFile(f)
+			checksums, err = ReadZipFile(f)
 			if err != nil {
-				return PackageManifest{}, nil, err
+				return domain.PackageManifest{}, nil, err
 			}
 		}
 		if name != "package.toml" && name != "checksums.sha256" && !strings.HasPrefix(name, "payload/") {
-			return PackageManifest{}, nil, fmt.Errorf("unexpected archive member %q", name)
+			return domain.PackageManifest{}, nil, fmt.Errorf("unexpected archive member %q", name)
 		}
 	}
 	if packageTOML == nil || checksums == nil {
-		return PackageManifest{}, nil, fmt.Errorf("package.toml and checksums.sha256 are required")
+		return domain.PackageManifest{}, nil, fmt.Errorf("package.toml and checksums.sha256 are required")
 	}
-	manifest, err := parsePackageTOML(packageTOML)
+	manifest, err := ParsePackageTOML(packageTOML)
 	if err != nil {
 		return manifest, nil, err
 	}
@@ -212,7 +216,7 @@ func inspectPackageArchive(ctx context.Context, raw []byte) (PackageManifest, []
 		}
 		digest := strings.TrimPrefix(parts[0], "*")
 		name := strings.TrimPrefix(parts[1], "*")
-		if !sha256HexPattern.MatchString(digest) || !strings.HasPrefix(name, "payload/") || !safeArchivePath(name) {
+		if !sha256HexPattern.MatchString(digest) || !strings.HasPrefix(name, "payload/") || !platform.SafeArchivePath(name) {
 			return manifest, nil, fmt.Errorf("invalid checksum record")
 		}
 		if _, exists := expected[filepath.ToSlash(name)]; exists {
@@ -247,7 +251,7 @@ func inspectPackageArchive(ctx context.Context, raw []byte) (PackageManifest, []
 			if written > remainingLimit {
 				return manifest, nil, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
 			}
-			if !safeSymlinkTarget(name, string(content)) {
+			if !platform.SafeSymlinkTarget(name, string(content)) {
 				return manifest, nil, fmt.Errorf("unsafe package symlink %q -> %q", name, string(content))
 			}
 			_, _ = hasher.Write(content)
@@ -283,13 +287,13 @@ func inspectPackageArchive(ctx context.Context, raw []byte) (PackageManifest, []
 		}
 	}
 	fileNames = append(fileNames, "package.toml", "checksums.sha256")
-	sortStrings(fileNames)
+	sort.Strings(fileNames)
 	return manifest, fileNames, nil
 }
 
-func extractPackageArchive(ctx context.Context, raw []byte, destination string, manifest PackageManifest) ([]string, error) {
+func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, manifest domain.PackageManifest) ([]string, error) {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := debToZipWithContext(ctx, raw)
+		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -307,11 +311,11 @@ func extractPackageArchive(ctx context.Context, raw []byte, destination string, 
 	for _, f := range reader.File {
 		name := filepath.ToSlash(f.Name)
 		if (name == "package.toml" || name == "checksums.sha256") && !f.FileInfo().IsDir() {
-			content, e := readZipFile(f)
+			content, e := ReadZipFile(f)
 			if e != nil {
 				return nil, e
 			}
-			if e := atomicWriteFile(filepath.Join(destination, name), content, 0o644); e != nil {
+			if e := platform.AtomicWriteFile(filepath.Join(destination, name), content, 0o644); e != nil {
 				return nil, e
 			}
 			continue
@@ -321,7 +325,7 @@ func extractPackageArchive(ctx context.Context, raw []byte, destination string, 
 		}
 		target := filepath.Join(destination, filepath.FromSlash(name))
 		if f.FileInfo().IsDir() {
-			if !pathWithin(destination, target) {
+			if !platform.PathWithin(destination, target) {
 				return nil, fmt.Errorf("archive directory escapes package directory")
 			}
 			permissions := f.Mode().Perm()
@@ -333,7 +337,7 @@ func extractPackageArchive(ctx context.Context, raw []byte, destination string, 
 			}
 			continue
 		}
-		if !pathWithin(destination, target) {
+		if !platform.PathWithin(destination, target) {
 			return nil, fmt.Errorf("archive path escapes package directory")
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -348,7 +352,7 @@ func extractPackageArchive(ctx context.Context, raw []byte, destination string, 
 			}
 			payloadSize += int64(len(content))
 			linkTarget := string(content)
-			if !safeSymlinkTarget(name, linkTarget) {
+			if !platform.SafeSymlinkTarget(name, linkTarget) {
 				return nil, fmt.Errorf("unsafe package symlink %q -> %q", name, linkTarget)
 			}
 			if err := os.Symlink(linkTarget, target); err != nil {
@@ -375,7 +379,7 @@ func extractPackageArchive(ctx context.Context, raw []byte, destination string, 
 	return files, nil
 }
 
-func packageFileModes(raw []byte, manifest PackageManifest) (map[string]uint32, error) {
+func PackageFileModes(raw []byte, manifest domain.PackageManifest) (map[string]uint32, error) {
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, err
@@ -448,7 +452,7 @@ func extractZipFileStreaming(f *zip.File, target string, permissions os.FileMode
 	return written, nil
 }
 
-func readZipFile(f *zip.File) ([]byte, error) {
+func ReadZipFile(f *zip.File) ([]byte, error) {
 	return readZipFileLimit(f, 64<<20)
 }
 
@@ -467,17 +471,9 @@ func readZipFileLimit(f *zip.File, maxBytes int64) ([]byte, error) {
 	}
 	return content, nil
 }
-func safeArchivePath(name string) bool {
-	if name == "" || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "../") || name == ".." {
-		return false
-	}
-	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(name)))
-	return clean == name && !strings.HasPrefix(clean, "../")
-}
-func sortStrings(values []string)   { sort.Strings(values) }
-func packageHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
-func packageDirectory(hash, name, version string) string {
-	return hash + "-" + normalizePackageName(name) + "-" + sanitizeVersion(version)
+func PackageHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
+func PackageDirectory(hash, name, version string) string {
+	return hash + "-" + versionpkg.NormalizePackageName(name) + "-" + sanitizeVersion(version)
 }
 func sanitizeVersion(v string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(v, "/", "_"), "\\", "_")
@@ -493,26 +489,26 @@ func parseDependency(spec string) (string, string, error) {
 	i := strings.IndexAny(spec, "<>=!~")
 	if i < 0 {
 		name := strings.TrimSpace(spec)
-		if err := validatePackageName(name); err != nil {
+		if err := versionpkg.ValidatePackageName(name); err != nil {
 			return "", "", err
 		}
 		return name, "", nil
 	}
 	name := strings.TrimSpace(spec[:i])
 	constraint := strings.TrimSpace(spec[i:])
-	if err := validatePackageName(name); err != nil {
+	if err := versionpkg.ValidatePackageName(name); err != nil {
 		return "", "", err
 	}
 	if constraint == "" {
 		return "", "", fmt.Errorf("missing version constraint")
 	}
-	if _, err := versionSatisfies("0", constraint); err != nil {
+	if _, err := versionpkg.Satisfies("0", constraint); err != nil {
 		return "", "", err
 	}
 	return name, constraint, nil
 }
 
-func parseDependencyGroup(spec string) ([][2]string, error) {
+func ParseDependencyGroup(spec string) ([][2]string, error) {
 	alternatives := strings.Split(spec, "|")
 	result := make([][2]string, 0, len(alternatives))
 	for _, alternative := range alternatives {
@@ -523,12 +519,4 @@ func parseDependencyGroup(spec string) ([][2]string, error) {
 		result = append(result, [2]string{name, constraint})
 	}
 	return result, nil
-}
-
-func safeSymlinkTarget(linkName, target string) bool {
-	if target == "" || strings.Contains(target, "\\") || strings.HasPrefix(target, "/") {
-		return false
-	}
-	resolved := filepath.ToSlash(filepath.Clean(filepath.Join(filepath.Dir(filepath.FromSlash(linkName)), filepath.FromSlash(target))))
-	return resolved != "." && resolved != ".." && !strings.HasPrefix(resolved, "../") && safeArchivePath(resolved)
 }

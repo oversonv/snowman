@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/store"
 	"strings"
 
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -19,15 +20,15 @@ func setFreezeForProfile(paths AppPaths, spec, profile string, frozen bool) erro
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		return err
 	}
-	if err := ensureProfileClosure(paths, &db, settings); err != nil {
+	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
 		return err
 	}
 	key := normalizePackageName(name)
-	p, ok := packagesForProfile(db, settings.ProfileName)[key]
+	p, ok := store.PackagesForProfile(db, settings.ProfileName)[key]
 	if !ok {
 		return appError("package_not_installed", spec)
 	}
@@ -49,7 +50,7 @@ func setFreezeForProfile(paths AppPaths, spec, profile string, frozen bool) erro
 	}
 	plan := newPackagePlan()
 	plan.ParallelDownload = true
-	plan.Resolved = packagesForProfile(db, settings.ProfileName)
+	plan.Resolved = store.PackagesForProfile(db, settings.ProfileName)
 	plan.Frozen = map[string]string{}
 	for packageName, packageVersion := range db.ProfileFrozen[settings.ProfileName] {
 		plan.Frozen[packageName] = packageVersion
@@ -104,14 +105,14 @@ func updateEnvironmentForProfileWithPlanWithOptions(paths AppPaths, spec, profil
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
+	db, err := store.LoadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
-	if err := ensureProfileClosure(paths, &db, settings); err != nil {
+	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
 		return err
 	}
-	profileDB := databaseForProfile(db, settings)
+	profileDB := store.DatabaseForProfile(db, settings)
 	if repo != "" {
 		if _, exists := repositoryChannel(settings, repo); !exists {
 			return appError("channel_not_found", repo)
@@ -275,11 +276,11 @@ func updateProfileWithPlanWithOptions(paths AppPaths, name string, makeCurrent b
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
+	db, err := store.LoadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
-	profileDB := databaseForProfile(db, settings)
+	profileDB := store.DatabaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
 	for _, spec := range settings.Enabled {

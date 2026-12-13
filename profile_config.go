@@ -2,6 +2,8 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
 	toml "github.com/oversonv/snowman/internal/toml"
 	"os"
 	"path/filepath"
@@ -13,11 +15,7 @@ import (
 var profileNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 func profileFilename(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if !profileNamePattern.MatchString(name) {
-		return "", appError("invalid_config", "profile name must contain only letters, numbers, underscores, and hyphens")
-	}
-	return name + ".toml", nil
+	return profilefiles.Filename(name)
 }
 
 func profilePath(paths AppPaths, filename string) (string, error) {
@@ -130,7 +128,7 @@ func loadProfileSettings(paths AppPaths, filename string) (Settings, error) {
 	if err := normalizeSettings(&settings); err != nil {
 		return Settings{}, err
 	}
-	settings.EnabledNeedsNormalization = !sameStrings(originalEnabled, settings.Enabled)
+	settings.EnabledNeedsNormalization = !store.SameStrings(originalEnabled, settings.Enabled)
 	return settings, nil
 }
 
@@ -276,3 +274,43 @@ func newestProfile(paths AppPaths, filenames []string) string {
 	}
 	return newest
 }
+
+func tomlRejectUnknownKeys(values map[string]any, allowed ...string) error {
+	known := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		known[key] = true
+	}
+	for key := range values {
+		if !known[key] {
+			return fmt.Errorf("unknown TOML field %q", key)
+		}
+	}
+	return nil
+}
+
+func tomlString(values map[string]any, key string) (string, bool) {
+	value, exists := values[key]
+	if !exists {
+		return "", false
+	}
+	text, ok := value.(string)
+	return text, ok
+}
+
+func tomlStringArray(value any) ([]string, bool) {
+	items, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	result := make([]string, len(items))
+	for i, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil, false
+		}
+		result[i] = text
+	}
+	return result, true
+}
+
+func sortStrings(values []string) { sort.Strings(values) }

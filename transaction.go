@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,11 +123,11 @@ func validateTransactionFileChange(paths AppPaths, change transactionFileChange)
 				return fmt.Errorf("current profile in transaction does not exist")
 			}
 		case "generation-pointer":
-			if !generationIDPattern.MatchString(strings.TrimSpace(string(change.Content))) {
+			if !profilefiles.ValidID(strings.TrimSpace(string(change.Content))) {
 				return fmt.Errorf("invalid generation pointer in transaction")
 			}
 		case "generation-manifest":
-			if err := validateGenerationPayload(change.Content, profile, id); err != nil {
+			if err := profilefiles.ValidatePayload(change.Content, profile, id); err != nil {
 				return err
 			}
 		case "launcher":
@@ -253,7 +256,7 @@ func validateTransactionJournal(paths AppPaths, journal transactionJournal) erro
 		switch move.Kind {
 		case "install":
 			newRoot := filepath.Join(journal.StageRoot, "new")
-			if !pathWithin(newRoot, move.Source) || filepath.Dir(move.Source) != newRoot || !pathWithin(paths.Store, move.Destination) || filepath.Dir(move.Destination) != filepath.Clean(paths.Store) || filepath.Base(move.Source) != filepath.Base(move.Destination) || !safeStoreDirectoryName(filepath.Base(move.Source)) {
+			if !pathWithin(newRoot, move.Source) || filepath.Dir(move.Source) != newRoot || !pathWithin(paths.Store, move.Destination) || filepath.Dir(move.Destination) != filepath.Clean(paths.Store) || filepath.Base(move.Source) != filepath.Base(move.Destination) || !store.SafeStoreDirectoryName(filepath.Base(move.Source)) {
 				return fmt.Errorf("invalid package installation move")
 			}
 			if err := validateNoSymlinkParents(journal.StageRoot, move.Source); err != nil {
@@ -270,7 +273,7 @@ func validateTransactionJournal(paths AppPaths, journal transactionJournal) erro
 			}
 		case "remove":
 			oldRoot := filepath.Join(journal.StageRoot, "old")
-			if !pathWithin(paths.Store, move.Source) || filepath.Dir(move.Source) != filepath.Clean(paths.Store) || !safeStoreDirectoryName(filepath.Base(move.Source)) || !pathWithin(oldRoot, move.Destination) || filepath.Dir(move.Destination) != oldRoot || filepath.Base(move.Source) != filepath.Base(move.Destination) {
+			if !pathWithin(paths.Store, move.Source) || filepath.Dir(move.Source) != filepath.Clean(paths.Store) || !store.SafeStoreDirectoryName(filepath.Base(move.Source)) || !pathWithin(oldRoot, move.Destination) || filepath.Dir(move.Destination) != oldRoot || filepath.Base(move.Source) != filepath.Base(move.Destination) {
 				return fmt.Errorf("invalid package removal move")
 			}
 			if err := validateNoSymlinkParents(paths.Store, move.Source); err != nil {
@@ -344,7 +347,7 @@ func validateTransactionJournal(paths AppPaths, journal transactionJournal) erro
 			}
 		}
 		if !manifestInTransaction {
-			if _, readErr := readProfileGeneration(paths, profile, id); readErr != nil {
+			if _, readErr := profilefiles.ReadManifest(manifestPath, profile, id); readErr != nil {
 				return fmt.Errorf("generation pointer references an unavailable manifest: %w", readErr)
 			}
 		}
@@ -507,7 +510,7 @@ func applyTransactionObserved(paths AppPaths, journal transactionJournal, db Dat
 			return err
 		}
 	}
-	if err := saveDatabase(paths.Database, db); err != nil {
+	if err := store.SaveDatabase(paths.Database, db); err != nil {
 		return fail(err)
 	}
 	if err := checkpoint("database"); err != nil {
@@ -850,7 +853,7 @@ func sortTransactionLinks(links []transactionLink) {
 
 func packageLinkMap(paths AppPaths, db Database, settings Settings) (map[string]string, error) {
 	result := map[string]string{}
-	packages := packagesForProfile(db, settings.ProfileName)
+	packages := store.PackagesForProfile(db, settings.ProfileName)
 	for _, spec := range settings.Enabled {
 		name, version, err := parseStoredPackageVersion(spec)
 		if err != nil {
@@ -892,7 +895,7 @@ func managedCommandTarget(paths AppPaths, command, target string) bool {
 			return false
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) < 4 || !safeStoreDirectoryName(parts[0]) || parts[1] != "payload" || parts[2] != "bin" || (command != "" && parts[len(parts)-1] != command) || !safeArchivePath(filepath.ToSlash(filepath.Join(parts[1:]...))) {
+		if len(parts) < 4 || !store.SafeStoreDirectoryName(parts[0]) || parts[1] != "payload" || parts[2] != "bin" || (command != "" && parts[len(parts)-1] != command) || !platform.SafeArchivePath(filepath.ToSlash(filepath.Join(parts[1:]...))) {
 			return false
 		}
 		if info, statErr := os.Lstat(target); statErr == nil {

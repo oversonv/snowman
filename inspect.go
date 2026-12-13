@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -13,7 +14,7 @@ func inspectInstalledPackageFiles(paths AppPaths, settings Settings, db Database
 		return PackageFilesReport{}, err
 	}
 	key := normalizePackageName(name)
-	pkg, ok := packagesForProfile(db, settings.ProfileName)[key]
+	pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[key]
 	if !ok || (version != "" && !versionsEqual(pkg.Version, version)) {
 		return PackageFilesReport{}, appError("package_not_installed", spec)
 	}
@@ -36,7 +37,7 @@ func findPackageOwningCommand(paths AppPaths, settings Settings, db Database, ta
 		return nil, appError("missing_args", "command or file path is required")
 	}
 	profileName := strings.TrimSuffix(settings.ProfileName, ".toml")
-	packages := packagesForProfile(db, settings.ProfileName)
+	packages := store.PackagesForProfile(db, settings.ProfileName)
 	keys := make([]string, 0, len(packages))
 	for key := range packages {
 		keys = append(keys, key)
@@ -105,7 +106,7 @@ func inspectPackageReverseDependencies(settings Settings, db Database, spec stri
 		return PackageWhyReport{}, err
 	}
 	targetKey := normalizePackageName(name)
-	packages := packagesForProfile(db, settings.ProfileName)
+	packages := store.PackagesForProfile(db, settings.ProfileName)
 	pkg, ok := packages[targetKey]
 	if !ok || (version != "" && !versionsEqual(pkg.Version, version)) {
 		return PackageWhyReport{}, appError("package_not_installed", spec)
@@ -126,7 +127,7 @@ func inspectPackageReverseDependencies(settings Settings, db Database, spec stri
 			continue
 		}
 		for _, depGroup := range candidate.Dependencies {
-			alts, altErr := parseDependencyGroup(depGroup)
+			alts, altErr := store.ParseDependencyGroup(depGroup)
 			if altErr != nil {
 				continue
 			}
@@ -166,7 +167,7 @@ func renderProfileShellEnvironment(paths AppPaths, settings Settings, db Databas
 	if !validShellName(shell) {
 		return "", appError("invalid_args", "shell must be bash, zsh, or fish")
 	}
-	packages := packagesForProfile(db, settings.ProfileName)
+	packages := store.PackagesForProfile(db, settings.ProfileName)
 	manDirs, bashDirs, zshDirs, fishDirs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, pkg := range packages {
 		for _, file := range pkg.Files {

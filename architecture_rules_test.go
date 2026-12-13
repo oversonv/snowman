@@ -27,7 +27,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 		"cli.go":         read("cli.go"),
 		"plan.go":        read("plan.go"),
 		"transaction.go": read("transaction.go"),
-		"database.go":    read("database.go"),
+		"database.go":    read("internal/store/database.go"),
 		"aptRepository":  read("internal/repository/apt/repository.go"),
 	}
 	detected := map[string]bool{}
@@ -40,7 +40,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	if body := architectureFunction(functions["transaction.go"], "applyTransactionObserved"); strings.Contains(body, `fmt.Errorf("%v; rollback failed: %w", cause, rollbackErr)`) {
 		detected["P3-08-1"] = true
 	}
-	if body := architectureFunction(functions["database.go"], "loadDatabase"); strings.Contains(body, "json.Unmarshal(raw, &legacy)") && strings.Contains(body, "db = emptyDatabase()") && !strings.Contains(body, `strings.TrimSpace(string(raw)) == "null"`) {
+	if body := architectureFunction(functions["database.go"], "LoadDatabase"); strings.Contains(body, "json.Unmarshal(raw, &legacy)") && strings.Contains(body, "db = EmptyDatabase()") && !strings.Contains(body, `strings.TrimSpace(string(raw)) == "null"`) {
 		detected["P3-09-1"] = true
 	}
 	if body := architectureFunction(functions["aptRepository"], "SelectRepositoryVersionCached"); strings.Contains(body, "LoadRepositoryIndexCached(ctx, ch, opts, cache)") && (!strings.Contains(body, "sawValidIndex") || !strings.Contains(body, "lastErr")) {
@@ -178,7 +178,7 @@ func TestArchitectureLayerBoundaries(t *testing.T) {
 		"profiles.go",
 		"inspect.go",
 		"maintenance.go",
-		"database.go",
+		"internal/store/database.go",
 		"transaction.go",
 		"generation.go",
 		"launchers.go",

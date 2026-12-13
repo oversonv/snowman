@@ -1,6 +1,8 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,11 +27,11 @@ func installProfile(paths AppPaths, name string) error {
 	} else if !os.IsNotExist(err) {
 		return wrapAppError("io_error", "inspect profile path", err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		return err
 	}
-	newDB := cloneDatabase(db)
+	newDB := store.CloneDatabase(db)
 	newDB.ProfileClosures[filename] = map[string]string{}
 	newDB.ProfileFrozen[filename] = map[string]string{}
 	settings := Settings{Enabled: []string{}, ProfileName: filename, ProfilePath: path}
@@ -82,15 +84,15 @@ func useProfile(paths AppPaths, name string) error {
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		return err
 	}
-	if err := ensureProfileClosure(paths, &db, target); err != nil {
+	if err := store.EnsureProfileClosure(paths, &db, target); err != nil {
 		return err
 	}
 	plan := newPackagePlan()
-	plan.Resolved = packagesForProfile(db, target.ProfileName)
+	plan.Resolved = store.PackagesForProfile(db, target.ProfileName)
 	return commitPackagePlan(paths, db, plan, target, target, active, target, true)
 }
 
@@ -198,7 +200,11 @@ func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, s
 			return nil, "", appError("invalid_database", "generation directory contains a non-regular manifest")
 		}
 		id := strings.TrimSuffix(entry.Name(), ".json")
-		generation, err := readProfileGeneration(paths, filename, id)
+		manifestPath, err := generationPath(paths, filename, id)
+		if err != nil {
+			return nil, "", err
+		}
+		generation, err := profilefiles.ReadManifest(manifestPath, filename, id)
 		if err != nil {
 			return nil, "", err
 		}
@@ -293,7 +299,7 @@ func pruneProfileGenerations(paths AppPaths, name string, keep int) (int, error)
 	if err != nil {
 		return 0, wrapAppError("io_error", "prepare profile history cleanup", err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		_ = os.RemoveAll(stageRoot)
 		return 0, err
@@ -326,15 +332,19 @@ func rollbackProfileWithPlan(paths AppPaths, name, id string, onPlan func([]Pack
 	if err != nil {
 		return err
 	}
-	generation, err := readProfileGeneration(paths, filename, id)
+	manifestPath, err := generationPath(paths, filename, id)
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabase(paths.Database)
+	generation, err := profilefiles.ReadManifest(manifestPath, filename, id)
 	if err != nil {
 		return err
 	}
-	if err := validateProfileGeneration(paths, generation, db); err != nil {
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		return err
+	}
+	if err := store.ValidateProfileGeneration(paths, generation, db); err != nil {
 		return err
 	}
 	settings, err := loadNamedSettings(paths, name)
@@ -364,7 +374,7 @@ func rollbackProfileWithPlan(paths AppPaths, name, id string, onPlan func([]Pack
 		newActive = cloneSettings(newSettings)
 	}
 	if onPlan != nil {
-		current := packagesForProfile(db, filename)
+		current := store.PackagesForProfile(db, filename)
 		changes := packagePlanChanges(paths, current, plan)
 		for key, pkg := range current {
 			if _, retained := plan.Resolved[key]; !retained {
@@ -431,7 +441,7 @@ func removeProfile(paths AppPaths, name string) error {
 		}
 	}
 
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		return err
 	}
@@ -453,12 +463,12 @@ func removeProfile(paths AppPaths, name string) error {
 		next = Settings{Channels: channels, Enabled: []string{}}
 	}
 	if currentProfile == filename && next.ProfileName != "" {
-		if err := ensureProfileClosure(paths, &db, next); err != nil {
+		if err := store.EnsureProfileClosure(paths, &db, next); err != nil {
 			return err
 		}
 	}
 
-	newDB := cloneDatabase(db)
+	newDB := store.CloneDatabase(db)
 	delete(newDB.ProfileClosures, filename)
 	delete(newDB.ProfileFrozen, filename)
 	links, err := buildLinkChanges(paths, db, newDB, active, next)

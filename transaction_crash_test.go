@@ -3,6 +3,7 @@ package snowman
 import (
 	"errors"
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,9 +135,9 @@ func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Dat
 		t.Fatal(err)
 	}
 
-	oldDB, newDB := emptyDatabase(), emptyDatabase()
+	oldDB, newDB := store.EmptyDatabase(), store.EmptyDatabase()
 	newDB.ProfileFrozen["next.toml"] = map[string]string{"demo": "2.0.0"}
-	if err := saveDatabase(paths.Database, oldDB); err != nil {
+	if err := store.SaveDatabase(paths.Database, oldDB); err != nil {
 		t.Fatal(err)
 	}
 	databaseBackup, err := os.ReadFile(paths.Database)

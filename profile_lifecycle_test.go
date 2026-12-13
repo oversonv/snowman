@@ -2,6 +2,8 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +29,7 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 		t.Fatalf("current profile = %q, err=%v; want work.toml", current.ProfileName, err)
 	}
 
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatalf("load profile database: %v", err)
 	}
@@ -42,11 +44,11 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 		}
 		generation.ID = fmt.Sprintf("testgen%d", index)
 		generation.CreatedAt = time.Now().UTC().Add(time.Duration(index+1) * time.Minute)
-		generation.Digest, err = generationDigest(generation)
+		generation.Digest, err = profilefiles.Digest(generation)
 		if err != nil {
 			t.Fatalf("digest generation fixture %d: %v", index, err)
 		}
-		content, err := encodeGeneration(generation)
+		content, err := profilefiles.Encode(generation)
 		if err != nil {
 			t.Fatalf("encode generation fixture %d: %v", index, err)
 		}

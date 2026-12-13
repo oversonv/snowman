@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -91,7 +92,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 			return PackageArtifact{}, appError("invalid_package", err.Error())
 		}
 	}
-	manifest, files, err := inspectPackageArchive(ctx, storeRaw)
+	manifest, files, err := store.InspectPackageArchive(ctx, storeRaw)
 	if err != nil {
 		return PackageArtifact{}, appError("invalid_package", err.Error())
 	}
@@ -110,7 +111,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if err != nil {
 		return PackageArtifact{}, err
 	}
-	modes, err := packageFileModes(storeRaw, manifest)
+	modes, err := store.PackageFileModes(storeRaw, manifest)
 	if err != nil {
 		return PackageArtifact{}, appError("invalid_package", err.Error())
 	}
@@ -118,7 +119,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if err != nil {
 		return PackageArtifact{}, appError("invalid_package", err.Error())
 	}
-	return PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: packageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
+	return PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 }
 
 func packagePayloadSize(raw []byte) (int64, error) {
@@ -173,9 +174,9 @@ func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, err
 	for _, file := range reader.File {
 		switch filepath.ToSlash(file.Name) {
 		case "package.toml":
-			manifest, err = readZipFile(file)
+			manifest, err = store.ReadZipFile(file)
 		case "checksums.sha256":
-			checksums, err = readZipFile(file)
+			checksums, err = store.ReadZipFile(file)
 		}
 		if err != nil {
 			return "", "", err
@@ -194,7 +195,7 @@ func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings,
 	if len(terms) == 0 && !installedOnly {
 		return nil, appError("missing_args", "search query cannot be empty")
 	}
-	installed := packagesForProfile(db, settings.ProfileName)
+	installed := store.PackagesForProfile(db, settings.ProfileName)
 	if installedOnly {
 		results := make([]SearchResult, 0, len(installed))
 		keys := make([]string, 0, len(installed))
@@ -286,7 +287,7 @@ func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings,
 func inspectInstalledPackage(settings Settings, packages map[string]InstalledPackage, pkg InstalledPackage) PackageInfo {
 	hostDeps := []string{}
 	for _, group := range pkg.Dependencies {
-		alts, err := parseDependencyGroup(group)
+		alts, err := store.ParseDependencyGroup(group)
 		if err != nil {
 			continue
 		}
@@ -321,8 +322,8 @@ func inspectRepositoryPackageWithOptions(ctx context.Context, settings Settings,
 		return PackageInfo{}, err
 	}
 	if repo == "" {
-		if pkg, ok := packagesForProfile(db, settings.ProfileName)[normalizePackageName(name)]; ok && (version == "" || strings.EqualFold(version, "latest") || versionsEqual(pkg.Version, version)) {
-			return inspectInstalledPackage(settings, packagesForProfile(db, settings.ProfileName), pkg), nil
+		if pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[normalizePackageName(name)]; ok && (version == "" || strings.EqualFold(version, "latest") || versionsEqual(pkg.Version, version)) {
+			return inspectInstalledPackage(settings, store.PackagesForProfile(db, settings.ProfileName), pkg), nil
 		}
 	}
 	cache := map[string]RepositoryIndex{}
@@ -345,14 +346,14 @@ func inspectRepositoryPackageWithOptions(ctx context.Context, settings Settings,
 		displayName = name
 	}
 	installedVer := ""
-	if pkg, ok := packagesForProfile(db, settings.ProfileName)[key]; ok {
+	if pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[key]; ok {
 		installedVer = pkg.Version
 	}
 	var hostDeps []string
 	if entry.Dependencies != "" {
 		if depGroups, depErr := parseDebDependencies(entry.Dependencies); depErr == nil {
 			for _, depGroup := range depGroups {
-				if alts, altErr := parseDependencyGroup(depGroup); altErr == nil {
+				if alts, altErr := store.ParseDependencyGroup(depGroup); altErr == nil {
 					for _, alt := range alts {
 						if hostVer, ok := systemPackageVersion(alt[0]); ok {
 							if sat, satErr := versionSatisfies(hostVer, alt[1]); satErr == nil && sat {

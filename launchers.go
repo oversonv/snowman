@@ -2,6 +2,8 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,7 +14,7 @@ func profileLauncherPath(paths AppPaths, profile, generation, command string) (s
 	if _, err := profileFilename(strings.TrimSuffix(profile, ".toml")); err != nil || !strings.HasSuffix(profile, ".toml") {
 		return "", appError("invalid_config", "invalid launcher profile")
 	}
-	if !generationIDPattern.MatchString(generation) || command == "" || filepath.Base(command) != command || strings.ContainsAny(command, `/\\`) || command == "." || command == ".." {
+	if !profilefiles.ValidID(generation) || command == "" || filepath.Base(command) != command || strings.ContainsAny(command, `/\\`) || command == "." || command == ".." {
 		return "", appError("invalid_config", "invalid profile launcher path")
 	}
 	dir := filepath.Join(paths.Profiles, strings.TrimSuffix(profile, ".toml"), "launchers", generation)
@@ -85,7 +87,7 @@ func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]t
 	if settings.GenerationID == "" {
 		return nil, nil
 	}
-	packages := packagesForProfile(db, settings.ProfileName)
+	packages := store.PackagesForProfile(db, settings.ProfileName)
 	libraries := packageRuntimeLibraries(paths, packages)
 	changes := []transactionFileChange{}
 	for _, spec := range settings.Enabled {

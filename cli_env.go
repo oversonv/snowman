@@ -3,6 +3,7 @@ package snowman
 import (
 	"context"
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"runtime"
 	"strings"
@@ -126,7 +127,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		resolvedArgs := append([]string(nil), args...)
 		name, version, _ := parseRemoveSpec(arg)
 		if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
-			profilePkgs := packagesForProfile(db, targetProfile.ProfileName)
+			profilePkgs := store.PackagesForProfile(db, targetProfile.ProfileName)
 			for idx, spec := range resolvedArgs {
 				rName, rVer, rErr := parseRemoveSpec(spec)
 				if rErr == nil && strings.EqualFold(rVer, "latest") {
@@ -203,7 +204,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
-			pkgs := packagesForProfile(db, targetProfile.ProfileName)
+			pkgs := store.PackagesForProfile(db, targetProfile.ProfileName)
 			items := make([]InstalledPackage, 0, len(pkgs))
 			for _, pkg := range pkgs {
 				items = append(items, pkg)
@@ -213,7 +214,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			}
 			break
 		}
-		lines := listInstalled(databaseForProfile(db, targetProfile))
+		lines := store.ListInstalled(store.DatabaseForProfile(db, targetProfile))
 		if len(lines) == 0 {
 			fmt.Printf("%s\n", uvDim("No packages are installed in profile "+strings.TrimSuffix(targetProfile.ProfileName, ".toml")+"."))
 		}
@@ -226,8 +227,8 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		if version == "" {
 			if targetProfile, err := loadEnvironmentSettings(paths, profile); err == nil {
-				if curDB, err := loadDatabase(paths.Database); err == nil {
-					if pkg, ok := packagesForProfile(curDB, targetProfile.ProfileName)[normalizePackageName(name)]; ok {
+				if curDB, err := store.LoadDatabase(paths.Database); err == nil {
+					if pkg, ok := store.PackagesForProfile(curDB, targetProfile.ProfileName)[normalizePackageName(name)]; ok {
 						version = pkg.Version
 					}
 				}
@@ -243,7 +244,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		lines := frozenPackages(databaseForProfile(db, targetProfile))
+		lines := store.FrozenPackages(store.DatabaseForProfile(db, targetProfile))
 		if options.jsonOutput {
 			if err := renderJSONOutput(lines); err != nil {
 				return reportError(cliCtx, err)
@@ -335,7 +336,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		state, err := loadDatabaseWithOptions(paths.Database, readOnly)
+		state, err := store.LoadDatabaseWithOptions(paths.Database, readOnly)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}

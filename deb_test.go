@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,7 +145,7 @@ func TestDebPackageWithMaintainerScriptsIsAcceptedAndReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Debian package with postinst should be accepted: %v", err)
 	}
-	manifest, files, err := inspectPackageArchive(context.Background(), archive)
+	manifest, files, err := store.InspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatalf("converted package failed validation: %v", err)
 	}
@@ -170,7 +171,7 @@ func TestDebPackageWithNestedPostinstNameIsNotTreatedAsMaintainerScript(t *testi
 	if err != nil {
 		t.Fatalf("nested postinst-looking file should not be treated as a hook: %v", err)
 	}
-	manifest, _, err := inspectPackageArchive(context.Background(), archive)
+	manifest, _, err := store.InspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestDebPackageConversionWithoutDpkgDeb(t *testing.T) {
 	if err != nil {
 		t.Fatalf("native .deb parser failed without dpkg-deb: %v", err)
 	}
-	manifest, files, err := inspectPackageArchive(context.Background(), archive)
+	manifest, files, err := store.InspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatalf("converted archive failed validation: %v", err)
 	}
@@ -222,7 +223,7 @@ func TestDebPackageConversionWithoutDpkgDeb(t *testing.T) {
 		t.Fatal("relative Debian symlink was not preserved in the staging archive")
 	}
 	destination := filepath.Join(t.TempDir(), "store")
-	if _, err := extractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
+	if _, err := store.ExtractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
 		t.Fatalf("package extraction failed: %v", err)
 	}
 	linkTarget, err := os.Readlink(filepath.Join(destination, "payload", "bin", "demo-link"))
@@ -274,7 +275,7 @@ func TestDebParserMapsAbsoluteTermuxSymlinksToRelativeStorePaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, _, err := inspectPackageArchive(context.Background(), archive)
+	manifest, _, err := store.InspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,12 +363,12 @@ func TestDebianRelativeLibrarySymlinkRemainsInsidePayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, _, err := inspectPackageArchive(context.Background(), archive)
+	manifest, _, err := store.InspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "store")
-	if _, err := extractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
+	if _, err := store.ExtractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
 		t.Fatal(err)
 	}
 	linkPath := filepath.Join(destination, "payload", "bin", "demo-lib")
@@ -405,12 +406,12 @@ func TestDebParserPreservesEmptyDirectories(t *testing.T) {
 	if !found {
 		t.Fatal("empty directory was dropped from the converted package archive")
 	}
-	manifest, _, err := inspectPackageArchive(context.Background(), archive)
+	manifest, _, err := store.InspectPackageArchive(context.Background(), archive)
 	if err != nil {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "store")
-	if _, err := extractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
+	if _, err := store.ExtractPackageArchive(context.Background(), archive, destination, manifest); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(destination, "payload", "usr", "share", "dirs", "empty"))

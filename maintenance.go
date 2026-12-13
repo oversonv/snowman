@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,7 +101,7 @@ func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorR
 		add(doctorOK, dir.label, dir.path)
 	}
 
-	if err := ensureProfileClosure(paths, &db, settings); err != nil {
+	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
 		add(doctorFail, "active profile closure: "+err.Error(), "")
 	} else {
 		add(doctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")
@@ -108,7 +109,7 @@ func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorR
 
 	corrupt := 0
 	for _, pkg := range db.Packages {
-		if err := verifyStoredPackage(paths, pkg); err != nil {
+		if err := store.VerifyStoredPackage(paths, pkg); err != nil {
 			add(doctorFail, fmt.Sprintf("store package %s==%s: %v", pkg.Name, pkg.Version, err), "")
 			corrupt++
 		}

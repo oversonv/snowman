@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +30,7 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 	demo := writeIntegrityFixturePackage(t, paths, "demo")
 	tool := writeIntegrityFixturePackage(t, paths, "tool")
 	settings := Settings{ProfileName: "default.toml", Enabled: []string{"demo#1.0.0", "tool#1.0.0"}}
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Artifacts[demo.Dir], db.Artifacts[tool.Dir] = demo, tool
 	db.ProfileClosures[settings.ProfileName] = map[string]string{"demo": demo.Dir, "tool": tool.Dir}
 	generation, err := newProfileGeneration(settings.ProfileName, settings, db)
@@ -39,7 +41,7 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generationData, err := encodeGeneration(generation)
+	generationData, err := profilefiles.Encode(generation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +51,7 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 	settings.GenerationID = generation.ID
 	db.ProfileClosures[settings.ProfileName] = map[string]string{"tool": tool.Dir}
 	settings.Enabled = []string{"tool#1.0.0"}
-	if err := ensureProfileClosure(paths, &db, settings); err == nil {
+	if err := store.EnsureProfileClosure(paths, &db, settings); err == nil {
 		t.Fatal("profile spec and closure drifted from the active immutable generation without rejection")
 	} else {
 		if !strings.Contains(err.Error(), "active generation") {

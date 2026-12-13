@@ -1,4 +1,4 @@
-package snowman
+package store
 
 import (
 	"crypto/sha256"
@@ -10,52 +10,61 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	versionpkg "github.com/oversonv/snowman/internal/version"
 )
 
-const databaseSchemaVersion = 5
+// SchemaVersion is the store.json schema version.
+const SchemaVersion = 5
 
-func emptyDatabase() Database {
-	return Database{
-		SchemaVersion: databaseSchemaVersion, Packages: map[string]InstalledPackage{},
-		LegacyPackages: map[string]InstalledPackage{}, Artifacts: map[string]InstalledPackage{},
+const databaseSchemaVersion = SchemaVersion
+
+func EmptyDatabase() domain.Database {
+	return domain.Database{
+		SchemaVersion: databaseSchemaVersion, Packages: map[string]domain.InstalledPackage{},
+		LegacyPackages: map[string]domain.InstalledPackage{}, Artifacts: map[string]domain.InstalledPackage{},
 		ProfileClosures: map[string]map[string]string{}, ProfileFrozen: map[string]map[string]string{},
 	}
 }
 
-func loadDatabase(path string) (Database, error) {
-	return loadDatabaseWithOptions(path, false)
+func LoadDatabase(path string) (domain.Database, error) {
+	return LoadDatabaseWithOptions(path, false)
 }
 
 // loadDatabaseWithOptions validates database state without repairing or
 // migrating files when readOnly is true. Read-only CLI commands must not
 // mutate package metadata as a side effect of inspecting it.
-func loadDatabaseWithOptions(path string, readOnly bool) (Database, error) {
+func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return emptyDatabase(), nil
+		return EmptyDatabase(), nil
 	}
 	if err != nil {
-		return Database{}, appError("io_error", err.Error())
+		return domain.Database{}, apperrors.New("io_error", err.Error())
 	}
 	if strings.TrimSpace(string(raw)) == "null" {
-		return Database{}, appError("invalid_database", "legacy database must be a JSON object")
+		return domain.Database{}, apperrors.New("invalid_database", "legacy database must be a JSON object")
 	}
-	var db Database
+	var db domain.Database
 	if err := json.Unmarshal(raw, &db); err == nil && (db.Packages != nil || db.Artifacts != nil || db.ProfileClosures != nil) {
 		if db.SchemaVersion > databaseSchemaVersion {
-			return Database{}, appError("invalid_database", fmt.Sprintf("database schema %d is newer than supported schema %d", db.SchemaVersion, databaseSchemaVersion))
+			return domain.Database{}, apperrors.New("invalid_database", fmt.Sprintf("database schema %d is newer than supported schema %d", db.SchemaVersion, databaseSchemaVersion))
 		}
 		if db.SchemaVersion == 0 {
 			db.SchemaVersion = databaseSchemaVersion
 		}
 		if db.LegacyPackages == nil {
-			db.LegacyPackages = map[string]InstalledPackage{}
+			db.LegacyPackages = map[string]domain.InstalledPackage{}
 		}
 		if db.Packages == nil {
-			db.Packages = map[string]InstalledPackage{}
+			db.Packages = map[string]domain.InstalledPackage{}
 		}
 		if db.Artifacts == nil {
-			db.Artifacts = map[string]InstalledPackage{}
+			db.Artifacts = map[string]domain.InstalledPackage{}
 		}
 		if db.ProfileClosures == nil {
 			db.ProfileClosures = map[string]map[string]string{}
@@ -71,15 +80,15 @@ func loadDatabaseWithOptions(path string, readOnly bool) (Database, error) {
 		migratedLegacyKeys := migrateLegacyPackageKeys(&db)
 		storePath := filepath.Join(filepath.Dir(filepath.Dir(path)), "store")
 		if err := validateDatabase(db, storePath); err != nil {
-			return Database{}, appError("invalid_database", err.Error())
+			return domain.Database{}, apperrors.New("invalid_database", err.Error())
 		}
 		changed := migratedLegacyKeys
 		if !readOnly && cleanMissingUnreferencedArtifacts(storePath, &db) {
 			changed = true
 		}
 		if changed && !readOnly {
-			if err := saveDatabase(path, db); err != nil {
-				return Database{}, err
+			if err := SaveDatabase(path, db); err != nil {
+				return domain.Database{}, err
 			}
 		}
 		return db, nil
@@ -90,28 +99,28 @@ func loadDatabaseWithOptions(path string, readOnly bool) (Database, error) {
 		Dir     string `json:"dir"`
 	}
 	if err := json.Unmarshal(raw, &legacy); err != nil {
-		return Database{}, appError("invalid_json", err.Error())
+		return domain.Database{}, apperrors.New("invalid_json", err.Error())
 	}
-	db = emptyDatabase()
-	legacyRecords := make([]InstalledPackage, 0, len(legacy))
+	db = EmptyDatabase()
+	legacyRecords := make([]domain.InstalledPackage, 0, len(legacy))
 	for _, old := range legacy {
-		if old.Name == "" || !isValidVersion(old.Version) || !safeStoreDirectoryName(old.Dir) || !isValidPackageName(old.Name) {
-			return Database{}, appError("invalid_database", "legacy package record is incomplete or invalid")
+		if old.Name == "" || !versionpkg.IsValid(old.Version) || !SafeStoreDirectoryName(old.Dir) || !versionpkg.IsValidPackageName(old.Name) {
+			return domain.Database{}, apperrors.New("invalid_database", "legacy package record is incomplete or invalid")
 		}
 		hash := strings.SplitN(old.Dir, "-", 2)[0]
-		legacyRecords = append(legacyRecords, InstalledPackage{Name: old.Name, Version: old.Version, Hash: hash, Dir: old.Dir, Source: "legacy", Dependencies: []string{}, Files: []string{}, Entrypoints: []string{}})
+		legacyRecords = append(legacyRecords, domain.InstalledPackage{Name: old.Name, Version: old.Version, Hash: hash, Dir: old.Dir, Source: "legacy", Dependencies: []string{}, Files: []string{}, Entrypoints: []string{}})
 	}
 	sort.Slice(legacyRecords, func(i, j int) bool {
 		return legacyPackageKey(legacyRecords[i].Name, legacyRecords[i].Version) < legacyPackageKey(legacyRecords[j].Name, legacyRecords[j].Version)
 	})
 	for _, record := range legacyRecords {
-		key := normalizePackageName(record.Name)
+		key := versionpkg.NormalizePackageName(record.Name)
 		previous, exists := db.Packages[key]
 		if !exists {
 			db.Packages[key] = record
 			continue
 		}
-		cmp, _ := compareVersions(record.Version, previous.Version)
+		cmp, _ := versionpkg.Compare(record.Version, previous.Version)
 		if cmp > 0 {
 			db.LegacyPackages[legacyPackageKey(previous.Name, previous.Version)] = previous
 			db.Packages[key] = record
@@ -120,20 +129,20 @@ func loadDatabaseWithOptions(path string, readOnly bool) (Database, error) {
 		}
 	}
 	if !readOnly {
-		if err := saveDatabase(path, db); err != nil {
-			return Database{}, err
+		if err := SaveDatabase(path, db); err != nil {
+			return domain.Database{}, err
 		}
 	}
 	return db, nil
 }
 
 func legacyPackageKey(name, version string) string {
-	return formatPackageVersion(normalizePackageName(name), version)
+	return versionpkg.FormatPackageVersion(versionpkg.NormalizePackageName(name), version)
 }
 
 // migrateLegacyPackageKeys rewrites legacy "<name>==<version>" keys from
 // database schema 4 and earlier to the canonical "<name>#<version>" form.
-func migrateLegacyPackageKeys(db *Database) bool {
+func migrateLegacyPackageKeys(db *domain.Database) bool {
 	if db == nil || len(db.LegacyPackages) == 0 {
 		return false
 	}
@@ -153,18 +162,18 @@ func migrateLegacyPackageKeys(db *Database) bool {
 // cleanMissingUnreferencedArtifacts removes stale database records only when
 // their Store directory is already gone and no profile closure refers to them.
 // Existing Store artifacts are retained even when currently unreferenced.
-func cleanMissingUnreferencedArtifacts(storePath string, db *Database) bool {
+func cleanMissingUnreferencedArtifacts(storePath string, db *domain.Database) bool {
 	if db == nil {
 		return false
 	}
 	missing := map[string]bool{}
 	root := filepath.Dir(storePath)
-	paths := AppPaths{Root: root, Store: storePath, Profiles: filepath.Join(root, "profiles")}
+	paths := platform.AppPaths{Root: root, Store: storePath, Profiles: filepath.Join(root, "profiles")}
 	for id := range db.Artifacts {
-		if artifactReferencedByClosure(db.ProfileClosures, id) {
+		if ArtifactReferencedByClosure(db.ProfileClosures, id) {
 			continue
 		}
-		if referenced, err := artifactReferencedByGenerations(paths, id); err != nil || referenced {
+		if referenced, err := profilefiles.ArtifactReferencedByGenerations(paths.Profiles, id); err != nil || referenced {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(storePath, id)); os.IsNotExist(err) {
@@ -190,7 +199,7 @@ func cleanMissingUnreferencedArtifacts(storePath string, db *Database) bool {
 	return true
 }
 
-func artifactReferencedByClosure(closures map[string]map[string]string, artifactID string) bool {
+func ArtifactReferencedByClosure(closures map[string]map[string]string, artifactID string) bool {
 	for _, closure := range closures {
 		for _, referenced := range closure {
 			if referenced == artifactID {
@@ -201,16 +210,16 @@ func artifactReferencedByClosure(closures map[string]map[string]string, artifact
 	return false
 }
 
-func saveDatabase(path string, db Database) error {
+func SaveDatabase(path string, db domain.Database) error {
 	db.SchemaVersion = databaseSchemaVersion
 	if db.Packages == nil {
-		db.Packages = map[string]InstalledPackage{}
+		db.Packages = map[string]domain.InstalledPackage{}
 	}
 	if db.LegacyPackages == nil {
-		db.LegacyPackages = map[string]InstalledPackage{}
+		db.LegacyPackages = map[string]domain.InstalledPackage{}
 	}
 	if db.Artifacts == nil {
-		db.Artifacts = map[string]InstalledPackage{}
+		db.Artifacts = map[string]domain.InstalledPackage{}
 	}
 	if db.ProfileClosures == nil {
 		db.ProfileClosures = map[string]map[string]string{}
@@ -223,19 +232,19 @@ func saveDatabase(path string, db Database) error {
 			db.Artifacts[pkg.Dir] = pkg
 		}
 	}
-	if err := atomicWriteJSON(path, db); err != nil {
-		return appError("io_error", err.Error())
+	if err := platform.AtomicWriteJSON(path, db); err != nil {
+		return apperrors.New("io_error", err.Error())
 	}
 	return nil
 }
 
-func databasePackageKey(name string) string { return normalizePackageName(name) }
+func databasePackageKey(name string) string { return versionpkg.NormalizePackageName(name) }
 
-func cloneDatabase(db Database) Database {
-	clone := Database{
+func CloneDatabase(db domain.Database) domain.Database {
+	clone := domain.Database{
 		SchemaVersion: databaseSchemaVersion,
-		Packages:      map[string]InstalledPackage{}, LegacyPackages: map[string]InstalledPackage{},
-		Artifacts: map[string]InstalledPackage{}, ProfileClosures: map[string]map[string]string{},
+		Packages:      map[string]domain.InstalledPackage{}, LegacyPackages: map[string]domain.InstalledPackage{},
+		Artifacts: map[string]domain.InstalledPackage{}, ProfileClosures: map[string]map[string]string{},
 		ProfileFrozen: map[string]map[string]string{},
 	}
 	for key, pkg := range db.Packages {
@@ -262,15 +271,15 @@ func cloneDatabase(db Database) Database {
 	return clone
 }
 
-func databaseForProfile(db Database, settings Settings) Database {
-	return Database{
-		Packages:       packagesForProfile(db, settings.ProfileName),
-		LegacyPackages: map[string]InstalledPackage{}, Artifacts: db.Artifacts,
+func DatabaseForProfile(db domain.Database, settings domain.Settings) domain.Database {
+	return domain.Database{
+		Packages:       PackagesForProfile(db, settings.ProfileName),
+		LegacyPackages: map[string]domain.InstalledPackage{}, Artifacts: db.Artifacts,
 	}
 }
 
-func packagesForProfile(db Database, profile string) map[string]InstalledPackage {
-	packages := map[string]InstalledPackage{}
+func PackagesForProfile(db domain.Database, profile string) map[string]domain.InstalledPackage {
+	packages := map[string]domain.InstalledPackage{}
 	if profile == "" {
 		return packages
 	}
@@ -280,36 +289,40 @@ func packagesForProfile(db Database, profile string) map[string]InstalledPackage
 	}
 	for name, artifactID := range closure {
 		pkg, exists := db.Artifacts[artifactID]
-		if !exists || normalizePackageName(pkg.Name) != normalizePackageName(name) {
+		if !exists || versionpkg.NormalizePackageName(pkg.Name) != versionpkg.NormalizePackageName(name) {
 			continue
 		}
-		pkg.Frozen = versionsEqual(db.ProfileFrozen[profile][normalizePackageName(name)], pkg.Version)
-		packages[normalizePackageName(name)] = pkg
+		pkg.Frozen = versionpkg.Equal(db.ProfileFrozen[profile][versionpkg.NormalizePackageName(name)], pkg.Version)
+		packages[versionpkg.NormalizePackageName(name)] = pkg
 	}
 	return packages
 }
 
-func ensureProfileClosure(paths AppPaths, db *Database, settings Settings) error {
-	return ensureProfileClosureWithMissingArtifacts(paths, db, settings, false)
+func EnsureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings) error {
+	return EnsureProfileClosureWithMissingArtifacts(paths, db, settings, false)
 }
 
-func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, settings Settings, allowMissing bool) error {
+func EnsureProfileClosureWithMissingArtifacts(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool) error {
 	if db == nil || settings.ProfileName == "" {
-		return appError("invalid_database", "profile identity is missing while validating its package closure")
+		return apperrors.New("invalid_database", "profile identity is missing while validating its package closure")
 	}
 	if settings.GenerationID != "" {
-		generation, err := readProfileGeneration(paths, settings.ProfileName, settings.GenerationID)
+		manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, settings.GenerationID)
+		if err != nil {
+			return err
+		}
+		generation, err := profilefiles.ReadManifest(manifestPath, settings.ProfileName, settings.GenerationID)
 		if err != nil {
 			return err
 		}
 		if !sameEnabledSpecs(generation.Enabled, settings.Enabled) {
-			return appError("invalid_database", "profile roots do not match the active generation")
+			return apperrors.New("invalid_database", "profile roots do not match the active generation")
 		}
 		if !sameArtifactReferences(generation.Closure, db.ProfileClosures[settings.ProfileName]) {
-			return appError("invalid_database", "profile closure does not match the active generation")
+			return apperrors.New("invalid_database", "profile closure does not match the active generation")
 		}
 		if !sameArtifactReferences(generation.Frozen, db.ProfileFrozen[settings.ProfileName]) {
-			return appError("invalid_database", "profile freeze state does not match the active generation")
+			return apperrors.New("invalid_database", "profile freeze state does not match the active generation")
 		}
 	}
 	closure, exists := db.ProfileClosures[settings.ProfileName]
@@ -317,15 +330,15 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 		if len(settings.Enabled) == 0 {
 			return nil
 		}
-		return appError("invalid_database", "profile package closure is missing; run profiles update to rebuild it")
+		return apperrors.New("invalid_database", "profile package closure is missing; run profiles update to rebuild it")
 	}
 
-	packages := make(map[string]InstalledPackage, len(closure))
+	packages := make(map[string]domain.InstalledPackage, len(closure))
 	for name, artifactID := range closure {
-		key := normalizePackageName(name)
+		key := versionpkg.NormalizePackageName(name)
 		pkg, found := db.Artifacts[artifactID]
-		if !found || artifactID != pkg.Dir || key == "" || key != normalizePackageName(pkg.Name) {
-			return appError("invalid_database", fmt.Sprintf("profile %s has an invalid artifact reference for %s", settings.ProfileName, name))
+		if !found || artifactID != pkg.Dir || key == "" || key != versionpkg.NormalizePackageName(pkg.Name) {
+			return apperrors.New("invalid_database", fmt.Sprintf("profile %s has an invalid artifact reference for %s", settings.ProfileName, name))
 		}
 		if allowMissing {
 			_, statErr := os.Lstat(filepath.Join(paths.Store, pkg.Dir))
@@ -334,12 +347,12 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 				continue
 			}
 			if statErr != nil {
-				return wrapAppError("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, statErr)
+				return apperrors.Wrap("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, statErr)
 			}
 		}
-		if err := verifyStoredPackage(paths, pkg); err != nil {
+		if err := VerifyStoredPackage(paths, pkg); err != nil {
 			if !allowMissing {
-				return wrapAppError("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, err)
+				return apperrors.Wrap("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, err)
 			}
 			// Package installation can repair an existing but corrupted artifact.
 			// Keep its metadata in the plan so the resolver can fetch and replace it.
@@ -348,19 +361,19 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 	}
 
 	for _, spec := range settings.Enabled {
-		name, version, err := parseStoredPackageVersion(spec)
+		name, version, err := versionpkg.ParseStoredPackageVersion(spec)
 		if err != nil {
-			return wrapAppError("invalid_config", "invalid enabled package in profile "+settings.ProfileName, err)
+			return apperrors.Wrap("invalid_config", "invalid enabled package in profile "+settings.ProfileName, err)
 		}
-		pkg, found := packages[normalizePackageName(name)]
-		if !found || !versionsEqual(pkg.Version, version) {
-			return appError("invalid_database", "profile closure does not contain enabled root "+spec)
+		pkg, found := packages[versionpkg.NormalizePackageName(name)]
+		if !found || !versionpkg.Equal(pkg.Version, version) {
+			return apperrors.New("invalid_database", "profile closure does not contain enabled root "+spec)
 		}
 	}
 	for name, version := range db.ProfileFrozen[settings.ProfileName] {
-		pkg, found := packages[normalizePackageName(name)]
-		if !found || !versionsEqual(pkg.Version, version) {
-			return appError("invalid_database", "profile freeze state references an absent or different package: "+name)
+		pkg, found := packages[versionpkg.NormalizePackageName(name)]
+		if !found || !versionpkg.Equal(pkg.Version, version) {
+			return apperrors.New("invalid_database", "profile freeze state references an absent or different package: "+name)
 		}
 	}
 
@@ -372,37 +385,37 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 			return nil
 		}
 		if visiting[key] {
-			return appError("dependency_cycle", key)
+			return apperrors.New("dependency_cycle", key)
 		}
 		pkg, found := packages[key]
 		if !found {
-			return appError("invalid_database", "profile dependency is absent from its closure: "+key)
+			return apperrors.New("invalid_database", "profile dependency is absent from its closure: "+key)
 		}
 		visiting[key] = true
 		for _, dependency := range pkg.Dependencies {
-			alternatives, err := parseDependencyGroup(dependency)
+			alternatives, err := ParseDependencyGroup(dependency)
 			if err != nil {
-				return wrapAppError("invalid_database", "invalid dependency in stored package "+pkg.Name, err)
+				return apperrors.Wrap("invalid_database", "invalid dependency in stored package "+pkg.Name, err)
 			}
 			satisfied := false
 			var selectedKey string
 			for _, alternative := range alternatives {
 				name, constraint := alternative[0], alternative[1]
-				if candidate, ok := packages[normalizePackageName(name)]; ok {
-					if matches, versionErr := versionSatisfies(candidate.Version, constraint); versionErr == nil && matches {
-						satisfied, selectedKey = true, normalizePackageName(name)
+				if candidate, ok := packages[versionpkg.NormalizePackageName(name)]; ok {
+					if matches, versionErr := versionpkg.Satisfies(candidate.Version, constraint); versionErr == nil && matches {
+						satisfied, selectedKey = true, versionpkg.NormalizePackageName(name)
 						break
 					}
 				}
 				if version, ok := systemPackageVersion(name); ok {
-					if matches, versionErr := versionSatisfies(version, constraint); versionErr == nil && matches {
+					if matches, versionErr := versionpkg.Satisfies(version, constraint); versionErr == nil && matches {
 						satisfied = true
 						break
 					}
 				}
 			}
 			if !satisfied {
-				return appError("invalid_database", fmt.Sprintf("profile closure does not satisfy %s required by %s", dependency, pkg.Name))
+				return apperrors.New("invalid_database", fmt.Sprintf("profile closure does not satisfy %s required by %s", dependency, pkg.Name))
 			}
 			if selectedKey != "" {
 				if err := visit(selectedKey); err != nil {
@@ -415,13 +428,13 @@ func ensureProfileClosureWithMissingArtifacts(paths AppPaths, db *Database, sett
 		return nil
 	}
 	for _, spec := range settings.Enabled {
-		name, _, _ := parseStoredPackageVersion(spec)
-		if err := visit(normalizePackageName(name)); err != nil {
+		name, _, _ := versionpkg.ParseStoredPackageVersion(spec)
+		if err := visit(versionpkg.NormalizePackageName(name)); err != nil {
 			return err
 		}
 	}
 	if len(reachable) != len(packages) {
-		return appError("invalid_database", "profile closure contains artifacts that are not reachable from enabled roots")
+		return apperrors.New("invalid_database", "profile closure contains artifacts that are not reachable from enabled roots")
 	}
 	return nil
 }
@@ -438,9 +451,9 @@ func sameArtifactReferences(a, b map[string]string) bool {
 	return true
 }
 
-func setProfileClosure(db *Database, profile string, packages map[string]InstalledPackage) {
+func SetProfileClosure(db *domain.Database, profile string, packages map[string]domain.InstalledPackage) {
 	if db.Artifacts == nil {
-		db.Artifacts = map[string]InstalledPackage{}
+		db.Artifacts = map[string]domain.InstalledPackage{}
 	}
 	if db.ProfileClosures == nil {
 		db.ProfileClosures = map[string]map[string]string{}
@@ -450,7 +463,7 @@ func setProfileClosure(db *Database, profile string, packages map[string]Install
 	}
 	closure := make(map[string]string, len(packages))
 	for name, pkg := range packages {
-		key := normalizePackageName(name)
+		key := versionpkg.NormalizePackageName(name)
 		artifactID := pkg.Dir
 		closure[key] = artifactID
 		db.Artifacts[artifactID] = pkg
@@ -459,7 +472,7 @@ func setProfileClosure(db *Database, profile string, packages map[string]Install
 	if frozen, exists := db.ProfileFrozen[profile]; exists {
 		for name, frozenVersion := range frozen {
 			pkg, selected := packages[name]
-			if !selected || !versionsEqual(pkg.Version, frozenVersion) {
+			if !selected || !versionpkg.Equal(pkg.Version, frozenVersion) {
 				delete(frozen, name)
 			}
 		}
@@ -475,11 +488,11 @@ func isSHA256(value string) bool {
 }
 
 func canonicalStoredSpec(spec string) string {
-	name, version, err := parseStoredPackageVersion(spec)
+	name, version, err := versionpkg.ParseStoredPackageVersion(spec)
 	if err != nil {
 		return spec
 	}
-	return formatPackageVersion(name, version)
+	return versionpkg.FormatPackageVersion(name, version)
 }
 
 func sameEnabledSpecs(a, b []string) bool {
@@ -494,7 +507,7 @@ func sameEnabledSpecs(a, b []string) bool {
 	return true
 }
 
-func sameStrings(a, b []string) bool {
+func SameStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -506,10 +519,10 @@ func sameStrings(a, b []string) bool {
 	return true
 }
 
-func safeStoreDirectoryName(name string) bool {
+func SafeStoreDirectoryName(name string) bool {
 	return name != "" && name != "." && name != ".." && !filepath.IsAbs(name) && filepath.Base(name) == name && !strings.Contains(name, "\\")
 }
-func listInstalled(db Database) []string {
+func ListInstalled(db domain.Database) []string {
 	keys := make([]string, 0, len(db.Packages))
 	for key := range db.Packages {
 		keys = append(keys, key)
@@ -522,7 +535,7 @@ func listInstalled(db Database) []string {
 		if p.Frozen {
 			suffix = " [frozen]"
 		}
-		lines = append(lines, formatPackageVersion(p.Name, p.Version)+suffix)
+		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version)+suffix)
 	}
 	legacyKeys := make([]string, 0, len(db.LegacyPackages))
 	for key := range db.LegacyPackages {
@@ -531,11 +544,11 @@ func listInstalled(db Database) []string {
 	sort.Strings(legacyKeys)
 	for _, key := range legacyKeys {
 		p := db.LegacyPackages[key]
-		lines = append(lines, formatPackageVersion(p.Name, p.Version)+" [legacy]")
+		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version)+" [legacy]")
 	}
 	return lines
 }
-func frozenPackages(db Database) []string {
+func FrozenPackages(db domain.Database) []string {
 	keys := make([]string, 0)
 	for key, p := range db.Packages {
 		if p.Frozen {
@@ -546,14 +559,14 @@ func frozenPackages(db Database) []string {
 	lines := make([]string, 0, len(keys))
 	for _, key := range keys {
 		p := db.Packages[key]
-		lines = append(lines, formatPackageVersion(p.Name, p.Version))
+		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version))
 	}
 	return lines
 }
 
-func validateDatabase(db Database, storePath string) error {
-	validateRecord := func(key string, p InstalledPackage, legacy bool) error {
-		if !isValidPackageName(p.Name) || databasePackageKey(p.Name) == "" || !isValidVersion(p.Version) || !safeStoreDirectoryName(p.Dir) {
+func validateDatabase(db domain.Database, storePath string) error {
+	validateRecord := func(key string, p domain.InstalledPackage, legacy bool) error {
+		if !versionpkg.IsValidPackageName(p.Name) || databasePackageKey(p.Name) == "" || !versionpkg.IsValid(p.Version) || !SafeStoreDirectoryName(p.Dir) {
 			return fmt.Errorf("invalid package database record %q", key)
 		}
 		if !legacy && databasePackageKey(p.Name) != key {
@@ -563,17 +576,17 @@ func validateDatabase(db Database, storePath string) error {
 			return fmt.Errorf("invalid legacy package database key: %q", key)
 		}
 		if !legacy && p.Source != "legacy" {
-			if !isSHA256(p.Hash) || p.Dir != packageDirectory(p.Hash, p.Name, p.Version) || !isSHA256(p.ManifestHash) || !isSHA256(p.ChecksumsHash) {
+			if !isSHA256(p.Hash) || p.Dir != PackageDirectory(p.Hash, p.Name, p.Version) || !isSHA256(p.ManifestHash) || !isSHA256(p.ChecksumsHash) {
 				return fmt.Errorf("invalid package build identity in database: %q", key)
 			}
 		}
 		for _, file := range p.Files {
-			if !safeArchivePath(file) {
+			if !platform.SafeArchivePath(file) {
 				return fmt.Errorf("invalid package file path in database: %q", file)
 			}
 		}
 		for _, entry := range p.Entrypoints {
-			if !safeArchivePath(entry) || !strings.HasPrefix(entry, "payload/bin/") {
+			if !platform.SafeArchivePath(entry) || !strings.HasPrefix(entry, "payload/bin/") {
 				return fmt.Errorf("invalid package entrypoint in database: %q", entry)
 			}
 		}
@@ -587,12 +600,12 @@ func validateDatabase(db Database, storePath string) error {
 			knownFiles[file] = true
 		}
 		for file, mode := range p.Modes {
-			if !safeArchivePath(file) || !strings.HasPrefix(file, "payload/") || !knownFiles[file] || (mode != uint32(os.ModeSymlink) && mode > 0o777) {
+			if !platform.SafeArchivePath(file) || !strings.HasPrefix(file, "payload/") || !knownFiles[file] || (mode != uint32(os.ModeSymlink) && mode > 0o777) {
 				return fmt.Errorf("invalid package mode record: %q", file)
 			}
 		}
 		for _, dep := range p.Dependencies {
-			if _, err := parseDependencyGroup(dep); err != nil {
+			if _, err := ParseDependencyGroup(dep); err != nil {
 				return fmt.Errorf("invalid dependency in package database: %w", err)
 			}
 		}
@@ -621,7 +634,7 @@ func validateDatabase(db Database, storePath string) error {
 	}
 	for profile, closure := range db.ProfileClosures {
 		name := strings.TrimSuffix(profile, ".toml")
-		if filename, err := profileFilename(name); err != nil || filename != profile {
+		if filename, err := profilefiles.Filename(name); err != nil || filename != profile {
 			return fmt.Errorf("invalid profile closure name %q", profile)
 		}
 		for packageName, artifactID := range closure {
@@ -647,7 +660,7 @@ func hashFileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func verifyStoredPackage(paths AppPaths, p InstalledPackage) error {
+func VerifyStoredPackage(paths platform.AppPaths, p domain.InstalledPackage) error {
 	root := filepath.Join(paths.Store, p.Dir)
 	info, err := os.Lstat(root)
 	if err != nil {
@@ -660,17 +673,17 @@ func verifyStoredPackage(paths AppPaths, p InstalledPackage) error {
 	if err != nil {
 		return err
 	}
-	manifest, err := parsePackageTOML(metadataRaw)
+	manifest, err := ParsePackageTOML(metadataRaw)
 	if err != nil {
 		return err
 	}
-	if normalizePackageName(manifest.Name) != normalizePackageName(p.Name) || !versionsEqual(manifest.Version, p.Version) {
+	if versionpkg.NormalizePackageName(manifest.Name) != versionpkg.NormalizePackageName(p.Name) || !versionpkg.Equal(manifest.Version, p.Version) {
 		return fmt.Errorf("stored package identity mismatch")
 	}
-	if p.Hash != "" && p.Dir != packageDirectory(p.Hash, p.Name, p.Version) {
+	if p.Hash != "" && p.Dir != PackageDirectory(p.Hash, p.Name, p.Version) {
 		return fmt.Errorf("stored package build identity mismatch")
 	}
-	if !sameStrings(manifest.Dependencies, p.Dependencies) || !sameStrings(manifest.Entrypoints, p.Entrypoints) || !sameStrings(manifest.MaintainerScripts, p.MaintainerScripts) {
+	if !SameStrings(manifest.Dependencies, p.Dependencies) || !SameStrings(manifest.Entrypoints, p.Entrypoints) || !SameStrings(manifest.MaintainerScripts, p.MaintainerScripts) {
 		return fmt.Errorf("stored package metadata does not match database")
 	}
 	checksums, err := os.ReadFile(filepath.Join(root, "checksums.sha256"))
@@ -696,7 +709,7 @@ func verifyStoredPackage(paths AppPaths, p InstalledPackage) error {
 	return verifyStoredDirectoryTree(root, p, checked)
 }
 
-func verifyStoredChecksums(root string, p InstalledPackage, checksums []byte) (map[string]bool, error) {
+func verifyStoredChecksums(root string, p domain.InstalledPackage, checksums []byte) (map[string]bool, error) {
 	checked := map[string]bool{}
 	for _, line := range strings.Split(string(checksums), "\n") {
 		line = strings.TrimSpace(line)
@@ -709,7 +722,7 @@ func verifyStoredChecksums(root string, p InstalledPackage, checksums []byte) (m
 		}
 		digest := strings.TrimPrefix(parts[0], "*")
 		name := strings.TrimPrefix(parts[1], "*")
-		if !strings.HasPrefix(name, "payload/") || !safeArchivePath(name) || len(digest) != 64 {
+		if !strings.HasPrefix(name, "payload/") || !platform.SafeArchivePath(name) || len(digest) != 64 {
 			return nil, fmt.Errorf("invalid stored checksum path or digest")
 		}
 		if _, err := hex.DecodeString(digest); err != nil {
@@ -739,7 +752,7 @@ func verifyStoredChecksums(root string, p InstalledPackage, checksums []byte) (m
 			if readErr != nil {
 				return nil, readErr
 			}
-			if !safeSymlinkTarget(name, target) {
+			if !platform.SafeSymlinkTarget(name, target) {
 				return nil, fmt.Errorf("stored payload contains an unsafe symlink: %s", name)
 			}
 			sum := sha256.Sum256([]byte(target))
@@ -760,7 +773,7 @@ func verifyStoredChecksums(root string, p InstalledPackage, checksums []byte) (m
 	return checked, nil
 }
 
-func verifyStoredDirectoryTree(root string, p InstalledPackage, checked map[string]bool) error {
+func verifyStoredDirectoryTree(root string, p domain.InstalledPackage, checked map[string]bool) error {
 	actual := map[string]bool{}
 	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -782,7 +795,7 @@ func verifyStoredDirectoryTree(root string, p InstalledPackage, checked map[stri
 			if relErr != nil {
 				return relErr
 			}
-			if !safeSymlinkTarget(filepath.ToSlash(relativePath), linkTarget) {
+			if !platform.SafeSymlinkTarget(filepath.ToSlash(relativePath), linkTarget) {
 				return fmt.Errorf("stored package contains an unsafe symlink: %s", path)
 			}
 		} else if !info.Mode().IsRegular() {
@@ -799,7 +812,7 @@ func verifyStoredDirectoryTree(root string, p InstalledPackage, checked map[stri
 	}
 	expectedFiles := map[string]bool{}
 	for _, name := range p.Files {
-		if !safeArchivePath(name) || expectedFiles[name] {
+		if !platform.SafeArchivePath(name) || expectedFiles[name] {
 			return fmt.Errorf("invalid or duplicate file record: %s", name)
 		}
 		expectedFiles[name] = true
@@ -819,4 +832,31 @@ func verifyStoredDirectoryTree(root string, p InstalledPackage, checked map[stri
 		}
 	}
 	return nil
+}
+
+func systemPackageVersion(name string) (string, bool) {
+	v, ok := platform.SystemPackageVersion(name)
+	if !ok || !versionpkg.ParseDebian(v).Valid {
+		return "", false
+	}
+	return v, true
+}
+
+// ValidateProfileGeneration delegates owner/digest/frozen checks to
+// profilefiles and closure reachability to EnsureProfileClosure.
+func ValidateProfileGeneration(paths platform.AppPaths, generation domain.ProfileGeneration, db domain.Database) error {
+	if generation.SchemaVersion != profilefiles.SchemaVersion || !profilefiles.ValidID(generation.ID) {
+		return apperrors.New("invalid_database", "profile generation schema or ID is invalid")
+	}
+	if _, err := profilefiles.ProfilePath(paths.Profiles, generation.Profile); err != nil {
+		return apperrors.Wrap("invalid_database", "invalid profile generation owner", err)
+	}
+	if err := profilefiles.Validate(generation, db.Artifacts); err != nil {
+		return err
+	}
+	settings := domain.Settings{ProfileName: generation.Profile, Enabled: generation.Enabled}
+	checkDB := CloneDatabase(db)
+	checkDB.ProfileClosures[generation.Profile] = generation.Closure
+	checkDB.ProfileFrozen[generation.Profile] = generation.Frozen
+	return EnsureProfileClosure(paths, &checkDB, settings)
 }

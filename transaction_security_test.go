@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"testing"
@@ -123,7 +124,7 @@ func TestEnsureProfileLaunchersRejectsSymlinkedParent(t *testing.T) {
 		Name: "demo", Version: "1.0.0", Dir: "hash-demo-1.0.0",
 		Entrypoints: []string{"payload/bin/demo"},
 	}
-	db := emptyDatabase()
+	db := store.EmptyDatabase()
 	db.Artifacts[pkg.Dir] = pkg
 	db.ProfileClosures["default.toml"] = map[string]string{"demo": pkg.Dir}
 	settings := Settings{ProfileName: "default.toml", GenerationID: "123abc", Enabled: []string{"demo#1.0.0"}}

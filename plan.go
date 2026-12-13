@@ -3,12 +3,14 @@ package snowman
 import (
 	"context"
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/version"
 )
@@ -148,11 +150,11 @@ func verifyStoredPackageCached(paths AppPaths, plan *packagePlan, p InstalledPac
 		if cachedErr, ok := plan.VerifiedDirs[p.Dir]; ok {
 			return cachedErr
 		}
-		err := verifyStoredPackage(paths, p)
+		err := store.VerifyStoredPackage(paths, p)
 		plan.VerifiedDirs[p.Dir] = err
 		return err
 	}
-	return verifyStoredPackage(paths, p)
+	return store.VerifyStoredPackage(paths, p)
 }
 
 func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packagePlan, repo, name, version string, allowDowngrade bool) error {
@@ -235,7 +237,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 			}
 			if verifyStoredPackageCached(paths, plan, candidate) == nil {
 				manifestRaw, readErr := os.ReadFile(filepath.Join(paths.Store, candidate.Dir, "package.toml"))
-				manifest, parseErr := parsePackageTOML(manifestRaw)
+				manifest, parseErr := store.ParsePackageTOML(manifestRaw)
 				if readErr != nil || parseErr != nil || entry.Architecture != "" && !strings.EqualFold(goArchitectureForDebian(entry.Architecture), manifest.Architecture) {
 					continue
 				}
@@ -267,7 +269,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 				Name:         name,
 				Version:      version,
 				Hash:         entry.SHA256,
-				Dir:          packageDirectory(entry.SHA256, name, version),
+				Dir:          store.PackageDirectory(entry.SHA256, name, version),
 				Source:       repo,
 				Dependencies: append([]string{}, dependencies...),
 			}
@@ -327,7 +329,7 @@ func checkPackageConflicts(name, conflictsField string, plan *packagePlan, db Da
 	}
 	selfKey := normalizePackageName(name)
 	for _, group := range groups {
-		alts, altErr := parseDependencyGroup(group)
+		alts, altErr := store.ParseDependencyGroup(group)
 		if altErr != nil {
 			continue
 		}
@@ -439,7 +441,7 @@ func installedPackageFromArtifact(artifact PackageArtifact) InstalledPackage {
 		Name: artifact.Manifest.Name, Version: artifact.Manifest.Version,
 		Hash: artifact.Hash, ManifestHash: artifact.ManifestHash,
 		ChecksumsHash: artifact.ChecksumsHash,
-		Dir:           packageDirectory(artifact.Hash, artifact.Manifest.Name, artifact.Manifest.Version),
+		Dir:           store.PackageDirectory(artifact.Hash, artifact.Manifest.Name, artifact.Manifest.Version),
 		Source:        artifact.Source, Dependencies: append([]string{}, artifact.Manifest.Dependencies...),
 		Files: append([]string{}, artifact.Files...), Entrypoints: append([]string{}, artifact.Manifest.Entrypoints...),
 		MaintainerScripts: append([]string{}, artifact.Manifest.MaintainerScripts...),
@@ -448,7 +450,7 @@ func installedPackageFromArtifact(artifact PackageArtifact) InstalledPackage {
 }
 
 func resolveDependencyGroup(paths AppPaths, settings Settings, db Database, plan *packagePlan, dependency, preferredRepo string, allowDowngrade bool) error {
-	alternatives, err := parseDependencyGroup(dependency)
+	alternatives, err := store.ParseDependencyGroup(dependency)
 	if err != nil {
 		return err
 	}
@@ -538,7 +540,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	profileChanged := oldSettings.EnabledNeedsNormalization || encodeProfileTOML(oldSettings.Enabled) != encodeProfileTOML(newSettings.Enabled)
 	loadedChanged := switchLoaded && oldActive.ProfileName != newActive.ProfileName
 	activeChanged := encodeProfileTOML(oldActive.Enabled) != encodeProfileTOML(newActive.Enabled) || oldActive.ProfileName != newActive.ProfileName
-	closureChanged := db.SchemaVersion < databaseSchemaVersion
+	closureChanged := db.SchemaVersion < store.SchemaVersion
 	metadataChanged := false
 	if plan.Resolved != nil {
 		for _, pkg := range plan.Resolved {
@@ -610,7 +612,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 	}()
 	oldDB := db
-	newDB := cloneDatabase(db)
+	newDB := store.CloneDatabase(db)
 	keys := make([]string, 0, len(plan.Artifacts))
 	for k := range plan.Artifacts {
 		keys = append(keys, k)
@@ -623,7 +625,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	moves := []transactionMove{}
 	for idx, key := range keys {
 		a := plan.Artifacts[key]
-		dir := packageDirectory(a.Hash, a.Manifest.Name, a.Manifest.Version)
+		dir := store.PackageDirectory(a.Hash, a.Manifest.Name, a.Manifest.Version)
 		final := filepath.Join(paths.Store, dir)
 		needsExtract := plan.Replace[key]
 		if _, statErr := os.Lstat(final); statErr == nil {
@@ -642,7 +644,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 				moves = append(moves, transactionMove{Kind: "remove", Source: final, Destination: backup})
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
-			if _, err := extractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
+			if _, err := store.ExtractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
 				return appError("invalid_package", err.Error())
 			}
 			moves = append(moves, transactionMove{Kind: "install", Source: stage, Destination: final})
@@ -654,7 +656,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 	}
 	if plan.Resolved != nil && newSettings.ProfileName != "" {
-		setProfileClosure(&newDB, newSettings.ProfileName, plan.Resolved)
+		store.SetProfileClosure(&newDB, newSettings.ProfileName, plan.Resolved)
 		if plan.Frozen != nil {
 			newDB.ProfileFrozen[newSettings.ProfileName] = map[string]string{}
 			for name, version := range plan.Frozen {
@@ -665,10 +667,10 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	removedDirs := make(map[string]InstalledPackage)
 	for _, requested := range plan.RemoveArtifacts {
 		for dir, artifact := range newDB.Artifacts {
-			if dir != requested.Dir || normalizePackageName(artifact.Name) != normalizePackageName(requested.Name) || artifactReferencedByClosure(newDB.ProfileClosures, dir) {
+			if dir != requested.Dir || normalizePackageName(artifact.Name) != normalizePackageName(requested.Name) || store.ArtifactReferencedByClosure(newDB.ProfileClosures, dir) {
 				continue
 			}
-			retainedByHistory, historyErr := artifactReferencedByGenerations(paths, dir)
+			retainedByHistory, historyErr := profilefiles.ArtifactReferencedByGenerations(paths.Profiles, dir)
 			if historyErr != nil {
 				return historyErr
 			}
@@ -696,7 +698,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 		moves = append(moves, transactionMove{Kind: "remove", Source: filepath.Join(paths.Store, dir), Destination: filepath.Join(stageRoot, "old", dir)})
 	}
-	profileDB := Database{Packages: packagesForProfile(newDB, newSettings.ProfileName)}
+	profileDB := Database{Packages: store.PackagesForProfile(newDB, newSettings.ProfileName)}
 	if err := validateInstalledDependencies(profileDB); err != nil {
 		return err
 	}
@@ -778,7 +780,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 func validateInstalledDependencies(db Database) error {
 	for _, pkg := range db.Packages {
 		for _, dep := range pkg.Dependencies {
-			alternatives, err := parseDependencyGroup(dep)
+			alternatives, err := store.ParseDependencyGroup(dep)
 			if err != nil {
 				return err
 			}

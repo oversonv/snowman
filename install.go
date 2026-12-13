@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,14 +97,14 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 		return err
 	}
 	newSettings := cloneSettings(settings)
-	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
+	db, err := store.LoadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
-	if err := ensureProfileClosureWithMissingArtifacts(paths, &db, settings, true); err != nil {
+	if err := store.EnsureProfileClosureWithMissingArtifacts(paths, &db, settings, true); err != nil {
 		return err
 	}
-	profileDB := databaseForProfile(db, settings)
+	profileDB := store.DatabaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
 	// Validate that every explicitly requested package exists before showing

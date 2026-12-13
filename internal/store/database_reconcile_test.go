@@ -1,7 +1,8 @@
-package snowman
+package store
 
 import (
-	"errors"
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,10 +17,10 @@ func TestCleanMissingUnreferencedArtifacts(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(store, present), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	db := emptyDatabase()
-	db.Artifacts["present"] = InstalledPackage{Dir: "present"}
-	db.Artifacts["missing-orphan"] = InstalledPackage{Dir: "missing-orphan"}
-	db.Artifacts["missing-profile"] = InstalledPackage{Dir: "missing-profile"}
+	db := EmptyDatabase()
+	db.Artifacts["present"] = domain.InstalledPackage{Dir: "present"}
+	db.Artifacts["missing-orphan"] = domain.InstalledPackage{Dir: "missing-orphan"}
+	db.Artifacts["missing-profile"] = domain.InstalledPackage{Dir: "missing-profile"}
 	db.ProfileClosures["default.toml"] = map[string]string{"demo": "missing-profile"}
 
 	if !cleanMissingUnreferencedArtifacts(store, &db) {
@@ -48,11 +49,11 @@ func TestRejectNullLegacyDatabaseWithoutOverwriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadDatabase(path); err == nil {
+	if _, err := LoadDatabase(path); err == nil {
 		t.Fatal("expected JSON null legacy database to be rejected")
 	} else {
-		var appErr *applicationError
-		if !errors.As(err, &appErr) || appErr.Code != "invalid_database" {
+		appErr, ok := apperrors.As(err)
+		if !ok || appErr.Code != "invalid_database" {
 			t.Fatalf("expected invalid_database error, got %T: %v", err, err)
 		}
 	}

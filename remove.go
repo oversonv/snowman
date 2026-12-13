@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/store"
 	"strings"
 )
 
@@ -36,14 +37,14 @@ func envRemoveManyForProfileWithProgressWithOptions(paths AppPaths, specs []stri
 	if err != nil {
 		return err
 	}
-	db, err := loadDatabaseWithOptions(paths.Database, opts.DryRun)
+	db, err := store.LoadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
-	if err := ensureProfileClosure(paths, &db, settings); err != nil {
+	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
 		return err
 	}
-	available := packagesForProfile(db, settings.ProfileName)
+	available := store.PackagesForProfile(db, settings.ProfileName)
 	targets := map[string]InstalledPackage{}
 	for _, spec := range specs {
 		name, version, parseErr := parseRemoveSpec(spec)
@@ -120,7 +121,7 @@ func closureFromEnabledWithPlanned(paths AppPaths, settings Settings, available,
 			ok = true
 			plannedPackage = true
 		}
-		if !ok || !versionsEqual(pkg.Version, version) || !plannedPackage && verifyStoredPackage(paths, pkg) != nil {
+		if !ok || !versionsEqual(pkg.Version, version) || !plannedPackage && store.VerifyStoredPackage(paths, pkg) != nil {
 			return appError("package_not_installed", formatPackageVersion(name, version)+"; run profiles update to repair the profile closure")
 		}
 		if visiting[key] {
@@ -129,7 +130,7 @@ func closureFromEnabledWithPlanned(paths AppPaths, settings Settings, available,
 		visiting[key] = true
 		closure[key] = pkg
 		for _, dependency := range pkg.Dependencies {
-			alternatives, err := parseDependencyGroup(dependency)
+			alternatives, err := store.ParseDependencyGroup(dependency)
 			if err != nil {
 				return err
 			}

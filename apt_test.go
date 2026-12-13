@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/oversonv/snowman/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -398,11 +399,11 @@ func TestSystemPackageStatusSatisfiesDebianDependencies(t *testing.T) {
 	if _, ok := systemPackageVersion("not-installed"); ok {
 		t.Fatal("package with config-files status must not count as installed")
 	}
-	alternatives, err := parseDependencyGroup("bash>=5.0 | busybox")
+	alternatives, err := store.ParseDependencyGroup("bash>=5.0 | busybox")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dependencyGroupSatisfiedInDatabase(emptyDatabase(), alternatives) {
+	if !dependencyGroupSatisfiedInDatabase(store.EmptyDatabase(), alternatives) {
 		t.Fatal("installed system bash should satisfy an alternative dependency group")
 	}
 }
@@ -481,7 +482,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 		t.Fatalf("CLI env install termux#neofetch#latest exited with code %d", code)
 	}
 
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +490,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 	if !ok || installed.Version != "7.1.0-1" || installed.Source != "termux" {
 		t.Fatalf("installed package record is incorrect: %#v", installed)
 	}
-	if err := verifyStoredPackage(paths, installed); err != nil {
+	if err := store.VerifyStoredPackage(paths, installed); err != nil {
 		t.Fatalf("installed DEB failed store verification: %v", err)
 	}
 	link := filepath.Join(paths.Bin, "neofetch")
@@ -590,15 +591,15 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if err != nil || activeGeneration != previousGeneration {
 		t.Fatalf("rollback active generation = %q, want %q: %v", activeGeneration, previousGeneration, err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
-	installed, ok := databaseForProfile(db, profile).Packages["demo"]
+	installed, ok := store.DatabaseForProfile(db, profile).Packages["demo"]
 	if !ok || installed.Version != "1.0.0" {
 		t.Fatalf("profile closure did not restore version 1.0.0: %#v", installed)
 	}
-	if err := verifyStoredPackage(paths, installed); err != nil {
+	if err := store.VerifyStoredPackage(paths, installed); err != nil {
 		t.Fatalf("restored package failed Store verification: %v", err)
 	}
 	link := filepath.Join(paths.Bin, "demo")

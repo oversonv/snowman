@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"context"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -111,7 +112,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 				return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 			}
 		}
-		if command == "profiles rollback" && len(args) > 1 && !generationIDPattern.MatchString(args[1]) {
+		if command == "profiles rollback" && len(args) > 1 && !profilefiles.ValidID(args[1]) {
 			return reportError(ctx, appError("invalid_args", "generation must be a number or generation ID"))
 		}
 		if command == "profiles prune" && len(args) > 1 {

@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,7 +30,7 @@ func currentProfileDatabase(t *testing.T, paths AppPaths, db Database) Database 
 	if err != nil {
 		t.Fatalf("load current profile: %v", err)
 	}
-	return databaseForProfile(db, settings)
+	return store.DatabaseForProfile(db, settings)
 }
 
 func TestPEP440Ordering(t *testing.T) {
@@ -260,7 +263,7 @@ func TestDependencyAlternativeFailureDoesNotLeakPartialPlan(t *testing.T) {
 	if err := envInstall(paths, "main#app#1.0.0"); err != nil {
 		t.Fatalf("dependency alternative install failed: %v", err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +291,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := envInstall(paths, "main#demo#2.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +299,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if installed.Version != "2.0.0" || installed.Source != "main" || len(installed.Files) < 3 {
 		t.Fatalf("unexpected installed record: %#v", installed)
 	}
-	if err := verifyStoredPackage(paths, installed); err != nil {
+	if err := store.VerifyStoredPackage(paths, installed); err != nil {
 		t.Fatalf("installed package failed integrity verification: %v", err)
 	}
 	extraFile := filepath.Join(paths.Store, installed.Dir, "payload", "share", "untracked")
@@ -306,7 +309,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := os.WriteFile(extraFile, []byte("untracked"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyStoredPackage(paths, installed); err == nil {
+	if err := store.VerifyStoredPackage(paths, installed); err == nil {
 		t.Fatal("untracked files in the store must fail integrity verification")
 	}
 	if err := os.Remove(extraFile); err != nil {
@@ -342,7 +345,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := envInstall(paths, "main#demo#2.0.0"); err != nil {
 		t.Fatalf("same-version repair of a frozen package failed: %v", err)
 	}
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +386,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := setUpdate(paths); err != nil {
 		t.Fatalf("set update failed: %T %#v", err, err)
 	}
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +420,7 @@ func makeTestPackage(t *testing.T, name, version string, dependencies []string, 
 	t.Helper()
 	depends := make([]string, 0, len(dependencies))
 	for _, dependency := range dependencies {
-		alternatives, err := parseDependencyGroup(dependency)
+		alternatives, err := store.ParseDependencyGroup(dependency)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -466,7 +469,7 @@ func newTestRepositoryWithRequestHook(t *testing.T, artifacts map[string][]byte,
 	artifactFiles := map[string]artifactEntry{}
 	paragraphs := []string{}
 	for key, raw := range artifacts {
-		manifest, _, err := inspectPackageArchive(context.Background(), raw)
+		manifest, _, err := store.InspectPackageArchive(context.Background(), raw)
 		if err != nil {
 			t.Fatalf("test fixture is not a valid .deb: %v", err)
 		}
@@ -575,7 +578,7 @@ func TestDependencyResolutionPreservesCause(t *testing.T) {
 	server := newTestRepository(t, map[string][]byte{"root": root})
 	defer server.Close()
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}}
-	err := resolvePackage(pathsForHome(t.TempDir()), settings, emptyDatabase(), newPackagePlan(), "main", "root", "1.0.0", false)
+	err := resolvePackage(pathsForHome(t.TempDir()), settings, store.EmptyDatabase(), newPackagePlan(), "main", "root", "1.0.0", false)
 	if !isApplicationError(err, "dependency_not_found") || !strings.Contains(err.Error(), "root requires missing") {
 		t.Fatalf("current dependency failure context changed: %v", err)
 	}
@@ -637,7 +640,7 @@ func TestLegacyDatabaseMigrationPreservesVersions(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(paths.Store, "def-demo-2.0.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +658,7 @@ func TestPackageManifestRejectsDuplicateFieldsAndUnknownSections(t *testing.T) {
 		"[package]\nname = \"demo\"\nversion = \"1.0.0\"\n[other]\nvalue = \"x\"\n",
 	}
 	for _, raw := range invalid {
-		if _, err := parsePackageTOML([]byte(raw)); err == nil {
+		if _, err := store.ParsePackageTOML([]byte(raw)); err == nil {
 			t.Errorf("expected invalid package metadata to be rejected: %s", raw)
 		}
 	}
@@ -683,7 +686,7 @@ func TestPEP440WildcardSpecifiers(t *testing.T) {
 
 func TestUnsafeStoreDirectoryNamesAreRejected(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "../outside", "/tmp/store", `..\\outside`, "dir/subdir"} {
-		if safeStoreDirectoryName(name) {
+		if store.SafeStoreDirectoryName(name) {
 			t.Errorf("unsafe store directory name accepted: %q", name)
 		}
 	}
@@ -796,11 +799,11 @@ func TestTransactionRollbackRestoresRemovedPackage(t *testing.T) {
 
 func TestPackagePlatformAndArchitectureAreChecked(t *testing.T) {
 	manifest := fmt.Sprintf("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nplatform = %q\narchitecture = \"all\"\n", "plan9")
-	if _, err := parsePackageTOML([]byte(manifest)); err == nil {
+	if _, err := store.ParsePackageTOML([]byte(manifest)); err == nil {
 		t.Fatal("package for an unsupported platform must be rejected")
 	}
-	manifest = fmt.Sprintf("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nplatform = %q\narchitecture = %q\n", runtimePlatform(), "unsupported-arch")
-	if _, err := parsePackageTOML([]byte(manifest)); err == nil {
+	manifest = fmt.Sprintf("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nplatform = %q\narchitecture = %q\n", platform.GOOS, "unsupported-arch")
+	if _, err := store.ParsePackageTOML([]byte(manifest)); err == nil {
 		t.Fatal("package for an unsupported architecture must be rejected")
 	}
 }
@@ -946,7 +949,7 @@ func TestEnvUpdateAliasIsRegistered(t *testing.T) {
 		t.Fatal("env update should require an explicit selector while set update remains unregistered")
 	}
 	options, err := parseArguments([]string{"env", "update", "termux#all#latest", "--profile", "work"})
-	if err != nil || options.handled || options.debug || options.profile != "work" || !sameStrings(options.positional, []string{"env", "update", "termux#all#latest"}) {
+	if err != nil || options.handled || options.debug || options.profile != "work" || !store.SameStrings(options.positional, []string{"env", "update", "termux#all#latest"}) {
 		t.Fatalf("profile selector was not parsed independently from the env command: args=%#v profile=%q handled=%v err=%v", options.positional, options.profile, options.handled, err)
 	}
 	aliases := map[string]string{"i": "install", "r": "remove", "u": "update", "l": "list", "f": "freeze", "uf": "unfreeze", "lf": "frozen"}
@@ -976,7 +979,7 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sameStrings(settings.Enabled, []string{"eza#0.20.0", "figlet#2.2.5-3"}) {
+	if !store.SameStrings(settings.Enabled, []string{"eza#0.20.0", "figlet#2.2.5-3"}) {
 		t.Fatalf("multi-package install did not enable both roots: %#v", settings.Enabled)
 	}
 	if code := runCLI(context.Background(), []string{"env", "remove", "figlet#latest", "eza#latest"}); code != 0 {
@@ -1090,7 +1093,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	if len(current.Enabled) != 1 || current.Enabled[0] != "python#3.15.2" {
 		t.Fatalf("expected only new Python version to be enabled, got %#v", current.Enabled)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1103,7 +1106,11 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	if !oldArtifactFound {
 		t.Fatal("installing Python 3.15.2 removed Python 3.14.0 from the store database")
 	}
-	if _, err := readProfileGeneration(paths, current.ProfileName, oldGeneration); err != nil {
+	manifestPath, err := generationPath(paths, current.ProfileName, oldGeneration)
+	if err != nil {
+		t.Fatalf("resolve previous generation path: %v", err)
+	}
+	if _, err := profilefiles.ReadManifest(manifestPath, current.ProfileName, oldGeneration); err != nil {
 		t.Fatalf("previous profile generation no longer references the old environment: %v", err)
 	}
 	var update envUpdatePlan
@@ -1173,7 +1180,7 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err := setFreezeForProfile(paths, "beta#2.0.0", "default", true); err != nil {
 		t.Fatalf("freeze package in inactive profile: %v", err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1260,7 +1267,7 @@ func TestEnvInstallRepairsMissingStoreArtifact(t *testing.T) {
 	if code := runCLI(context.Background(), []string{"env", "install", "main#demo#1.0.0"}); code != 0 {
 		t.Fatalf("initial install failed with exit code %d", code)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1271,7 +1278,7 @@ func TestEnvInstallRepairsMissingStoreArtifact(t *testing.T) {
 	if code := runCLI(context.Background(), []string{"env", "install", "main#demo#latest"}); code != 0 {
 		t.Fatalf("repair install failed with exit code %d", code)
 	}
-	if err := verifyStoredPackage(paths, db.Artifacts[dir]); err != nil {
+	if err := store.VerifyStoredPackage(paths, db.Artifacts[dir]); err != nil {
 		t.Fatalf("repair did not restore missing Store artifact: %v", err)
 	}
 }
@@ -1312,7 +1319,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 		_, err := os.Lstat(path)
 		if want && err != nil {
 			settings, settingsErr := loadSettings(paths)
-			db, databaseErr := loadDatabase(paths.Database)
+			db, databaseErr := store.LoadDatabase(paths.Database)
 			launcher := ""
 			entrypoint := ""
 			if settingsErr == nil && databaseErr == nil {
@@ -1333,7 +1340,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	install()
 	assertEnabled(true)
 	assertLink(true)
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1341,7 +1348,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err := os.Chmod(entrypoint, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err == nil {
+	if err := store.VerifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err == nil {
 		t.Fatal("store verification accepted changed executable permissions")
 	}
 	if err := reconcileCommandLinks(paths, db, settings); err != nil {
@@ -1352,12 +1359,12 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 		t.Fatalf("set update did not repair invalid executable permissions: %v", err)
 	}
 	assertLink(true)
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	entrypoint = filepath.Join(paths.Store, currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir, "payload", "bin", "neofetch")
-	if err := verifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err != nil {
+	if err := store.VerifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err != nil {
 		t.Fatalf("set update did not restore valid package permissions: %v", err)
 	}
 
@@ -1370,7 +1377,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if _, err := pruneProfileGenerations(paths, "default", 1); err != nil {
 		t.Fatalf("prune generations: %v", err)
 	}
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1394,7 +1401,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err := saveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1425,7 +1432,7 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	if err := envInstallForProfileWithProgress(paths, "main#shared#1.0.0", "work", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1447,7 +1454,7 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 			t.Fatalf("prune %s generations: %v", profile, err)
 		}
 	}
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1490,7 +1497,7 @@ func TestDependencyPackagesDoNotPublishCommandsUnlessEnabled(t *testing.T) {
 			t.Fatalf("dependency command must remain disabled: %v", statErr)
 		}
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1519,7 +1526,7 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1530,14 +1537,14 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	if err := setUpdate(paths); err != nil {
 		t.Fatalf("set update failed to repair missing transitive dependency: %v", err)
 	}
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := currentProfileDatabase(t, paths, db).Packages["leaf"]; !ok {
 		t.Fatal("set update did not reinstall the missing transitive dependency")
 	}
-	if err := verifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["leaf"]); err != nil {
+	if err := store.VerifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["leaf"]); err != nil {
 		t.Fatalf("reinstalled transitive dependency failed store verification: %v", err)
 	}
 	if len(settings.Enabled) != 1 || settings.Enabled[0] != "app#1.0.0" {
@@ -1610,7 +1617,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 	if err := envInstall(paths, "second#tool#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	db, err := loadDatabase(paths.Database)
+	db, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1625,7 +1632,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 	if err := setUpdate(paths); err != nil {
 		t.Fatal(err)
 	}
-	db, err = loadDatabase(paths.Database)
+	db, err = store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
