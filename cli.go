@@ -279,7 +279,7 @@ func runCLI(argv []string) (exitCode int) {
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
 			return reportError(appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
-	if len(positional) < 2 {
+		if len(positional) < 2 {
 			return reportError(appError("missing_args", "expected shell name: bash, zsh, or fish"))
 		}
 		if len(positional) > 2 {

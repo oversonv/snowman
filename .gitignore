@@ -1,8 +1,15 @@
 /nix/
 /snowman
+/snowman-linux-amd64
+/snowman-linux-arm64
+/snowman-android-arm64
+/SHA256SUMS
+/dist/
+/snow/
 /build/*
 /releases/*
 !/releases/README.md
 !/releases/*.md
 *.test
+*.bak
 coverage.out
