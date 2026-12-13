@@ -1,0 +1,456 @@
+package snowman
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/oversonv/snowman/internal/repository/apt"
+)
+
+func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts ExecutionOptions, cacheOpts apt.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
+	switch command {
+	case "env install":
+		// All package specifications were parsed above, before disk or network
+		// access. Configured-channel lookup is a separate semantic check.
+		for _, spec := range args {
+			repoName, _, _, _ := parseInstallSpec(spec)
+			if _, exists := repositoryChannel(settings, repoName); !exists {
+				return reportError(appError("channel_not_found", repoName))
+			}
+		}
+		packages := []PackageTransactionItem{}
+		var planSummary packageInstallPlan
+		operationStarted := time.Now()
+		resolvedAt := operationStarted
+		installStarted := operationStarted
+		resolutionElapsed := time.Duration(0)
+		var progress *operationProgress
+		*stopActiveProgress = func() {
+			if progress != nil {
+				progress.pause()
+			}
+		}
+		execOpts.OnResolveStart = func() {
+			if progress != nil {
+				return
+			}
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Resolving", title)
+			if progress != nil {
+				progress.setResolving("Resolving dependencies...")
+			} else {
+				fmt.Println(uvDim("Resolving dependencies..."))
+			}
+		}
+		execOpts.OnResolveStep = func(name, version string) {
+			if progress != nil {
+				progress.setResolving(name + "==" + version)
+			}
+		}
+		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+			if progress != nil {
+				progress.startPreparing(items)
+			}
+		}
+		execOpts.OnDownloadProgress = func(name string, done, total int64) {
+			if progress != nil {
+				progress.updateDownload(name, done, total)
+			}
+		}
+		execOpts.OnInstallStart = func(total int) {
+			installStarted = time.Now()
+			if progress != nil {
+				progress.startInstalling("Installing", total)
+			}
+		}
+		execOpts.OnInstallProgress = func(done, total int) {
+			if progress != nil {
+				progress.updateInstall(done, total)
+			}
+		}
+		installErr := envInstallManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, nil, func(resolved packageInstallPlan) {
+			planSummary = resolved
+			packages = resolved.Changes
+			resolutionElapsed = time.Since(operationStarted)
+			resolvedAt = time.Now()
+			installStarted = resolvedAt
+			if progress != nil {
+				var resolvedBuf strings.Builder
+				renderResolvedTo(&resolvedBuf, resolved.ResolvedCount, resolutionElapsed)
+				progress.addLog(strings.TrimSuffix(resolvedBuf.String(), "\n"))
+			}
+		})
+		if installErr != nil {
+			if progress != nil {
+				progress.abort()
+			}
+			return reportError(installErr)
+		}
+		if progress != nil {
+			var result strings.Builder
+			if len(packages) == 0 {
+				renderInstallNoopTo(&result, planSummary)
+			} else if options.dryRun {
+				renderDryRunChangesTo(&result, packages)
+			} else {
+				renderPackageChangesTo(&result, packages, time.Since(installStarted))
+			}
+			if len(planSummary.HostDependencies) > 0 {
+				fmt.Fprintf(&result, "%s %s\n", uvAccent("Dependencies provided by host:"), uvText(strings.Join(planSummary.HostDependencies, ", ")))
+			}
+			if options.dryRun {
+				fmt.Fprintln(&result, uvDim("[dry-run] No changes were made."))
+			}
+			progress.completeWithOutput(result.String())
+		} else {
+			renderResolved(planSummary.ResolvedCount, resolutionElapsed)
+			if len(planSummary.HostDependencies) > 0 {
+				fmt.Printf("%s %s\n", uvAccent("Dependencies provided by host:"), uvText(strings.Join(planSummary.HostDependencies, ", ")))
+			}
+			if len(packages) == 0 {
+				renderInstallNoop(planSummary)
+			} else if options.dryRun {
+				renderDryRunChangesTo(os.Stdout, packages)
+			} else {
+				renderPackageChanges(packages, time.Since(resolvedAt))
+			}
+			if options.dryRun {
+				fmt.Println(uvDim("[dry-run] No changes were made."))
+			}
+		}
+	case "env remove":
+		resolvedArgs := append([]string(nil), args...)
+		name, version, _ := parseRemoveSpec(arg)
+		if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
+			profilePkgs := packagesForProfile(db, targetProfile.ProfileName)
+			for idx, spec := range resolvedArgs {
+				rName, rVer, rErr := parseRemoveSpec(spec)
+				if rErr == nil && strings.EqualFold(rVer, "latest") {
+					if installed, exists := profilePkgs[normalizePackageName(rName)]; exists {
+						resolvedArgs[idx] = formatPackageVersion(rName, installed.Version)
+						if idx == 0 {
+							version = installed.Version
+						}
+					}
+				}
+			}
+		} else {
+			return reportError(profileErr)
+		}
+		packages := []PackageTransactionItem{}
+		operationStarted := time.Now()
+		resolvedAt := operationStarted
+		var progress *operationProgress
+		*stopActiveProgress = func() {
+			if progress != nil {
+				progress.pause()
+			}
+		}
+		removeErr := envRemoveManyForProfileWithProgressWithOptions(paths, resolvedArgs, profile, execOpts, func() {
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Remove", title)
+			if progress == nil {
+				fmt.Println(uvDim("Checking dependent packages..."))
+			}
+		}, func(resolved []PackageTransactionItem) {
+			packages = resolved
+			resolvedAt = time.Now()
+			if progress != nil {
+				progress.addLog(uvDim("Dependency check complete in " + formatOperationDuration(time.Since(operationStarted))))
+			}
+		})
+		if removeErr != nil {
+			if progress != nil {
+				progress.abort()
+			}
+			return reportError(removeErr)
+		}
+		var removeOut strings.Builder
+		if progress == nil {
+			fmt.Fprintf(&removeOut, "%s\n", uvDim("Dependency check complete in "+formatOperationDuration(time.Since(operationStarted))))
+		}
+		if len(packages) == 0 {
+			if len(args) == 1 {
+				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
+				if targetProfile, profileErr := loadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
+					if why, whyErr := inspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
+						fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), uvText(strings.Join(why.DeclaredBy, ", ")))
+					}
+				}
+			} else {
+				fmt.Fprintf(&removeOut, "%s %s package requests; package files remain referenced by a package dependency.\n", uvAccent("Removed"), uvBold(fmt.Sprintf("%d", len(args))))
+			}
+		} else if options.dryRun {
+			renderDryRunChangesTo(&removeOut, packages)
+		} else {
+			renderPackageChangesTo(&removeOut, packages, time.Since(resolvedAt))
+		}
+		if options.dryRun {
+			fmt.Fprintln(&removeOut, uvDim("[dry-run] No changes were made."))
+		}
+		if progress != nil {
+			progress.completeWithOutput(removeOut.String())
+		} else {
+			fmt.Print(removeOut.String())
+		}
+	case "env list":
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		if err != nil {
+			return reportError(err)
+		}
+		if options.jsonOutput {
+			pkgs := packagesForProfile(db, targetProfile.ProfileName)
+			items := make([]InstalledPackage, 0, len(pkgs))
+			for _, pkg := range pkgs {
+				items = append(items, pkg)
+			}
+			if err := renderJSONOutput(items); err != nil {
+				return reportError(err)
+			}
+			break
+		}
+		lines := listInstalled(databaseForProfile(db, targetProfile))
+		if len(lines) == 0 {
+			fmt.Printf("%s\n", uvDim("No packages are installed in profile "+strings.TrimSuffix(targetProfile.ProfileName, ".toml")+"."))
+		}
+		renderPackageListing(lines)
+	case "env freeze", "env unfreeze":
+		name, version, _ := parseFreezeSpec(arg)
+		frozen := action == "freeze"
+		if err := setFreezeForProfile(paths, arg, profile, frozen); err != nil {
+			return reportError(err)
+		}
+		if version == "" {
+			if targetProfile, err := loadEnvironmentSettings(paths, profile); err == nil {
+				if curDB, err := loadDatabase(paths.Database); err == nil {
+					if pkg, ok := packagesForProfile(curDB, targetProfile.ProfileName)[normalizePackageName(name)]; ok {
+						version = pkg.Version
+					}
+				}
+			}
+		}
+		verb := "Unfrozen"
+		if frozen {
+			verb = "Frozen"
+		}
+		renderSimpleSuccess(verb, name, version)
+	case "env frozen":
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		if err != nil {
+			return reportError(err)
+		}
+		lines := frozenPackages(databaseForProfile(db, targetProfile))
+		if options.jsonOutput {
+			if err := renderJSONOutput(lines); err != nil {
+				return reportError(err)
+			}
+			break
+		}
+		if len(lines) == 0 {
+			fmt.Println(uvDim("No frozen packages."))
+			break
+		}
+		renderPackageListing(lines)
+	case "env update":
+		repoName, _, parseErr := parseUpdateSpec(arg)
+		if parseErr != nil {
+			return reportError(parseErr)
+		}
+		if _, exists := repositoryChannel(settings, repoName); !exists {
+			return reportError(appError("channel_not_found", repoName))
+		}
+		updatePlan := envUpdatePlan{}
+		operationStarted := time.Now()
+		installStarted := operationStarted
+		var progress *operationProgress
+		*stopActiveProgress = func() {
+			if progress != nil {
+				progress.pause()
+			}
+		}
+		execOpts.OnResolveStart = func() {
+			if progress != nil {
+				return
+			}
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Updates", title)
+			if progress != nil {
+				progress.setResolving("Resolving package updates...")
+			} else {
+				fmt.Println(uvDim("Resolving package updates in the current profile..."))
+			}
+		}
+		execOpts.OnResolveStep = func(name, version string) {
+			if progress != nil {
+				progress.setResolving(name + "==" + version)
+			}
+		}
+		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+			if progress != nil {
+				progress.startPreparing(items)
+			}
+		}
+		execOpts.OnDownloadProgress = func(name string, done, total int64) {
+			if progress != nil {
+				progress.updateDownload(name, done, total)
+			}
+		}
+		execOpts.OnInstallStart = func(total int) {
+			installStarted = time.Now()
+			if progress != nil {
+				progress.startInstalling("Updating", total)
+			}
+		}
+		execOpts.OnInstallProgress = func(done, total int) {
+			if progress != nil {
+				progress.updateInstall(done, total)
+			}
+		}
+		updateErr := updateEnvironmentForProfileWithPlanWithOptions(paths, arg, profile, execOpts, nil, func(resolved envUpdatePlan) {
+			updatePlan = resolved
+			installStarted = time.Now()
+		})
+		if updateErr != nil {
+			if progress != nil {
+				progress.abort()
+			}
+			return reportError(updateErr)
+		}
+		var updateOut strings.Builder
+		renderEnvironmentUpdateResultTo(&updateOut, updatePlan, time.Since(installStarted))
+		if options.dryRun {
+			fmt.Fprintln(&updateOut, uvDim("[dry-run] No changes were made."))
+		}
+		if progress != nil {
+			progress.completeWithOutput(updateOut.String())
+		} else {
+			fmt.Print(updateOut.String())
+		}
+	case "env shellenv":
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		if err != nil {
+			return reportError(err)
+		}
+		state, err := loadDatabaseWithOptions(paths.Database, readOnly)
+		if err != nil {
+			return reportError(err)
+		}
+		script, err := renderProfileShellEnvironment(paths, targetProfile, state, arg)
+		if err != nil {
+			return reportError(err)
+		}
+		fmt.Print(script)
+	case "env search":
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, readOnly)
+		if err != nil {
+			return reportError(err)
+		}
+		var progress *operationProgress
+		if !options.installed {
+			progress = startOperationProgress("Searching")
+		}
+		results, err := searchRepositoryPackagesWithOptions(cliCtx, targetProfile, db, strings.Join(args, " "), options.installed, cacheOpts)
+		if progress != nil {
+			if err != nil {
+				progress.abort()
+			} else {
+				progress.finish()
+			}
+		}
+		if err != nil {
+			return reportError(err)
+		}
+		if options.jsonOutput {
+			if err := renderJSONOutput(results); err != nil {
+				return reportError(err)
+			}
+			break
+		}
+		renderSearchResults(results)
+	case "env info", "env show":
+		repoName, _, _, specErr := parseInstallSpec(arg)
+		if specErr != nil {
+			return reportError(specErr)
+		}
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		if err != nil {
+			return reportError(err)
+		}
+		if _, exists := repositoryChannel(targetProfile, repoName); !exists {
+			return reportError(appError("channel_not_found", repoName))
+		}
+		var progress *operationProgress
+		progress = startOperationProgress("Fetching")
+		info, err := inspectRepositoryPackageWithOptions(cliCtx, targetProfile, db, arg, cacheOpts)
+		if progress != nil {
+			if err != nil {
+				progress.abort()
+			} else {
+				progress.finish()
+			}
+		}
+		if err != nil {
+			return reportError(err)
+		}
+		if options.jsonOutput {
+			if err := renderJSONOutput(info); err != nil {
+				return reportError(err)
+			}
+			break
+		}
+		renderPackageInfo(info)
+	case "env files":
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		if err != nil {
+			return reportError(err)
+		}
+		report, err := inspectInstalledPackageFiles(paths, targetProfile, db, arg)
+		if err != nil {
+			return reportError(err)
+		}
+		if options.jsonOutput {
+			if err := renderJSONOutput(report); err != nil {
+				return reportError(err)
+			}
+			break
+		}
+		renderPackageFilesReport(report)
+	case "env owns":
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		if err != nil {
+			return reportError(err)
+		}
+		matches, err := findPackageOwningCommand(paths, targetProfile, db, arg)
+		if err != nil {
+			return reportError(err)
+		}
+		if options.jsonOutput {
+			if err := renderJSONOutput(matches); err != nil {
+				return reportError(err)
+			}
+			break
+		}
+		renderPackageOwnerMatches(matches)
+	case "env why", "env rdepends":
+		targetProfile, err := loadEnvironmentSettingsWithOptions(paths, profile, true)
+		if err != nil {
+			return reportError(err)
+		}
+		report, err := inspectPackageReverseDependencies(targetProfile, db, arg)
+		if err != nil {
+			return reportError(err)
+		}
+		if options.jsonOutput {
+			if err := renderJSONOutput(report); err != nil {
+				return reportError(err)
+			}
+			break
+		}
+		renderPackageWhyReport(report)
+	}
+	return 0
+}
