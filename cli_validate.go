@@ -1,0 +1,124 @@
+package snowman
+
+import (
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// validateCommandSyntax runs the pre-IO argument validation switch formerly
+// inlined in runCLI. It returns -1 when validation passes, or the exit code
+// to abort with.
+func validateCommandSyntax(command string, args []string, arg string, options cliOptions) int {
+	switch command {
+	case "env install":
+		for _, spec := range args {
+			if _, _, _, err := parseInstallSpec(spec); err != nil {
+				return reportError(err)
+			}
+		}
+	case "env update":
+		if _, _, err := parseUpdateSpec(arg); err != nil {
+			return reportError(err)
+		}
+	case "env remove":
+		for _, spec := range args {
+			if _, _, err := parseRemoveSpec(spec); err != nil {
+				return reportError(err)
+			}
+		}
+	case "env freeze", "env unfreeze", "env files", "env why", "env rdepends":
+		if _, _, err := parseFreezeSpec(arg); err != nil {
+			return reportError(err)
+		}
+	case "env search":
+		if len(args) == 0 && !options.installed {
+			return reportError(appError("missing_args", "search query is required"))
+		}
+		for _, queryPart := range args {
+			if strings.TrimSpace(queryPart) == "" {
+				return reportError(appError("missing_args", "search query is required"))
+			}
+		}
+	case "env owns":
+		if strings.TrimSpace(arg) == "" {
+			return reportError(appError("invalid_args", "command or path cannot be empty"))
+		}
+	case "env shellenv":
+		if !validShellName(arg) {
+			return reportError(appError("invalid_args", "shell must be bash, zsh, or fish"))
+		}
+	case "env info", "env show":
+		if _, _, _, err := parseInstallSpec(arg); err != nil {
+			return reportError(err)
+		}
+	case "channel install":
+		if options.keyring != "" {
+			keyring := os.ExpandEnv(options.keyring)
+			if !filepath.IsAbs(keyring) && !strings.HasPrefix(keyring, "~/") {
+				return reportError(appError("invalid_args", "--keyring must be an absolute path"))
+			}
+		}
+		if options.channelName != "" {
+			if len(args) > 1 {
+				return reportError(appError("invalid_args", "--name can only be used with a single channel URL"))
+			}
+			if !channelNamePattern.MatchString(options.channelName) {
+				return reportError(appError("invalid_args", "invalid channel name"))
+			}
+		}
+		derivedNames := map[string]bool{}
+		for _, value := range args {
+			value = strings.TrimSpace(value)
+			if value == "" {
+				return reportError(appError("invalid_args", "channel URL cannot be empty"))
+			}
+			parsedURL, parseErr := url.Parse(value)
+			if parseErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
+				return reportError(appError("invalid_args", "channel URL must be a clean HTTP(S) URL"))
+			}
+			name := options.channelName
+			if name == "" {
+				name = deriveChannelName(value)
+			}
+			if !channelNamePattern.MatchString(name) || derivedNames[name] {
+				return reportError(appError("invalid_args", "channel URL produces an invalid or duplicate channel name"))
+			}
+			derivedNames[name] = true
+		}
+	case "channel remove":
+		for _, value := range args {
+			if !channelNamePattern.MatchString(value) {
+				return reportError(appError("invalid_args", "invalid channel name"))
+			}
+		}
+	case "channel fetch":
+		if len(args) > 0 && strings.TrimSpace(arg) == "" {
+			return reportError(appError("invalid_args", "invalid channel name"))
+		}
+		if arg != "" && !strings.EqualFold(arg, "all") && !channelNamePattern.MatchString(arg) {
+			return reportError(appError("invalid_args", "invalid channel name"))
+		}
+	case "profiles install", "profiles remove", "profiles update", "profiles use", "profiles switch", "profiles default", "profiles prune", "profiles generations", "profiles rollback":
+		if len(args) > 0 && strings.TrimSpace(arg) == "" {
+			return reportError(appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
+		}
+		if arg != "" {
+			if !profileNamePattern.MatchString(strings.TrimSpace(arg)) {
+				return reportError(appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
+			}
+		}
+		if command == "profiles rollback" && len(args) > 1 && !generationIDPattern.MatchString(args[1]) {
+			return reportError(appError("invalid_args", "generation must be a number or generation ID"))
+		}
+		if command == "profiles prune" && len(args) > 1 {
+			keep, parseErr := strconv.Atoi(args[1])
+			if parseErr != nil || keep < 1 {
+				return reportError(appError("invalid_args", "generation retention count must be at least one"))
+			}
+		}
+	}
+	return -1
+}
