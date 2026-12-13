@@ -52,10 +52,6 @@ func FormatRepoPackageSpec(repo, name, ver string) string {
 	return repo + SpecSeparator + FormatPackageVersion(name, ver)
 }
 
-func isVersionToken(value string) bool {
-	return strings.EqualFold(value, "latest") || IsValid(value)
-}
-
 // ParseRepoPackageSpec parses <repo>#<name>#<version>.
 func ParseRepoPackageSpec(spec string) (string, string, string, error) {
 	parts := strings.Split(spec, SpecSeparator)

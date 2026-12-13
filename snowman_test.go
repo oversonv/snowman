@@ -205,7 +205,7 @@ func TestLegacyChannelsMigrationBootstrapsProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := []byte(`{"channels":[{"name":"main","url":"https://repo.example"}]}`)
-	if err := os.WriteFile(paths.LegacyChannels, legacy, 0o644); err != nil {
+	if err := os.WriteFile(paths.Channels, legacy, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	settings, err := loadSettings(paths)
@@ -737,7 +737,7 @@ func TestLegacyChannelsMigrationDoesNotOverwriteCorruptFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := []byte(`{"channels":[`)
-	if err := os.WriteFile(paths.LegacyChannels, legacy, 0o644); err != nil {
+	if err := os.WriteFile(paths.Channels, legacy, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadSettings(paths); err == nil {
@@ -746,7 +746,7 @@ func TestLegacyChannelsMigrationDoesNotOverwriteCorruptFile(t *testing.T) {
 	if _, err := os.Stat(paths.Settings); !os.IsNotExist(err) {
 		t.Fatal("failed migration must not create an empty settings.toml")
 	}
-	persisted, err := os.ReadFile(paths.LegacyChannels)
+	persisted, err := os.ReadFile(paths.Channels)
 	if err != nil || !bytes.Equal(persisted, legacy) {
 		t.Fatal("failed migration changed the legacy file")
 	}

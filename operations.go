@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
@@ -824,50 +823,6 @@ type packageInstallPlan struct {
 	ExplicitlyAdded  bool
 	ResolvedCount    int
 	HostDependencies []string
-}
-
-func hostDependenciesForPlan(plan *packagePlan, profileDB Database) []string {
-	found := map[string]bool{}
-	for _, artifact := range plan.Artifacts {
-		for _, group := range artifact.Manifest.Dependencies {
-			alternatives, err := parseDependencyGroup(group)
-			if err != nil {
-				continue
-			}
-			satisfied := false
-			for _, alt := range alternatives {
-				if pkg, ok := plan.Resolved[normalizePackageName(alt[0])]; ok {
-					if ok, _ := versionSatisfies(pkg.Version, alt[1]); ok {
-						satisfied = true
-						break
-					}
-				}
-				if pkg, ok := profileDB.Packages[normalizePackageName(alt[0])]; ok {
-					if ok, _ := versionSatisfies(pkg.Version, alt[1]); ok {
-						satisfied = true
-						break
-					}
-				}
-			}
-			if satisfied {
-				continue
-			}
-			for _, alt := range alternatives {
-				if version, ok := systemPackageVersion(alt[0]); ok {
-					if sat, _ := versionSatisfies(version, alt[1]); sat {
-						found[formatPackageVersion(alt[0], version)] = true
-						break
-					}
-				}
-			}
-		}
-	}
-	result := make([]string, 0, len(found))
-	for dep := range found {
-		result = append(result, dep)
-	}
-	sort.Strings(result)
-	return result
 }
 
 type packageInstallRoot struct {

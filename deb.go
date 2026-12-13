@@ -15,10 +15,6 @@ func parseControlFieldsStrict(raw string) (map[string]string, error) {
 	return deb.ParseControlFieldsStrict(raw)
 }
 
-func splitControlParagraphs(raw string) []string {
-	return deb.SplitControlParagraphs(raw)
-}
-
 func debToZip(raw []byte) ([]byte, error) {
 	return deb.ToZip(currentCLIContext(), raw)
 }
@@ -29,10 +25,6 @@ func debToZipWithContext(ctx context.Context, raw []byte) ([]byte, error) {
 
 func runXZDecompress(raw []byte, limit int64) ([]byte, error) {
 	return deb.RunXZDecompress(currentCLIContext(), raw, limit)
-}
-
-func runXZDecompressWithContext(ctx context.Context, raw []byte, limit int64) ([]byte, error) {
-	return deb.RunXZDecompress(ctx, raw, limit)
 }
 
 func parseDebDependencies(fields ...string) ([]string, error) {

@@ -112,10 +112,6 @@ func setDefaultProfile(paths AppPaths, name string) error {
 	return nil
 }
 
-func listProfiles(paths AppPaths) ([]string, string, string, error) {
-	return listProfilesWithOptions(paths, false)
-}
-
 func listProfilesWithOptions(paths AppPaths, readOnly bool) ([]string, string, string, error) {
 	if !readOnly {
 		if err := ensureConfiguration(paths); err != nil {

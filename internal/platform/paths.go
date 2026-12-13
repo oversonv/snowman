@@ -27,7 +27,6 @@ type AppPaths struct {
 	Transaction    string
 	Staging        string
 	Lock           string
-	LegacyChannels string
 	LegacyBin      string
 }
 
@@ -94,7 +93,6 @@ func PathsForPlatformAsRoot(home, goos, prefix string, isRoot bool) AppPaths {
 		Transaction:    filepath.Join(set, "transaction.json"),
 		Staging:        filepath.Join(root, "staging"),
 		Lock:           filepath.Join(set, "snowman.lock"),
-		LegacyChannels: filepath.Join(set, "channels.json"),
 		LegacyBin:      legacyBin,
 	}
 }

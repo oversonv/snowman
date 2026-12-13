@@ -167,18 +167,6 @@ func terminalColumns() int {
 	return 80
 }
 
-func terminalLines() int {
-	if _, lines, ok := queryTerminalSize(os.Stdout); ok && lines > 0 {
-		return lines
-	}
-	if raw := strings.TrimSpace(os.Getenv("LINES")); raw != "" {
-		if lines, err := strconv.Atoi(raw); err == nil && lines > 0 {
-			return lines
-		}
-	}
-	return 24
-}
-
 func uvColorsEnabled() bool {
 	return terminalColorsEnabled(os.Stdout)
 }
@@ -696,18 +684,6 @@ func (p *operationProgress) updateInstall(done, total int) {
 	}
 }
 
-func (p *operationProgress) flushPreparedLog() {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.phase == "preparing" && !p.downloadLogged && len(p.downloadOrder) > 0 {
-		p.log = append(p.log, formatSummaryLine("Prepared", len(p.downloadOrder), time.Since(p.downloadStart)))
-		p.downloadLogged = true
-	}
-}
-
 func (p *operationProgress) pause() {
 	if p == nil {
 		return
@@ -906,10 +882,6 @@ func renderInstallNoopTo(writer io.Writer, plan packageInstallPlan) {
 	fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(plan.Root.Name, plan.Root.Version))
 }
 
-func renderUpdateResult(plan packageUpdatePlan, elapsed time.Duration) {
-	renderUpdateResultTo(os.Stdout, plan, elapsed)
-}
-
 func renderUpdateResultTo(writer io.Writer, plan packageUpdatePlan, elapsed time.Duration) {
 	if len(plan.Changes) == 0 {
 		if plan.ResolvedCount == 0 {
@@ -920,10 +892,6 @@ func renderUpdateResultTo(writer io.Writer, plan packageUpdatePlan, elapsed time
 		return
 	}
 	renderPackageChangesTo(writer, plan.Changes, elapsed)
-}
-
-func renderEnvironmentUpdateResult(plan envUpdatePlan, elapsed time.Duration) {
-	renderEnvironmentUpdateResultTo(os.Stdout, plan, elapsed)
 }
 
 func renderEnvironmentUpdateResultTo(writer io.Writer, plan envUpdatePlan, elapsed time.Duration) {

@@ -9,10 +9,6 @@ const (
 
 type AppPaths = platform.AppPaths
 
-func acquireLock(path string) (func(), error) {
-	return platform.AcquireLock(path)
-}
-
 func fetchPathHome() (string, error)    { return platform.FetchHome() }
 func pathsForHome(home string) AppPaths { return platform.PathsForHome(home) }
 func pathsForHomeForPlatform(home, goos, prefix string) AppPaths {

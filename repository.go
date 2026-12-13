@@ -41,10 +41,6 @@ func fetchBytesLimited(rawURL string, maxBytes int64) ([]byte, error) {
 	return apt.FetchBytesLimited(currentCLIContext(), rawURL, maxBytes)
 }
 
-func fetchBytesLimitedWithContext(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
-	return apt.FetchBytesLimited(ctx, rawURL, maxBytes)
-}
-
 func buildProvidesIndex(index *RepositoryIndex) {
 	apt.BuildProvidesIndex(index)
 }
@@ -59,10 +55,6 @@ func saveRepositoryIndexToDiskCache(cacheDir string, channel Channel, index Repo
 
 func resolveRepositoryFile(baseURL, file string) (string, error) {
 	return apt.ResolveRepositoryFile(baseURL, file)
-}
-
-func downloadRepositoryPackage(baseURL, packageName, version string, entry RepositoryVersion, source string) (PackageArtifact, error) {
-	return downloadRepositoryPackageWithContext(context.Background(), baseURL, packageName, version, entry, source)
 }
 
 func downloadRepositoryPackageWithContext(ctx context.Context, baseURL, packageName, version string, entry RepositoryVersion, source string) (PackageArtifact, error) {
@@ -178,20 +170,12 @@ func loadRepositoryIndexCached(channel Channel, cache map[string]RepositoryIndex
 	return apt.LoadRepositoryIndexCached(currentCLIContext(), channel, apt.CacheOptions{}, cache)
 }
 
-func findRepositoryVersionCached(settings Settings, requestedName, version, preferred string, cache map[string]RepositoryIndex) (string, Channel, string, RepositoryVersion, error) {
-	return apt.FindRepositoryVersionCached(currentCLIContext(), settings, requestedName, version, preferred, apt.CacheOptions{}, cache)
-}
-
 func lookupRepositoryVersion(versions map[string]RepositoryVersion, wanted string) (RepositoryVersion, string, bool) {
 	return apt.LookupRepositoryVersion(versions, wanted)
 }
 
 func latestRepositoryVersion(versions map[string]RepositoryVersion) (RepositoryVersion, string, bool) {
 	return apt.LatestRepositoryVersion(versions)
-}
-
-func orderedChannels(settings Settings, preferred string) []Channel {
-	return apt.OrderedChannels(settings, preferred)
 }
 
 func selectRepositoryVersion(settings Settings, name, constraint, preferred string) (string, Channel, string, RepositoryVersion, error) {
@@ -232,10 +216,6 @@ func packageMetadataHashes(raw []byte) (string, string, error) {
 	manifestSum := sha256.Sum256(manifest)
 	checksumsSum := sha256.Sum256(checksums)
 	return hex.EncodeToString(manifestSum[:]), hex.EncodeToString(checksumsSum[:]), nil
-}
-
-func searchRepositoryPackages(settings Settings, db Database, query string, installedOnly bool) ([]SearchResult, error) {
-	return searchRepositoryPackagesWithOptions(currentCLIContext(), settings, db, query, installedOnly, apt.CacheOptions{})
 }
 
 func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings, db Database, query string, installedOnly bool, cacheOpts apt.CacheOptions) ([]SearchResult, error) {
@@ -362,10 +342,6 @@ func inspectInstalledPackage(settings Settings, packages map[string]InstalledPac
 	}
 	sort.Strings(hostDeps)
 	return PackageInfo{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Architecture: pkg.Architecture, Size: pkg.Size, Dependencies: strings.Join(pkg.Dependencies, ", "), HostDependencies: hostDeps, Provides: pkg.Provides, Description: pkg.Description, InstalledVersion: pkg.Version}
-}
-
-func inspectRepositoryPackage(settings Settings, db Database, spec string) (PackageInfo, error) {
-	return inspectRepositoryPackageWithOptions(currentCLIContext(), settings, db, spec, apt.CacheOptions{})
 }
 
 func inspectRepositoryPackageWithOptions(ctx context.Context, settings Settings, db Database, spec string, cacheOpts apt.CacheOptions) (PackageInfo, error) {
