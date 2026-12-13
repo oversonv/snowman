@@ -71,7 +71,10 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 		}
 	} else if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		return domain.PackageArtifact{}, apperrors.New("invalid_package", "Debian (.deb) packages are not supported; use .spkg packages from the snowpkg channel")
+		storeRaw, err = deb.ToZip(ctx, raw)
+		if err != nil {
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+		}
 	}
 	manifest, files, err := store.InspectPackageArchive(ctx, storeRaw)
 	if err != nil {
@@ -124,14 +127,12 @@ func packagePayloadSize(raw []byte) (int64, error) {
 }
 
 func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, error) {
-	if spkg.IsSpkg(raw) {
-		converted, err := spkg.ToZip(ctx, raw)
+	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
 			return "", "", err
 		}
 		raw = converted
-	} else if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		return "", "", fmt.Errorf("Debian (.deb) packages are not supported; use .spkg packages from the snowpkg channel")
 	}
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {

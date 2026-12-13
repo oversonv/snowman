@@ -15,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/oversonv/snowman/internal/archive/spkg"
+	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -160,15 +160,12 @@ func tomlStringArray(value any) ([]string, bool) {
 }
 
 func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManifest, []string, error) {
-	if spkg.IsSpkg(raw) {
-		converted, err := spkg.ToZip(ctx, raw)
+	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
 			return domain.PackageManifest{}, nil, err
 		}
 		return InspectPackageArchive(ctx, converted)
-	}
-	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		return domain.PackageManifest{}, nil, fmt.Errorf("Debian (.deb) packages are not supported; use .spkg packages from the snowpkg channel")
 	}
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
@@ -313,14 +310,12 @@ func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManif
 }
 
 func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination string) error {
-	if spkg.IsSpkg(raw) {
-		converted, err := spkg.ToZip(ctx, raw)
+	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
 			return err
 		}
 		raw = converted
-	} else if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		return fmt.Errorf("Debian (.deb) packages are not supported; use .spkg packages from the snowpkg channel")
 	}
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
@@ -347,14 +342,12 @@ func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination strin
 }
 
 func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, manifest domain.PackageManifest) ([]string, error) {
-	if spkg.IsSpkg(raw) {
-		converted, err := spkg.ToZip(ctx, raw)
+	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
 			return nil, err
 		}
 		raw = converted
-	} else if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		return nil, fmt.Errorf("Debian (.deb) packages are not supported; use .spkg packages from the snowpkg channel")
 	}
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
