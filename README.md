@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.2.0-7c3aed?style=for-the-badge" alt="Snowman 1.2.0">
+  <img src="https://img.shields.io/badge/Snowman-1.2.1-7c3aed?style=for-the-badge" alt="Snowman 1.2.1">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.2.0">Release v1.1.0</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.2.1">Release v1.2.1</a>
 </p>
 
 ---
@@ -34,7 +34,7 @@ Snowman works alongside the host package manager. It does not install, remove, o
 
 ### Install
 
-The `v1.2.0` release provides:
+The `v1.2.1` release provides:
 
 | Binary | Platform |
 |---|---|
@@ -64,6 +64,7 @@ pkg install gpgv xz
 snowman env search neofetch
 snowman env install snowpkg#neofetch#latest
 snowman env list
+snowman self-update
 ```
 
 **Linux** — add an APT channel and its trusted keyring first:
@@ -99,7 +100,7 @@ snowman store gc
 
 ### Compatibility and security
 
-Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, including packages that contain maintainer scripts or triggers. Those scripts are recorded and reported but never executed; package-specific setup performed only by such scripts is therefore skipped. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
+Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, including packages that contain maintainer scripts or triggers. Maintainer scripts (`preinst`, `postinst`, `prerm`, `postrm`) are executed inside the package prefix with `PREFIX` pointing at it; a failing script is reported as a warning and does not abort the install. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
 
 Packages run with the permissions of the user who launches them. The Store and profiles are not a security sandbox.
 
@@ -131,7 +132,7 @@ Snowman работает рядом с системным пакетным ме�
 
 ### Установка
 
-В релизе `v1.2.0` доступны бинарники:
+В релизе `v1.2.1` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
@@ -161,6 +162,7 @@ pkg install gpgv xz
 snowman env search neofetch
 snowman env install snowpkg#neofetch#latest
 snowman env list
+snowman self-update
 ```
 
 **Linux** — сначала добавьте APT-канал и доверенный ключ для него:
@@ -196,7 +198,7 @@ snowman store gc
 
 ### Совместимость и безопасность
 
-Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, в том числе пакеты с maintainer scripts и triggers. Имена таких скриптов сохраняются и показываются в предупреждении, но сами скрипты не запускаются; поэтому дополнительная настройка пакета, выполняемая только ими, будет пропущена. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
+Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, в том числе пакеты с maintainer scripts и triggers. Maintainer-скрипты (`preinst`, `postinst`, `prerm`, `postrm`) исполняются внутри префикса пакета с `PREFIX` на него; упавший скрипт даёт предупреждение и не прерывает установку. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
 
 Пакеты запускаются с правами пользователя, который их запускает. Store и профили не являются песочницей.
 
