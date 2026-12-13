@@ -707,7 +707,7 @@ func TestPEP440WildcardSpecifiers(t *testing.T) {
 		spec    string
 		want    bool
 	}{
-		{"1.3.0", "==1.2.*", true},
+		{"1.2.0", "==1.2.*", true},
 		{"1.2.9rc1", "==1.2.*", true},
 		{"1.3.0", "==1.2.*", false},
 		{"1.3.0", "!=1.2.*", true},
