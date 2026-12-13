@@ -1,0 +1,264 @@
+package snowman
+
+import (
+	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func dispatchChannelCommand(command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool) int {
+	arg := ""
+	if len(args) > 0 {
+		arg = args[0]
+	}
+	switch command {
+	case "channel install":
+		if err := channelInstallManyWithOptions(paths, args, keyring, channelName); err != nil {
+			return reportError(err)
+		}
+		for _, repoURL := range args {
+			name := strings.TrimSpace(channelName)
+			if name == "" {
+				name = deriveChannelName(repoURL)
+			}
+			renderActionSuccess("Added channel", name, repoURL)
+		}
+	case "channel remove":
+		if err := channelRemoveMany(paths, args); err != nil {
+			return reportError(err)
+		}
+		for _, name := range args {
+			renderActionSuccess("Removed channel", name, "")
+		}
+	case "channel list":
+		if len(settings.Channels) == 0 {
+			fmt.Println(uvDim("No package channels are configured."))
+		}
+		for _, entry := range settings.Channels {
+			fmt.Printf("%s  %s\n", uvAccent(entry.Name), uvText(entry.URL))
+			if entry.Keyring != "" {
+				fmt.Printf("  %s %s\n", uvDim("Keyring"), uvText(entry.Keyring))
+			}
+		}
+	case "channel fetch":
+		targets := []Channel{}
+		if arg == "" || strings.EqualFold(arg, "all") {
+			targets = append(targets, settings.Channels...)
+		} else {
+			channel, ok := repositoryChannel(settings, arg)
+			if !ok {
+				return reportError(appError("channel_not_found", arg))
+			}
+			targets = append(targets, channel)
+		}
+		type channelFetchJSON struct {
+			Channel Channel       `json:"channel"`
+			Status  ChannelStatus `json:"status"`
+		}
+		var jsonResults []channelFetchJSON
+		for _, channel := range targets {
+			var progress *operationProgress
+			if !jsonOutput {
+				progress = startOperationProgress("Checking channel")
+			}
+			status, err := fetchChannelStatus(channel)
+			if progress != nil {
+				if err == nil {
+					progress.complete()
+				} else {
+					progress.abort()
+				}
+			}
+			if err != nil {
+				return reportError(err)
+			}
+			if jsonOutput {
+				jsonResults = append(jsonResults, channelFetchJSON{Channel: channel, Status: status})
+			} else {
+				renderChannelFetch(channel, status)
+			}
+		}
+		if jsonOutput {
+			if err := renderJSONOutput(jsonResults); err != nil {
+				return reportError(err)
+			}
+		}
+	}
+	return 0
+}
+
+func dispatchProfileCommand(command string, args []string, paths AppPaths, execOpts ExecutionOptions, readOnly bool) int {
+	arg := ""
+	if len(args) > 0 {
+		arg = args[0]
+	}
+	switch command {
+	case "profiles list":
+		if err := renderProfiles(paths, readOnly); err != nil {
+			return reportError(err)
+		}
+	case "profiles install":
+		if err := installProfile(paths, arg); err != nil {
+			return reportError(err)
+		}
+		renderActionSuccess("Created profile", arg, "")
+	case "profiles remove":
+		if err := removeProfile(paths, arg); err != nil {
+			return reportError(err)
+		}
+		renderActionSuccess("Removed profile", arg, "")
+	case "profiles default":
+		if err := setDefaultProfile(paths, arg); err != nil {
+			return reportError(err)
+		}
+		renderActionSuccess("Set default profile", arg, "")
+	case "profiles prune":
+		keep := 5
+		if len(args) > 1 {
+			keep, _ = strconv.Atoi(args[1])
+		}
+		removed, err := pruneProfileGenerations(paths, arg, keep)
+		if err != nil {
+			return reportError(err)
+		}
+		remaining, _, err := listProfileGenerations(paths, arg)
+		if err != nil {
+			return reportError(err)
+		}
+		fmt.Printf("%s %d profile generations; %d remain with current retained. Run %s to reclaim unreferenced Store files.\n", uvAccent("Pruned"), removed, len(remaining), uvAccent("snowman store gc"))
+	case "profiles generations":
+		if err := renderProfileGenerations(paths, arg); err != nil {
+			return reportError(err)
+		}
+	case "profiles rollback":
+		genID := ""
+		if len(args) > 1 {
+			genID = args[1]
+		}
+		var changes []PackageTransactionItem
+		var progress *operationProgress
+		operationStarted := time.Now()
+		err := rollbackProfileWithPlan(paths, arg, genID, func(resolved []PackageTransactionItem) {
+			changes = resolved
+			progress = startOperationProgress("Updates")
+			if progress == nil {
+				fmt.Printf("%s\n", uvDim("Restoring profile generation..."))
+			}
+		})
+		if progress != nil {
+			if err == nil {
+				progress.complete()
+			} else {
+				progress.abort()
+			}
+		}
+		if err != nil {
+			return reportError(err)
+		}
+		targetLabel := "to previous generation"
+		if genID != "" {
+			targetLabel = "to generation " + genID
+		}
+		if len(changes) == 0 {
+			renderActionSuccess("Restored profile", arg, targetLabel+" (no package changes)")
+		} else {
+			renderPackageChanges(changes, time.Since(operationStarted))
+			renderActionSuccess("Restored profile", arg, targetLabel)
+		}
+	case "profiles use", "profiles switch":
+		if err := useProfile(paths, arg); err != nil {
+			return reportError(err)
+		}
+		renderActionSuccess("Loaded profile", arg, "")
+	case "profiles update":
+		updatePlan := packageUpdatePlan{}
+		operationStarted := time.Now()
+		resolvedAt := operationStarted
+		resolutionElapsed := time.Duration(0)
+		var progress *operationProgress
+		execOpts.OnResolveStart = func() {
+			if progress != nil {
+				return
+			}
+			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(arg), runtime.GOOS, runtime.GOARCH)
+			progress = startLiveScreen("Updates", title)
+			if progress != nil {
+				progress.setResolving("Resolving packages in profile " + profileDisplayName(arg) + "...")
+			} else {
+				fmt.Printf("%s\n", uvDim("Resolving packages in profile "+profileDisplayName(arg)+"..."))
+			}
+		}
+		execOpts.OnResolveStep = func(name, version string) {
+			if progress != nil {
+				progress.setResolving(name + "==" + version)
+			}
+		}
+		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+			if progress != nil {
+				progress.startPreparing(items)
+			}
+		}
+		execOpts.OnDownloadProgress = func(name string, done, total int64) {
+			if progress != nil {
+				progress.updateDownload(name, done, total)
+			}
+		}
+		execOpts.OnInstallStart = func(total int) {
+			resolvedAt = time.Now()
+			if progress != nil {
+				progress.startInstalling("Updating", total)
+			}
+		}
+		execOpts.OnInstallProgress = func(done, total int) {
+			if progress != nil {
+				progress.updateInstall(done, total)
+			}
+		}
+		updateErr := updateProfileWithPlanWithOptions(paths, arg, true, execOpts, func(resolved packageUpdatePlan) {
+			updatePlan = resolved
+			resolutionElapsed = time.Since(operationStarted)
+			resolvedAt = time.Now()
+			if progress != nil {
+				var buf strings.Builder
+				renderResolvedTo(&buf, resolved.ResolvedCount, resolutionElapsed)
+				progress.addLog(strings.TrimSuffix(buf.String(), "\n"))
+			}
+		})
+		if updateErr != nil {
+			if progress != nil {
+				progress.abort()
+			}
+			return reportError(updateErr)
+		}
+		var updatedSettings Settings
+		var err error
+		if arg == "" {
+			updatedSettings, err = loadDefaultSettingsWithOptions(paths, execOpts.DryRun)
+		} else {
+			updatedSettings, err = loadNamedSettingsWithOptions(paths, arg, execOpts.DryRun)
+		}
+		if err != nil {
+			if progress != nil {
+				progress.abort()
+			}
+			return reportError(err)
+		}
+		var profOut strings.Builder
+		if progress == nil {
+			renderResolvedTo(&profOut, updatePlan.ResolvedCount, resolutionElapsed)
+		}
+		if len(updatedSettings.Enabled) == 0 {
+			fmt.Fprintf(&profOut, "%s %s %s\n", uvDim("Profile"), profileDisplayName(arg), uvDim("has no enabled packages to update."))
+		} else {
+			renderUpdateResultTo(&profOut, updatePlan, time.Since(resolvedAt))
+		}
+		if progress != nil {
+			progress.completeWithOutput(profOut.String())
+		} else {
+			fmt.Print(profOut.String())
+		}
+	}
+	return 0
+}
