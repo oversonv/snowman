@@ -25,10 +25,15 @@ rewritten. Baseline tag: `pre-refactor-1.0.3`.
       intentionally skipped; wrappers disappear during Phase 6 extraction
       instead of churning every call site twice
 - [ ] Phase 4 — split root monoliths inside the same package (verbatim
-      moves only): `output.go` (progress/render/usage), `operations.go`
-      (resolve/download/commit/install/remove/update/freeze), `settings.go`
-      (channels/profiles/legacy), `cli.go` (break `runCLI` into per-group
-      dispatchers)
+      moves only):
+      - [x] `output.go` → `progress.go` + `usage.go`
+      - [x] `operations.go` → `plan.go`, `install.go`, `remove.go`, `update.go`
+      - [x] `settings.go` → `profile_config.go`, `channels.go`,
+            `legacy_settings.go`
+      - [ ] `cli.go` — `dispatchEnvCommand` extracted to `cli_env.go`;
+            argument validation, `dispatchChannelCommand`/
+            `dispatchProfileCommand` and the `store`/`system` block remain
+            in `runCLI` (`cli.go` still ~1000 lines)
 - [ ] Phase 5 — remove global CLI context (`cliContextState` +
       `cliInvocationMu`), pass `context.Context` explicitly via
       `ExecutionOptions` and parameters
