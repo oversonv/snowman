@@ -2,19 +2,19 @@
 
 ## Current source boundaries
 
-The executable entry point is `cmd/snowman/main.go`. It delegates to the reusable root Go package (`package snowman`). The root package currently contains the application implementation and is intentionally kept together to avoid a risky package-boundary rewrite during the enabled-state repair.
+The executable entry point is `cmd/snowman/main.go`. It delegates to the root facade package (`package snowman`, only `snowman.go`: `RunCLI` plus `ExecutionOptions`/`DownloadProgressItem` aliases), which delegates to `internal/cli`. All application implementation lives in `internal/` packages; the phased extraction (see `docs/REFACTORING_PLAN.md`) is complete.
 
-The root source files are grouped by responsibility, even though they are not yet separate Go import packages:
+Source files are grouped by responsibility:
 
 | Area | Files / Packages | Responsibility |
 |---|---|---|
-| CLI and output | `cli.go`, `cli_env.go`, `cli_dispatch.go`, `cli_validate.go`, `cli_contract.go`, `output.go`, `progress.go`, `usage.go`, `debug.go`, `errors.go` (`internal/errors`), `term_size_*.go`, `aliases.go` | Argument validation (`cli_validate.go`, before any IO), command catalog (`cli_contract.go` is the single source of truth for syntax, flags, help and completion), command dispatch (`cli_env.go`/`cli_dispatch.go`), user-facing output, live progress rendering (`progress.go`), usage rendering (`usage.go`), debug logging, typed errors, terminal-size queries, centralized type aliases (`aliases.go`) |
-| Application operations | `plan.go`, `install.go`, `remove.go`, `update.go` | Install/remove/update/freeze workflows and dependency resolution: plan/resolve/download/commit core (`plan.go`), env entrypoints (`install.go`, `remove.go`), profile reconciliation and environment updates (`update.go`) |
-| Configuration & profiles | `settings.go`, `profile_config.go`, `channels.go`, `legacy_settings.go`, `profiles.go`, `generation.go`, `spec.go` (`internal/version`) | `channels.json` (`channels.go`), profile TOML files and filenames (`profile_config.go`), generations, package specifications, settings loading/validation (`settings.go`), legacy `settings.toml` codec and migration (`legacy_settings.go`) |
-| Repository client | `repository.go`, `apt.go` (`internal/repository/apt`) | HTTP retrieval, DNS fallback, APT Release and Packages metadata, signature verification, repository selection |
-| Debian archive | `deb.go`, `debian_version.go` (`internal/archive/deb`, `internal/version`) | AR/TAR parsing, payload conversion and Debian/PEP440 version ordering |
-| Store and metadata | `package.go`, `database.go`, `metadata.go`, `launchers.go`, `jsonutil.go`, `paths.go` (`internal/domain`, `internal/platform`) | Package extraction, verification, installed database, command links, host dpkg status and filesystem paths |
-| Transactions and maintenance | `transaction.go`, `atomic.go`, `maintenance.go`, `inspect.go`, `selfupdate.go` | Journaling, commit/rollback, atomic writes, process lock, store GC, doctor checks, inspection and binary self-update |
+| CLI and output | `internal/cli/{cli,cli_env,cli_dispatch,cli_validate,cli_contract,output,progress,usage,debug,errors,aliases}.go`, `internal/cli/term_size_*.go` | Argument validation (`cli_validate.go`, before any IO), command catalog (`cli_contract.go` is the single source of truth for syntax, flags, help and completion), command dispatch (`cli_env.go`/`cli_dispatch.go`), user-facing output, live progress rendering (`progress.go`), usage rendering (`usage.go`), debug logging, typed errors, terminal-size queries, centralized type aliases (`aliases.go`) |
+| Application operations | `internal/app/{plan,install,remove,update}.go` | Install/remove/update/freeze workflows and dependency resolution: plan/resolve/download/commit core (`plan.go`), env entrypoints (`install.go`, `remove.go`), profile reconciliation and environment updates (`update.go`) |
+| Configuration & profiles | `internal/config/{settings,profile_config,channels,legacy,profiles}.go`, `internal/profilefiles/generation.go`, `internal/settingsformat/settingsformat.go` | `channels.json` (`config/channels.go`), profile TOML files and filenames (`config/profile_config.go`), generation manifests (`internal/profilefiles`), package specifications (`internal/version`), settings loading/validation (TOML codecs in `internal/settingsformat`), legacy `settings.toml` codec and migration (`config/legacy.go`) |
+| Repository client | `internal/repository/apt/{apt,repository,fetcher}.go`, `internal/app/repository.go` | HTTP retrieval, DNS fallback, APT Release and Packages metadata, signature verification, repository selection |
+| Debian archive | `internal/archive/deb/{deb,control}.go` | AR/TAR parsing, payload conversion and Debian/PEP440 version ordering |
+| Store and metadata | `internal/store/{database,package}.go`, `internal/app/launchers.go`, `internal/cli/metadata.go`, `internal/platform/{paths,atomic,lock,dpkg,jsonutil}.go`, `internal/domain/models.go` | Package extraction, verification, installed database, command links, host dpkg status and filesystem paths; embedded version metadata (`snowman.json`) lives in `internal/cli` |
+| Transactions and maintenance | `internal/transaction/transaction.go`, `internal/platform/atomic.go`, `internal/app/maintenance.go`, `internal/app/inspect.go`, `internal/cli/selfupdate.go` | Journaling, commit/rollback, atomic writes, process lock, store GC, doctor checks, inspection and binary self-update |
 
 Tests remain alongside the root package so they can exercise internal transaction and repository behavior. Runtime state under `/snow/` for root on Linux or `$HOME/snow/` otherwise is not source code and is not included in the source archive.
 
@@ -43,11 +43,13 @@ The intended dependency direction is:
 cmd/snowman -> snowman CLI -> application operations -> repository / archive / store / transaction
 ```
 
-Low-level extracted packages (`internal/errors`, `internal/domain`, `internal/platform`, `internal/version`, `internal/archive/deb`, `internal/repository/apt`) do not import the CLI or application orchestration, and `architecture_rules_test.go` enforces these layer boundaries. Remaining root orchestration (`cli.go`, `operations.go`, `settings.go`, `transaction.go`) can continue to be extracted incrementally.
+Low-level packages (`internal/errors`, `internal/domain`, `internal/platform`, `internal/version`, `internal/archive/deb`, `internal/repository/apt`, `internal/profilefiles`, `internal/settingsformat`, `internal/toml`) do not import the CLI or application orchestration, and `internal/cli/architecture_rules_test.go` enforces these layer boundaries. The extraction is complete: the root package is only the `RunCLI` facade.
 
 ## Extracted and target package layout
 
-The five `planned` packages below do not exist yet; their code currently lives in the root monoliths listed in the table above (`operations.go`, `settings.go`/`profiles.go`, `database.go`/`package.go`, `transaction.go`, `cli.go`/`output.go`).
+All packages below exist. Legacy formats are isolated in `legacy.go` files
+(`internal/store`, `internal/app`, `internal/transaction`, `internal/config`)
+and are only removed at a major version.
 
 ```text
 cmd/snowman/
@@ -59,11 +61,13 @@ internal/
   archive/deb/      # extracted: ar/tar parsing and DEB conversion
   repository/apt/   # extracted: APT metadata, signature verification, HTTP/DNS client and index selection
   toml/             # extracted: self-contained TOML parser/encoder (no external dependencies)
-  app/              # planned: use cases (install, remove, synchronize, freeze)
-  config/           # planned: settings parsing, validation, migration
-  store/            # planned: package database, payload verification and command links
-  transaction/      # planned: journal, commit, rollback and recovery
-  cli/              # planned: command parsing and output
+  app/              # extracted: use cases (install, remove, synchronize, freeze), launchers, inspect, maintenance
+  config/           # extracted: settings/profiles loading, channels, profile lifecycle, legacy migration
+  profilefiles/     # extracted: generation manifest format (leaf, no dependencies on store/config)
+  settingsformat/   # extracted: settings/profile TOML codecs (leaf)
+  store/            # extracted: package database, payload verification (command links live in app/launchers)
+  transaction/      # extracted: journal, commit, rollback and recovery
+  cli/              # extracted: command parsing, dispatch, output/progress/usage, debug, self-update
 ```
 
-Move one cohesive responsibility at a time, add package-level tests, and avoid moving files solely to make the tree look layered. TOML parsing and encoding use the self-contained `internal/toml` package; the module has no external dependencies. Legacy config normalization remains alongside it in `settings.go`.
+Move one cohesive responsibility at a time, add package-level tests, and avoid moving files solely to make the tree look layered. TOML parsing and encoding use the self-contained `internal/toml` package; the module has no external dependencies. Legacy settings normalization lives in `internal/settingsformat` (codecs) and `internal/config/legacy.go` (migration flow).

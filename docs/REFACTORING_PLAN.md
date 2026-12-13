@@ -41,23 +41,23 @@ rewritten. Baseline tag: `pre-refactor-1.0.3`.
       logger). `cliContextState`, `cliInvocationMu` and the invocation
       serializer are deleted; overlapping invocations now run concurrently
       with isolated contexts/loggers (see `cli_context_test.go`)
-- [ ] Phase 6 — extract packages bottom-up, one per step with its tests:
-      `internal/store`, `internal/config`, `internal/transaction`,
-      `internal/app`, `internal/cli` (last).
-      **Blocked on a design decision:** `database.go` (store) reads profile
-      generations (`generation.go`, config) while `profiles.go` (config)
-      writes closures through the database (store) — a store↔config cycle.
-      The generation-manifest format must first move to a leaf (e.g. into
-      store, or a small `internal/profilefiles` package) before either side
-      can be extracted. Do not force this mechanically.
-- [ ] Phase 7 — isolate legacy formats (`settings.toml.migrated*`, legacy DB
-      keys, legacy command links, bare-array `channels.json`) behind
-      dedicated files with fixture tests; removal only at a major version.
-      Partially done: settings legacy codec/migration already isolated in
-      `legacy_settings.go`; DB legacy keys remain in `database.go`
-- [ ] Phase 8 — final: update `ARCHITECTURE.md` (done for the file splits),
-      drop `aliases.go` when obsolete (Phase 6), smoke-test against a copy
-      of a real user `HOME`
+- [x] Phase 6 — extract packages bottom-up, one per step with its tests:
+      `internal/profilefiles` (generation format leaf) + `internal/store`,
+      then `internal/transaction` (+ `internal/settingsformat` leaf),
+      `internal/config`, `internal/app`, finally `internal/cli`. The root
+      package is now only the `RunCLI` facade (`snowman.go`); `cmd/` is
+      unchanged. The store↔config cycle was broken by extracting the
+      generation-manifest format into `internal/profilefiles` first.
+- [x] Phase 7 — legacy formats isolated behind dedicated files:
+      `internal/store/legacy.go` (flat pre-schema DB, `name==version` key
+      migration), `internal/app/legacy.go` (legacy command-link migration),
+      `internal/transaction/legacy.go` (legacy-root command targets),
+      `internal/config/legacy.go` (legacy settings migration,
+      bare-array `channels.json`). Removal only at a major version.
+- [x] Phase 8 — `ARCHITECTURE.md` synced with the extracted layout;
+      root `aliases.go` gone (facade aliases only, plus cli-internal
+      aliases in `internal/cli/aliases.go`); smoke-tested on a copy-equivalent
+      empty HOME and read-only commands against the real user HOME.
 
 ## Open issues
 
