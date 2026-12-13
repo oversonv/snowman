@@ -408,14 +408,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.2.1" || metadata.Status != "release" || metadata.Data != "2026-12-13" {
+	if metadata.Name != "snowman" || metadata.Version != "1.2.2" || metadata.Status != "release" || metadata.Data != "2026-12-13" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.2.1\nstatus: release\ndata: 2026-12-13\n"
+	want := "name: snowman\nversion: 1.2.2\nstatus: release\ndata: 2026-12-13\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
@@ -675,7 +675,7 @@ func TestPEP440WildcardSpecifiers(t *testing.T) {
 		spec    string
 		want    bool
 	}{
-		{"1.2.1", "==1.2.*", true},
+		{"1.2.2", "==1.2.*", true},
 		{"1.2.9rc1", "==1.2.*", true},
 		{"1.3.0", "==1.2.*", false},
 		{"1.3.0", "!=1.2.*", true},

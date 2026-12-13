@@ -39,9 +39,10 @@ type operationProgress struct {
 	installDone    int
 	installTotal   int
 
-	stop     chan struct{}
-	done     chan struct{}
-	stopOnce sync.Once
+	stop       chan struct{}
+	done       chan struct{}
+	stopOnce   sync.Once
+	drawnLines int
 }
 
 func progressCompletionLabel(label string) string {
@@ -349,12 +350,43 @@ func progressFrameOutput(line string) string {
 }
 
 func (p *operationProgress) drawLocked() {
-	live := strings.Join(p.buildLiveLinesLocked(), " | ")
-	line := fmt.Sprintf("%s %s", p.snow.render(p.colored), live)
-	line = truncateProgressLine(line, progressLineWidth())
-	// A single carriage-returned row is much more portable than repainting a
-	// multi-line screen with CSI cursor-up sequences (notably in Termux).
-	fmt.Fprint(os.Stdout, progressFrameOutput(line))
+	lines := append([]string{p.snow.render(p.colored)}, p.buildLiveLinesLocked()...)
+	width := progressLineWidth()
+	for i := range lines {
+		lines[i] = truncateProgressLine(lines[i], width)
+	}
+	var b strings.Builder
+	if p.drawnLines > 1 {
+		fmt.Fprintf(&b, "\033[%dA", p.drawnLines-1)
+	}
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString("\r\033[2K")
+		b.WriteString(line)
+	}
+	extra := p.drawnLines - len(lines)
+	for i := 0; i < extra; i++ {
+		b.WriteString("\r\n\033[2K")
+	}
+	if extra > 0 {
+		fmt.Fprintf(&b, "\033[%dA", extra)
+	}
+	p.drawnLines = len(lines)
+	fmt.Fprint(os.Stdout, b.String())
+}
+
+func (p *operationProgress) clearDrawnLocked() string {
+	if p.drawnLines <= 1 {
+		p.drawnLines = 0
+		return "\r\033[2K"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\033[%dA", p.drawnLines-1)
+	b.WriteString("\r\033[2K")
+	p.drawnLines = 0
+	return b.String()
 }
 
 func (p *operationProgress) setResolving(detail string) {
@@ -462,7 +494,7 @@ func (p *operationProgress) pause() {
 	}
 	p.paused = true
 	var b strings.Builder
-	b.WriteString("\r\033[2K")
+	b.WriteString(p.clearDrawnLocked())
 	for _, line := range p.log {
 		b.WriteString(line)
 		b.WriteByte('\n')
@@ -492,7 +524,8 @@ func (p *operationProgress) abort() {
 	}
 	p.closed = true
 	var b strings.Builder
-	b.WriteString("\r\033[2K\n")
+	b.WriteString(p.clearDrawnLocked())
+	b.WriteString("\n")
 	b.WriteString("\033[?25h")
 	fmt.Fprint(os.Stdout, b.String())
 }
@@ -535,7 +568,7 @@ func (p *operationProgress) closeWithLines(keep ...string) {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("\r\033[2K")
+	b.WriteString(p.clearDrawnLocked())
 	for _, line := range p.log {
 		b.WriteString(line)
 		b.WriteByte('\n')
