@@ -216,7 +216,7 @@ func DefaultSettings() domain.Settings {
 		if prefix == "" {
 			prefix = "/data/data/com.termux/files/usr"
 		}
-		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snow-vscode/", Distribution: "vscodroid", Component: "main", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
+		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg/", Distribution: "vscodroid", Component: "main", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
 	}
 	return domain.Settings{Channels: channels, Enabled: []string{}}
 }
