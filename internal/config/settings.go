@@ -147,7 +147,11 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if !exists {
 		channels = settingsformat.DefaultSettings().Channels
 	}
-	if legacyExists {
+	if legacyExists && !exists {
+		// Synthesized defaults must not shadow an explicitly
+		// configured legacy channel of the same name (e.g. termux).
+		channels = mergeChannels(legacy.Channels, channels)
+	} else if legacyExists {
 		channels = mergeChannels(channels, legacy.Channels)
 	}
 	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
@@ -265,7 +269,11 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 	if !channelsExist {
 		channels = settingsformat.DefaultSettings().Channels
 	}
-	if legacyExists {
+	if legacyExists && !channelsExist {
+		// Synthesized defaults must not shadow an explicitly
+		// configured legacy channel of the same name (e.g. termux).
+		channels = mergeChannels(legacy.Channels, channels)
+	} else if legacyExists {
 		channels = mergeChannels(channels, legacy.Channels)
 	}
 	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}

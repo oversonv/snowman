@@ -127,6 +127,13 @@ func packagePayloadSize(raw []byte) (int64, error) {
 }
 
 func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, error) {
+	if spkg.IsSpkg(raw) {
+		converted, err := spkg.ToZip(ctx, raw)
+		if err != nil {
+			return "", "", err
+		}
+		raw = converted
+	}
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {

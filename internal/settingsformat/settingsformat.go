@@ -211,12 +211,16 @@ func EncodeProfileTOML(enabled []string) string {
 
 func DefaultSettings() domain.Settings {
 	channels := []domain.Channel{}
-	if platform.GOOS == "android" {
+	switch platform.GOOS {
+	case "android":
 		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
 		if prefix == "" {
 			prefix = "/data/data/com.termux/files/usr"
 		}
-		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg/", Distribution: "vscodroid", Component: "main", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
+		channels = append(channels, domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(), Keyring: filepath.Join(prefix, "share", "termux-keyring")})
+	case "linux":
+		arch := platform.DebianArchitecture()
+		channels = append(channels, domain.Channel{Name: "debian", URL: "https://deb.debian.org/debian", Distribution: "stable", Component: "main", Architecture: arch, Keyring: "/usr/share/keyrings/debian-archive-keyring.gpg"})
 	}
 	return domain.Settings{Channels: channels, Enabled: []string{}}
 }
