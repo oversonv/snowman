@@ -10,6 +10,7 @@ import (
 
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/version"
 )
 
 // DownloadProgressItem describes a package scheduled for download.
@@ -807,7 +808,11 @@ func dependencyGroupSatisfiedInDatabase(db Database, alternatives [][2]string) b
 }
 
 func systemPackageVersion(name string) (string, bool) {
-	return platform.SystemPackageVersion(name)
+	v, ok := platform.SystemPackageVersion(name)
+	if !ok || !version.ParseDebian(v).Valid {
+		return "", false
+	}
+	return v, true
 }
 
 func envInstall(paths AppPaths, spec string) error {

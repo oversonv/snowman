@@ -4,11 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/oversonv/snowman/internal/version"
 )
 
 // SystemPackageVersion returns the installed host dpkg version for name, if any.
+// The returned version is not validated; Debian version semantics belong to
+// the caller (internal/version), keeping this package free of domain logic.
 func SystemPackageVersion(name string) (string, bool) {
 	statusPath := strings.TrimSpace(os.Getenv("SNOWMAN_DPKG_STATUS"))
 	if statusPath == "" {
@@ -41,9 +41,6 @@ func SystemPackageVersion(name string) (string, bool) {
 		}
 		architecture := strings.TrimSpace(fields["architecture"])
 		if architecture != "all" && !strings.EqualFold(architecture, DebianArchitecture()) {
-			return "", false
-		}
-		if !version.ParseDebian(fields["version"]).Valid {
 			return "", false
 		}
 		return fields["version"], true
