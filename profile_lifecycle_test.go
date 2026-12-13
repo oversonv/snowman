@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
@@ -22,7 +23,7 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	if err := config.SetDefaultProfile(paths, "work"); err != nil {
 		t.Fatalf("set work as default: %v", err)
 	}
-	if err := config.UseProfile(paths, "work", commitConfigPlan); err != nil {
+	if err := config.UseProfile(paths, "work", app.CommitConfigPlan); err != nil {
 		t.Fatalf("load work profile: %v", err)
 	}
 	current, err := config.LoadSettings(paths)

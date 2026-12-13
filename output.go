@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 )
@@ -151,7 +152,7 @@ func renderDryRunChangesTo(writer io.Writer, packages []PackageTransactionItem) 
 		fmt.Fprintln(writer, uvPackageChange(item.Action, item.Package))
 		renderMaintainerScriptWarningTo(writer, item)
 	}
-	if dl := totalDownloadSize(ordered); dl > 0 {
+	if dl := app.TotalDownloadSize(ordered); dl > 0 {
 		fmt.Fprintf(writer, "%s %s\n", uvDim("Download size:"), uvBold(formatHumanBytes(dl)))
 	}
 }
@@ -196,11 +197,11 @@ func renderMaintainerScriptWarningTo(writer io.Writer, item PackageTransactionIt
 		strings.Join(item.Package.MaintainerScripts, ", "))
 }
 
-func renderInstallNoop(plan packageInstallPlan) {
+func renderInstallNoop(plan app.PackageInstallPlan) {
 	renderInstallNoopTo(os.Stdout, plan)
 }
 
-func renderInstallNoopTo(writer io.Writer, plan packageInstallPlan) {
+func renderInstallNoopTo(writer io.Writer, plan app.PackageInstallPlan) {
 	if len(plan.Roots) > 1 {
 		for _, root := range plan.Roots {
 			switch {
@@ -225,7 +226,7 @@ func renderInstallNoopTo(writer io.Writer, plan packageInstallPlan) {
 	fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(plan.Root.Name, plan.Root.Version))
 }
 
-func renderUpdateResultTo(writer io.Writer, plan packageUpdatePlan, elapsed time.Duration) {
+func renderUpdateResultTo(writer io.Writer, plan app.PackageUpdatePlan, elapsed time.Duration) {
 	if len(plan.Changes) == 0 {
 		if plan.ResolvedCount == 0 {
 			fmt.Fprintln(writer, uvDim("No packages to update."))
@@ -237,7 +238,7 @@ func renderUpdateResultTo(writer io.Writer, plan packageUpdatePlan, elapsed time
 	renderPackageChangesTo(writer, plan.Changes, elapsed)
 }
 
-func renderEnvironmentUpdateResultTo(writer io.Writer, plan envUpdatePlan, elapsed time.Duration) {
+func renderEnvironmentUpdateResultTo(writer io.Writer, plan app.EnvUpdatePlan, elapsed time.Duration) {
 	profileLabel := "current profile"
 	if plan.Profile != "" {
 		profileLabel = "profile " + plan.Profile
@@ -431,7 +432,7 @@ func isInteractiveFile(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func confirmStoreGC(report storeGCReport, opts ExecutionOptions) error {
+func confirmStoreGC(report app.StoreGCReport, opts app.ExecutionOptions) error {
 	if opts.DryRun || opts.Yes || report.RemovedItems == 0 || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
 		return nil
 	}
@@ -562,7 +563,7 @@ func renderProfiles(paths AppPaths, readOnly ...bool) error {
 	return nil
 }
 
-func renderDoctorReport(report doctorReport) int {
+func renderDoctorReport(report app.DoctorReport) int {
 	colored := uvColorsEnabled()
 	okTag := styleUsage("[ok]  ", colorUsageBlueBold, colored)
 	warnTag := styleUsage("[warn]", "33", colored)
@@ -570,9 +571,9 @@ func renderDoctorReport(report doctorReport) int {
 	for _, item := range report.Items {
 		tag := okTag
 		switch item.Status {
-		case doctorWarn:
+		case app.DoctorWarn:
 			tag = warnTag
-		case doctorFail:
+		case app.DoctorFail:
 			tag = failTag
 		}
 		if item.Detail != "" {
@@ -587,7 +588,7 @@ func renderDoctorReport(report doctorReport) int {
 	return 0
 }
 
-func renderStoreGCReport(report storeGCReport) {
+func renderStoreGCReport(report app.StoreGCReport) {
 	colored := uvColorsEnabled()
 	prefix := "Cleaned"
 	if report.DryRun {

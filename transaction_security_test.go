@@ -1,6 +1,7 @@
 package snowman
 
 import (
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ func TestEnsureProfileLaunchersRejectsSymlinkedParent(t *testing.T) {
 	db.Artifacts[pkg.Dir] = pkg
 	db.ProfileClosures["default.toml"] = map[string]string{"demo": pkg.Dir}
 	settings := Settings{ProfileName: "default.toml", GenerationID: "123abc", Enabled: []string{"demo#1.0.0"}}
-	if err := ensureProfileLaunchers(paths, db, settings); err == nil {
+	if err := app.EnsureProfileLaunchers(paths, db, settings); err == nil {
 		t.Fatal("launcher repair followed a profile symlink into a directory outside profiles")
 	}
 	if _, err := os.Lstat(filepath.Join(outside, "123abc", "demo")); !os.IsNotExist(err) {

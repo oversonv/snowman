@@ -25,7 +25,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	}
 	functions := map[string]string{
 		"cli.go":         read("cli.go"),
-		"plan.go":        read("plan.go"),
+		"plan.go":        read("internal/app/plan.go"),
 		"transaction.go": read("internal/transaction/transaction.go"),
 		"database.go":    read("internal/store/database.go"),
 		"aptRepository":  read("internal/repository/apt/repository.go"),
@@ -34,7 +34,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	if strings.Contains(functions["cli.go"], "var cliContextState =") {
 		detected["P3-02-1"] = true
 	}
-	if body := architectureFunction(functions["plan.go"], "resolvePackage"); strings.Contains(body, "dependencyErr.Error()") && strings.Contains(body, `appError("dependency_not_found"`) {
+	if body := architectureFunction(functions["plan.go"], "ResolvePackage"); strings.Contains(body, "dependencyErr.Error()") && strings.Contains(body, `apperrors.New("dependency_not_found"`) {
 		detected["P3-03-1"] = true
 	}
 	if body := architectureFunction(functions["transaction.go"], "ApplyObserved"); strings.Contains(body, `fmt.Errorf("%v; rollback failed: %w", cause, rollbackErr)`) {
@@ -167,20 +167,20 @@ func TestArchitectureLayerBoundaries(t *testing.T) {
 
 	// Domain and maintenance files must not read currentPlanControl or print directly to stdout.
 	domainFiles := []string{
-		"plan.go",
-		"install.go",
-		"remove.go",
-		"update.go",
+		"internal/app/plan.go",
+		"internal/app/install.go",
+		"internal/app/remove.go",
+		"internal/app/update.go",
 		"internal/config/settings.go",
 		"internal/config/profile_config.go",
 		"internal/config/channels.go",
 		"internal/config/legacy.go",
 		"internal/config/profiles.go",
-		"inspect.go",
-		"maintenance.go",
+		"internal/app/inspect.go",
+		"internal/app/maintenance.go",
 		"internal/store/database.go",
 		"internal/transaction/transaction.go",
-		"launchers.go",
+		"internal/app/launchers.go",
 	}
 	for _, path := range domainFiles {
 		raw, readErr := os.ReadFile(path)

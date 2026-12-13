@@ -1,48 +1,52 @@
-package snowman
+package app
 
 import (
 	"fmt"
-	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/store"
+	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-func envInstall(paths AppPaths, spec string) error {
-	return envInstallWithPlan(paths, spec, nil)
+func EnvInstall(paths platform.AppPaths, spec string) error {
+	return EnvInstallWithPlan(paths, spec, nil)
 }
 
-type packageInstallPlan struct {
-	Changes          []PackageTransactionItem
-	Roots            []packageInstallRoot
-	Root             InstalledPackage
-	Previous         InstalledPackage
+type PackageInstallPlan struct {
+	Changes          []domain.PackageTransactionItem
+	Roots            []PackageInstallRoot
+	Root             domain.InstalledPackage
+	Previous         domain.InstalledPackage
 	HadPrevious      bool
 	ExplicitlyAdded  bool
 	ResolvedCount    int
 	HostDependencies []string
 }
 
-type packageInstallRoot struct {
-	Root            InstalledPackage
-	Previous        InstalledPackage
+type PackageInstallRoot struct {
+	Root            domain.InstalledPackage
+	Previous        domain.InstalledPackage
 	HadPrevious     bool
 	ExplicitlyAdded bool
 }
 
-func envInstallWithPlan(paths AppPaths, spec string, onPlan func(packageInstallPlan)) error {
-	return envInstallWithProgress(paths, spec, nil, onPlan)
+func EnvInstallWithPlan(paths platform.AppPaths, spec string, onPlan func(PackageInstallPlan)) error {
+	return EnvInstallWithProgress(paths, spec, nil, onPlan)
 }
 
-func envInstallWithProgress(paths AppPaths, spec string, onStart func(), onPlan func(packageInstallPlan)) error {
-	return envInstallForProfileWithProgress(paths, spec, "", onStart, onPlan)
+func EnvInstallWithProgress(paths platform.AppPaths, spec string, onStart func(), onPlan func(PackageInstallPlan)) error {
+	return EnvInstallForProfileWithProgress(paths, spec, "", onStart, onPlan)
 }
 
-func envInstallForProfileWithProgress(paths AppPaths, spec, profile string, onStart func(), onPlan func(packageInstallPlan)) error {
-	return envInstallManyForProfileWithProgress(paths, []string{spec}, profile, onStart, onPlan)
+func EnvInstallForProfileWithProgress(paths platform.AppPaths, spec, profile string, onStart func(), onPlan func(PackageInstallPlan)) error {
+	return EnvInstallManyForProfileWithProgress(paths, []string{spec}, profile, onStart, onPlan)
 }
 
 type packageInstallRequest struct {
@@ -53,28 +57,28 @@ type packageInstallRequest struct {
 	ResolvedRepo    string
 }
 
-func envInstallManyForProfileWithProgress(paths AppPaths, specs []string, profile string, onStart func(), onPlan func(packageInstallPlan)) error {
-	return envInstallManyForProfileWithProgressWithOptions(paths, specs, profile, ExecutionOptions{}, onStart, onPlan)
+func EnvInstallManyForProfileWithProgress(paths platform.AppPaths, specs []string, profile string, onStart func(), onPlan func(PackageInstallPlan)) error {
+	return EnvInstallManyForProfileWithProgressWithOptions(paths, specs, profile, ExecutionOptions{}, onStart, onPlan)
 }
 
-func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []string, profile string, opts ExecutionOptions, onStart func(), onPlan func(packageInstallPlan)) error {
+func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, specs []string, profile string, opts ExecutionOptions, onStart func(), onPlan func(PackageInstallPlan)) error {
 	if len(specs) == 0 {
-		return appError("invalid_env_install_format", "at least one package spec is required")
+		return apperrors.New("invalid_env_install_format", "at least one package spec is required")
 	}
 	requests := make([]packageInstallRequest, 0, len(specs))
 	requestByName := map[string]packageInstallRequest{}
 	for _, spec := range specs {
-		repo, name, version, err := parseInstallSpec(spec)
+		repo, name, version, err := gversion.ParseInstallSpec(spec)
 		if err != nil {
 			return err
 		}
 		if version == "" {
-			return appError("invalid_env_install_format", spec+"; version is required")
+			return apperrors.New("invalid_env_install_format", spec+"; version is required")
 		}
-		key := normalizePackageName(name)
+		key := gversion.NormalizePackageName(name)
 		if previous, exists := requestByName[key]; exists {
 			if previous.Repo != repo || !sameRequestedVersion(previous.Version, version) {
-				return appError("dependency_conflict", name+" was requested more than once with different source or version")
+				return apperrors.New("dependency_conflict", name+" was requested more than once with different source or version")
 			}
 			continue
 		}
@@ -88,8 +92,8 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 	}
 	for _, request := range requests {
 		if request.Repo != "" {
-			if _, exists := repositoryChannel(settings, request.Repo); !exists {
-				return appError("channel_not_found", request.Repo)
+			if _, exists := apt.RepositoryChannel(settings, request.Repo); !exists {
+				return apperrors.New("channel_not_found", request.Repo)
 			}
 		}
 	}
@@ -121,34 +125,34 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 		onStart()
 	}
 	for _, request := range requests {
-		if err := resolvePackage(paths, settings, profileDB, plan, request.ResolvedRepo, request.Name, request.SelectedVersion, false); err != nil {
+		if err := ResolvePackage(paths, settings, profileDB, plan, request.ResolvedRepo, request.Name, request.SelectedVersion, false); err != nil {
 			return err
 		}
-		root, ok := plan.Resolved[normalizePackageName(request.Name)]
-		if !ok || !isValidVersion(root.Version) {
-			return appError("invalid_version", "resolver did not produce a concrete package version for "+request.Name)
+		root, ok := plan.Resolved[gversion.NormalizePackageName(request.Name)]
+		if !ok || !gversion.IsValid(root.Version) {
+			return apperrors.New("invalid_version", "resolver did not produce a concrete package version for "+request.Name)
 		}
 		if err := config.SetEnabledPackage(&newSettings, request.Name, root.Version); err != nil {
 			return err
 		}
 	}
 	for _, target := range newSettings.Enabled {
-		rootName, rootVersion, parseErr := parseStoredPackageVersion(target)
+		rootName, rootVersion, parseErr := gversion.ParseStoredPackageVersion(target)
 		if parseErr != nil {
 			return parseErr
 		}
-		if resolved, ok := plan.Resolved[normalizePackageName(rootName)]; ok && versionsEqual(resolved.Version, rootVersion) {
+		if resolved, ok := plan.Resolved[gversion.NormalizePackageName(rootName)]; ok && gversion.Equal(resolved.Version, rootVersion) {
 			continue
 		}
 		preferredRepo := ""
-		if installed, exists := profileDB.Packages[normalizePackageName(rootName)]; exists {
+		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(rootName)]; exists {
 			preferredRepo = installed.Source
 		}
 		rootRepo, _, selectedVersion, _, selectErr := apt.FindRepositoryVersionCached(opts.context(), settings, rootName, rootVersion, preferredRepo, opts.cacheOptions(), plan.Indexes)
 		if selectErr != nil {
 			return selectErr
 		}
-		if err := resolvePackage(paths, settings, profileDB, plan, rootRepo, rootName, selectedVersion, false); err != nil {
+		if err := ResolvePackage(paths, settings, profileDB, plan, rootRepo, rootName, selectedVersion, false); err != nil {
 			return err
 		}
 	}
@@ -158,9 +162,9 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 		if resolvedCount == 0 {
 			resolvedCount = len(requests)
 		}
-		rootResults := make([]packageInstallRoot, 0, len(requests))
+		rootResults := make([]PackageInstallRoot, 0, len(requests))
 		for _, request := range requests {
-			key := normalizePackageName(request.Name)
+			key := gversion.NormalizePackageName(request.Name)
 			root := plan.Resolved[key]
 			previous, hadPrevious := profileDB.Packages[key]
 			if root.Name == "" && hadPrevious {
@@ -168,19 +172,19 @@ func envInstallManyForProfileWithProgressWithOptions(paths AppPaths, specs []str
 			}
 			explicitlyEnabled := false
 			for _, enabledSpec := range settings.Enabled {
-				enabledName, _, parseErr := parseStoredPackageVersion(enabledSpec)
-				if parseErr == nil && normalizePackageName(enabledName) == key {
+				enabledName, _, parseErr := gversion.ParseStoredPackageVersion(enabledSpec)
+				if parseErr == nil && gversion.NormalizePackageName(enabledName) == key {
 					explicitlyEnabled = true
 					break
 				}
 			}
-			rootResults = append(rootResults, packageInstallRoot{Root: root, Previous: previous, HadPrevious: hadPrevious, ExplicitlyAdded: !explicitlyEnabled})
+			rootResults = append(rootResults, PackageInstallRoot{Root: root, Previous: previous, HadPrevious: hadPrevious, ExplicitlyAdded: !explicitlyEnabled})
 		}
-		firstRoot := packageInstallRoot{}
+		firstRoot := PackageInstallRoot{}
 		if len(rootResults) > 0 {
 			firstRoot = rootResults[0]
 		}
-		onPlan(packageInstallPlan{
+		onPlan(PackageInstallPlan{
 			Changes:         changes,
 			Roots:           rootResults,
 			Root:            firstRoot.Root,
@@ -207,17 +211,17 @@ func sameRequestedVersion(a, b string) bool {
 	if strings.EqualFold(a, "latest") || strings.EqualFold(b, "latest") {
 		return strings.EqualFold(a, b)
 	}
-	return versionsEqual(a, b)
+	return gversion.Equal(a, b)
 }
 
-func packagePlanChanges(paths AppPaths, current map[string]InstalledPackage, plan *packagePlan) []PackageTransactionItem {
-	changes := make([]PackageTransactionItem, 0)
+func packagePlanChanges(paths platform.AppPaths, current map[string]domain.InstalledPackage, plan *PackagePlan) []domain.PackageTransactionItem {
+	changes := make([]domain.PackageTransactionItem, 0)
 	for key, pkg := range plan.Resolved {
 		installed, exists := current[key]
 		if exists && installed.Dir == pkg.Dir && !plan.Replace[key] {
 			continue
 		}
-		item := PackageTransactionItem{Package: pkg, DownloadSize: plan.DownloadSizes[key], Action: packageChangeAction(installed, pkg, exists)}
+		item := domain.PackageTransactionItem{Package: pkg, DownloadSize: plan.DownloadSizes[key], Action: packageChangeAction(installed, pkg, exists)}
 		if artifact, ok := plan.Artifacts[key]; ok {
 			item.InstalledSize = artifact.InstalledSize
 		} else if size, err := packageStorePayloadSize(paths, pkg); err == nil {
@@ -228,18 +232,18 @@ func packagePlanChanges(paths AppPaths, current map[string]InstalledPackage, pla
 	return changes
 }
 
-func packageClosureChanges(current, resolved map[string]InstalledPackage) []PackageTransactionItem {
-	changes := make([]PackageTransactionItem, 0)
+func packageClosureChanges(current, resolved map[string]domain.InstalledPackage) []domain.PackageTransactionItem {
+	changes := make([]domain.PackageTransactionItem, 0)
 	for key, installed := range current {
 		retained, exists := resolved[key]
 		if !exists || retained.Dir != installed.Dir {
-			changes = append(changes, PackageTransactionItem{Package: installed, Action: "Remove"})
+			changes = append(changes, domain.PackageTransactionItem{Package: installed, Action: "Remove"})
 		}
 	}
 	return changes
 }
 
-func packageStorePayloadSize(paths AppPaths, pkg InstalledPackage) (int64, error) {
+func packageStorePayloadSize(paths platform.AppPaths, pkg domain.InstalledPackage) (int64, error) {
 	root := filepath.Join(paths.Store, pkg.Dir, "payload")
 	var size int64
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {

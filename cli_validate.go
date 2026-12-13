@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"context"
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/settingsformat"
@@ -51,7 +52,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 			return reportError(ctx, appError("invalid_args", "command or path cannot be empty"))
 		}
 	case "env shellenv":
-		if !validShellName(arg) {
+		if !app.ValidShellName(arg) {
 			return reportError(ctx, appError("invalid_args", "shell must be bash, zsh, or fish"))
 		}
 	case "env info", "env show":

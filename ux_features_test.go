@@ -2,7 +2,9 @@ package snowman
 
 import (
 	"context"
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/repository/apt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -91,13 +93,13 @@ func TestRepositoryDiskCacheAndProvides(t *testing.T) {
 			},
 		},
 	}
-	buildProvidesIndex(&idx)
+	apt.BuildProvidesIndex(&idx)
 	if providers := idx.Provides["awk"]; len(providers) != 1 || providers[0] != "gawk" {
 		t.Fatalf("unexpected Provides index: %#v", idx.Provides)
 	}
 
-	saveRepositoryIndexToDiskCache(cacheDir, ch, idx)
-	loaded, ok := loadRepositoryIndexFromDiskCache(cacheDir, ch)
+	apt.SaveRepositoryIndexToDiskCache(cacheDir, ch, idx)
+	loaded, ok := apt.LoadRepositoryIndexFromDiskCache(cacheDir, ch)
 	if !ok {
 		t.Fatal("expected disk cache hit")
 	}
@@ -218,9 +220,9 @@ func TestGroupHelpAndHelpTopic(t *testing.T) {
 }
 
 func TestCheckPackageConflicts(t *testing.T) {
-	plan := newPackagePlan()
+	plan := app.NewPackagePlan()
 	plan.Resolved["vim"] = InstalledPackage{Name: "vim", Version: "9.0.0"}
-	err := checkPackageConflicts("neovim", "vim", plan, Database{})
+	err := app.CheckPackageConflicts("neovim", "vim", plan, Database{})
 	if err == nil || !isApplicationError(err, "dependency_conflict") {
 		t.Fatalf("expected dependency_conflict error, got %v", err)
 	}

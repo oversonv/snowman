@@ -1,17 +1,22 @@
-package snowman
+package app
 
 import (
 	"fmt"
-	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/store"
-	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
+	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-func profileLauncherPath(paths AppPaths, profile, generation, command string) (string, error) {
+func ProfileLauncherPath(paths platform.AppPaths, profile, generation, command string) (string, error) {
 	return profilefiles.LauncherPath(paths.Profiles, profile, generation, command)
 }
 
@@ -19,7 +24,7 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func packageRuntimeLibraries(paths AppPaths, packages map[string]InstalledPackage) []string {
+func packageRuntimeLibraries(paths platform.AppPaths, packages map[string]domain.InstalledPackage) []string {
 	set := map[string]bool{}
 	for _, pkg := range packages {
 		for _, file := range pkg.Files {
@@ -44,7 +49,7 @@ func packageRuntimeLibraries(paths AppPaths, packages map[string]InstalledPackag
 }
 
 func androidSystemLibraryDir() string {
-	switch runtimeGOARCH {
+	switch platform.GOARCH {
 	case "arm64", "amd64":
 		return "/system/lib64"
 	default:
@@ -54,11 +59,11 @@ func androidSystemLibraryDir() string {
 
 func launcherContent(executable string, libraryDirs []string) []byte {
 	loader := "/bin/sh"
-	if runtimeGOOS == "android" {
+	if platform.GOOS == "android" {
 		loader = "/system/bin/sh"
 	}
 	content := "#!" + loader + "\n"
-	if runtimeGOOS == "android" {
+	if platform.GOOS == "android" {
 		sysLib := androidSystemLibraryDir()
 		if len(libraryDirs) > 0 {
 			content += "SNOWMAN_LIBRARY_PATH=" + shellQuote(strings.Join(libraryDirs, ":")) + "\n"
@@ -74,7 +79,7 @@ func launcherContent(executable string, libraryDirs []string) []byte {
 	return []byte(content)
 }
 
-func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]transaction.FileChange, error) {
+func profileLauncherChanges(paths platform.AppPaths, db domain.Database, settings domain.Settings) ([]transaction.FileChange, error) {
 	if settings.GenerationID == "" {
 		return nil, nil
 	}
@@ -82,12 +87,12 @@ func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]t
 	libraries := packageRuntimeLibraries(paths, packages)
 	changes := []transaction.FileChange{}
 	for _, spec := range settings.Enabled {
-		name, version, err := parseStoredPackageVersion(spec)
+		name, version, err := gversion.ParseStoredPackageVersion(spec)
 		if err != nil {
 			return nil, err
 		}
-		pkg, ok := packages[normalizePackageName(name)]
-		if !ok || !versionsEqual(pkg.Version, version) {
+		pkg, ok := packages[gversion.NormalizePackageName(name)]
+		if !ok || !gversion.Equal(pkg.Version, version) {
 			continue
 		}
 		for _, entry := range pkg.Entrypoints {
@@ -96,17 +101,17 @@ func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]t
 				return nil, fmt.Errorf("invalid entrypoint in database: %s", entry)
 			}
 			command := filepath.Base(clean)
-			path, err := profileLauncherPath(paths, settings.ProfileName, settings.GenerationID, command)
+			path, err := ProfileLauncherPath(paths, settings.ProfileName, settings.GenerationID, command)
 			if err != nil {
 				return nil, err
 			}
-			if err := validateNoSymlinkParents(paths.Profiles, path); err != nil {
-				return nil, wrapAppError("invalid_config", "unsafe profile launcher path", err)
+			if err := platform.ValidateNoSymlinkParents(paths.Profiles, path); err != nil {
+				return nil, apperrors.Wrap("invalid_config", "unsafe profile launcher path", err)
 			}
 			executable := filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean))
 			change, err := transaction.CaptureFileChange(path, launcherContent(executable, libraries), 0o755, false)
 			if err != nil {
-				return nil, wrapAppError("io_error", "prepare profile command launcher", err)
+				return nil, apperrors.Wrap("io_error", "prepare profile command launcher", err)
 			}
 			changes = append(changes, change)
 		}
@@ -114,7 +119,7 @@ func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]t
 	return changes, nil
 }
 
-func ensureProfileLaunchers(paths AppPaths, db Database, settings Settings) error {
+func EnsureProfileLaunchers(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {
 	changes, err := profileLauncherChanges(paths, db, settings)
 	if err != nil {
 		return err
@@ -122,7 +127,7 @@ func ensureProfileLaunchers(paths AppPaths, db Database, settings Settings) erro
 	for _, change := range changes {
 		if info, statErr := os.Lstat(change.Path); statErr == nil {
 			if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-				return appError("invalid_config", "profile launcher is not a regular executable file")
+				return apperrors.New("invalid_config", "profile launcher is not a regular executable file")
 			}
 			current, readErr := os.ReadFile(change.Path)
 			if readErr != nil {
@@ -134,21 +139,21 @@ func ensureProfileLaunchers(paths AppPaths, db Database, settings Settings) erro
 		} else if !os.IsNotExist(statErr) {
 			return statErr
 		}
-		if err := atomicWriteFile(change.Path, change.Content, 0o755); err != nil {
-			return wrapAppError("io_error", "repair profile command launcher", err)
+		if err := platform.AtomicWriteFile(change.Path, change.Content, 0o755); err != nil {
+			return apperrors.Wrap("io_error", "repair profile command launcher", err)
 		}
 	}
 	return nil
 }
 
-func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) error {
+func MigrateLegacyCommandLinks(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {
 	desired, err := transaction.PackageLinkMap(paths, db, settings)
 	if err != nil {
 		return err
 	}
 	type legacyBinSource struct {
 		dir   string
-		paths AppPaths
+		paths platform.AppPaths
 	}
 	oldPaths := paths
 	if paths.LegacyRoot != "" {
@@ -193,7 +198,7 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 				continue
 			}
 			if target := desired[entry.Name()]; target != "" {
-				if err := ensureDirectory(paths.Bin, 0o755); err != nil {
+				if err := platform.EnsureDirectory(paths.Bin, 0o755); err != nil {
 					return err
 				}
 				current, readErr := transaction.ReadLink(filepath.Join(paths.Bin, entry.Name()))
@@ -201,10 +206,10 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 					return readErr
 				}
 				if current != "" && current != target && !transaction.ManagedCommandTargetWithLegacy(paths, "", current) {
-					return appError("binary_conflict", entry.Name())
+					return apperrors.New("binary_conflict", entry.Name())
 				}
 				if current != target {
-					if err := atomicSymlink(target, filepath.Join(paths.Bin, entry.Name())); err != nil {
+					if err := platform.AtomicSymlink(target, filepath.Join(paths.Bin, entry.Name())); err != nil {
 						return err
 					}
 				}
@@ -212,15 +217,15 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 			if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			if err := syncDirectory(source.dir); err != nil {
+			if err := platform.SyncDirectory(source.dir); err != nil {
 				return err
 			}
 		}
 	}
-	return reconcileCommandLinks(paths, db, settings)
+	return ReconcileCommandLinks(paths, db, settings)
 }
 
-func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error {
+func ReconcileCommandLinks(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {
 	desired, err := transaction.PackageLinkMap(paths, db, settings)
 	if err != nil {
 		return err
@@ -233,7 +238,7 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 			delete(desired, name)
 		}
 	}
-	if err := ensureDirectory(paths.Bin, 0o755); err != nil {
+	if err := platform.EnsureDirectory(paths.Bin, 0o755); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(paths.Bin)
@@ -249,7 +254,7 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 		wanted := desired[entry.Name()]
 		if info.Mode()&os.ModeSymlink == 0 {
 			if wanted != "" {
-				return appError("binary_conflict", entry.Name())
+				return apperrors.New("binary_conflict", entry.Name())
 			}
 			continue
 		}
@@ -259,7 +264,7 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 		}
 		if !filepath.IsAbs(current) || !transaction.ManagedCommandTargetWithLegacy(paths, "", current) {
 			if wanted != "" {
-				return appError("binary_conflict", entry.Name())
+				return apperrors.New("binary_conflict", entry.Name())
 			}
 			continue
 		}
@@ -267,13 +272,13 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			if err := syncDirectory(paths.Bin); err != nil {
+			if err := platform.SyncDirectory(paths.Bin); err != nil {
 				return err
 			}
 			continue
 		}
 		if current != wanted {
-			if err := atomicSymlink(wanted, path); err != nil {
+			if err := platform.AtomicSymlink(wanted, path); err != nil {
 				return err
 			}
 		}
@@ -283,7 +288,7 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 		if _, err := os.Lstat(target); err != nil {
 			return fmt.Errorf("enabled command target for %s is unavailable: %w", name, err)
 		}
-		if err := atomicSymlink(target, filepath.Join(paths.Bin, name)); err != nil {
+		if err := platform.AtomicSymlink(target, filepath.Join(paths.Bin, name)); err != nil {
 			return err
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -263,7 +264,7 @@ func TestDependencyAlternativeFailureDoesNotLeakPartialPlan(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#app#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#app#1.0.0"); err != nil {
 		t.Fatalf("dependency alternative install failed: %v", err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
@@ -291,7 +292,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#demo#2.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#demo#2.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
@@ -318,7 +319,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := os.Remove(extraFile); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#demo#1.0.0"); err == nil {
+	if err := app.EnvInstall(paths, "main#demo#1.0.0"); err == nil {
 		t.Fatal("env install must not perform a downgrade")
 	}
 	linkPath := filepath.Join(paths.Bin, "demo")
@@ -327,7 +328,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if profileErr != nil {
 		t.Fatal(profileErr)
 	}
-	wantLink, linkErr := profileLauncherPath(paths, profile.ProfileName, profile.GenerationID, "demo")
+	wantLink, linkErr := app.ProfileLauncherPath(paths, profile.ProfileName, profile.GenerationID, "demo")
 	if err != nil || linkErr != nil || linkTarget != wantLink {
 		t.Fatalf("binary link was not created correctly: got %q, want %q; read=%v launcher=%v", linkTarget, wantLink, err, linkErr)
 	}
@@ -335,17 +336,17 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err != nil || !linkInfo.Mode().IsRegular() || linkInfo.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("binary link does not resolve to an executable file: %#v %v", linkInfo, err)
 	}
-	if err := setFreeze(paths, "demo#2.0.0", true); err != nil {
+	if err := app.SetFreeze(paths, "demo#2.0.0", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#demo#1.0.0"); err == nil {
+	if err := app.EnvInstall(paths, "main#demo#1.0.0"); err == nil {
 		t.Fatal("frozen package version change must be rejected")
 	}
 	entrypoint := filepath.Join(paths.Store, installed.Dir, "payload", "bin", "demo")
 	if err := os.WriteFile(entrypoint, []byte("corrupt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#demo#2.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#demo#2.0.0"); err != nil {
 		t.Fatalf("same-version repair of a frozen package failed: %v", err)
 	}
 	db, err = store.LoadDatabase(paths.Database)
@@ -355,16 +356,16 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if !currentProfileDatabase(t, paths, db).Packages["demo"].Frozen {
 		t.Fatal("repairing the same version must preserve freeze state")
 	}
-	if err := setFreeze(paths, "demo#2.0.0", false); err != nil {
+	if err := app.SetFreeze(paths, "demo#2.0.0", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#child#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#child#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := envRemove(paths, "demo#2.0.0"); err == nil {
+	if err := app.EnvRemove(paths, "demo#2.0.0"); err == nil {
 		t.Fatal("dependency package should not be removable")
 	}
-	if err := setFreeze(paths, "demo#2.0.0", true); err != nil {
+	if err := app.SetFreeze(paths, "demo#2.0.0", true); err != nil {
 		t.Fatal(err)
 	}
 	activeProfile, err := config.LoadSettings(paths)
@@ -374,19 +375,19 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(settingsformat.EncodeProfileTOML([]string{"child#1.0.0", "demo#1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := setUpdate(paths); err == nil {
+	if err := app.SetUpdate(paths); err == nil {
 		t.Fatal("set update must respect freeze")
 	}
 	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(settingsformat.EncodeProfileTOML(activeProfile.Enabled)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := setFreeze(paths, "demo#2.0.0", false); err != nil {
+	if err := app.SetFreeze(paths, "demo#2.0.0", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := atomicWriteFile(activeProfile.ProfilePath, []byte(settingsformat.EncodeProfileTOML([]string{"child#1.0.0", "demo#1.0.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := setUpdate(paths); err != nil {
+	if err := app.SetUpdate(paths); err != nil {
 		t.Fatalf("set update failed: %T %#v", err, err)
 	}
 	db, err = store.LoadDatabase(paths.Database)
@@ -396,7 +397,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if got := currentProfileDatabase(t, paths, db).Packages["demo"].Version; got != "1.0.0" {
 		t.Fatalf("set update did not perform manifest downgrade: got %s", got)
 	}
-	if err := envRemove(paths, "demo#1.0.0"); err == nil {
+	if err := app.EnvRemove(paths, "demo#1.0.0"); err == nil {
 		t.Fatal("dependency package should still be protected after downgrade")
 	}
 }
@@ -581,7 +582,7 @@ func TestDependencyResolutionPreservesCause(t *testing.T) {
 	server := newTestRepository(t, map[string][]byte{"root": root})
 	defer server.Close()
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}}
-	err := resolvePackage(pathsForHome(t.TempDir()), settings, store.EmptyDatabase(), newPackagePlan(), "main", "root", "1.0.0", false)
+	err := app.ResolvePackage(pathsForHome(t.TempDir()), settings, store.EmptyDatabase(), app.NewPackagePlan(), "main", "root", "1.0.0", false)
 	if !isApplicationError(err, "dependency_not_found") || !strings.Contains(err.Error(), "root requires missing") {
 		t.Fatalf("current dependency failure context changed: %v", err)
 	}
@@ -900,8 +901,8 @@ func TestEnvInstallMissingPackageDoesNotStartResolverProgress(t *testing.T) {
 	}
 	resolveStarted := false
 	legacyStarted := false
-	opts := ExecutionOptions{OnResolveStart: func() { resolveStarted = true }}
-	err := envInstallManyForProfileWithProgressWithOptions(
+	opts := app.ExecutionOptions{OnResolveStart: func() { resolveStarted = true }}
+	err := app.EnvInstallManyForProfileWithProgressWithOptions(
 		paths,
 		[]string{"termux#imvalidpackage672636hbs#latest"},
 		"",
@@ -926,7 +927,7 @@ func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#neofetch#latest"); err != nil {
+	if err := app.EnvInstall(paths, "main#neofetch#latest"); err != nil {
 		t.Fatal(err)
 	}
 	settings, err := config.LoadSettings(paths)
@@ -936,8 +937,8 @@ func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 	if len(settings.Enabled) != 1 || settings.Enabled[0] != "neofetch#1.2.3" {
 		t.Fatalf("latest was not persisted as a concrete resolved version: %#v", settings.Enabled)
 	}
-	var repeatedInstall packageInstallPlan
-	if err := envInstallWithPlan(paths, "main#neofetch#latest", func(plan packageInstallPlan) {
+	var repeatedInstall app.PackageInstallPlan
+	if err := app.EnvInstallWithPlan(paths, "main#neofetch#latest", func(plan app.PackageInstallPlan) {
 		repeatedInstall = plan
 	}); err != nil {
 		t.Fatalf("repeating latest install failed: %v", err)
@@ -1078,7 +1079,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "termux#python#3.14.0"); err != nil {
+	if err := app.EnvInstall(paths, "termux#python#3.14.0"); err != nil {
 		t.Fatalf("install old Python: %v", err)
 	}
 	oldSettings, err := config.LoadSettings(paths)
@@ -1086,7 +1087,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 		t.Fatal(err)
 	}
 	oldGeneration := oldSettings.GenerationID
-	if err := envInstall(paths, "termux#python#3.15.2"); err != nil {
+	if err := app.EnvInstall(paths, "termux#python#3.15.2"); err != nil {
 		t.Fatalf("install new Python: %v", err)
 	}
 	current, err := config.LoadSettings(paths)
@@ -1116,8 +1117,8 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	if _, err := profilefiles.ReadManifest(manifestPath, current.ProfileName, oldGeneration); err != nil {
 		t.Fatalf("previous profile generation no longer references the old environment: %v", err)
 	}
-	var update envUpdatePlan
-	if err := updateEnvironmentWithPlan(paths, "termux#all#latest", nil, func(plan envUpdatePlan) { update = plan }); err != nil {
+	var update app.EnvUpdatePlan
+	if err := app.UpdateEnvironmentWithPlan(paths, "termux#all#latest", nil, func(plan app.EnvUpdatePlan) { update = plan }); err != nil {
 		t.Fatalf("update all failed: %v", err)
 	}
 	if update.TargetCount != 1 || len(update.Changes) != 0 {
@@ -1137,16 +1138,16 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#beta#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#beta#1.0.0"); err != nil {
 		t.Fatalf("install default profile fixture: %v", err)
 	}
 	if err := config.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
-	if err := updateProfile(paths, "work", true); err != nil {
+	if err := app.UpdateProfile(paths, "work", true); err != nil {
 		t.Fatalf("load work profile: %v", err)
 	}
-	if err := envInstall(paths, "main#alpha#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#alpha#1.0.0"); err != nil {
 		t.Fatalf("install into current work profile: %v", err)
 	}
 	current, err := config.LoadSettings(paths)
@@ -1163,7 +1164,7 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "beta#1.0.0" {
 		t.Fatalf("install into current profile mutated default profile: %#v", defaultSettings.Enabled)
 	}
-	if err := updateEnvironmentForProfileWithPlan(paths, "main#all#latest", "default", nil, nil); err != nil {
+	if err := app.UpdateEnvironmentForProfileWithPlan(paths, "main#all#latest", "default", nil, nil); err != nil {
 		t.Fatalf("update inactive default profile explicitly: %v", err)
 	}
 	current, err = config.LoadSettings(paths)
@@ -1180,7 +1181,7 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "beta#2.0.0" {
 		t.Fatalf("explicit inactive-profile update did not update default root: %#v", defaultSettings.Enabled)
 	}
-	if err := setFreezeForProfile(paths, "beta#2.0.0", "default", true); err != nil {
+	if err := app.SetFreezeForProfile(paths, "beta#2.0.0", "default", true); err != nil {
 		t.Fatalf("freeze package in inactive profile: %v", err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
@@ -1190,10 +1191,10 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if db.ProfileFrozen["default.toml"]["beta"] != "2.0.0" || len(db.ProfileFrozen["work.toml"]) != 0 {
 		t.Fatalf("freeze state leaked between profiles: %#v", db.ProfileFrozen)
 	}
-	if err := setFreezeForProfile(paths, "beta#2.0.0", "default", false); err != nil {
+	if err := app.SetFreezeForProfile(paths, "beta#2.0.0", "default", false); err != nil {
 		t.Fatalf("unfreeze package in inactive profile: %v", err)
 	}
-	if err := envRemoveForProfileWithProgress(paths, "beta#2.0.0", "default", nil, nil); err != nil {
+	if err := app.EnvRemoveForProfileWithProgress(paths, "beta#2.0.0", "default", nil, nil); err != nil {
 		t.Fatalf("remove package from inactive profile: %v", err)
 	}
 	defaultSettings, err = config.LoadDefaultSettings(paths)
@@ -1227,7 +1228,7 @@ func TestProfilesUpdateRepairsConflictingCurrentProfileRoots(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#python#3.10.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#python#3.10.0"); err != nil {
 		t.Fatalf("install initial Python: %v", err)
 	}
 	profile, err := config.LoadSettings(paths)
@@ -1299,7 +1300,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 
 	install := func() {
 		t.Helper()
-		if err := envInstall(paths, "main#neofetch#1.0.0"); err != nil {
+		if err := app.EnvInstall(paths, "main#neofetch#1.0.0"); err != nil {
 			t.Fatalf("install failed: %v", err)
 		}
 	}
@@ -1327,7 +1328,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 			entrypoint := ""
 			if settingsErr == nil && databaseErr == nil {
 				if pkg, ok := currentProfileDatabase(t, paths, db).Packages["neofetch"]; ok {
-					launcher, _ = profileLauncherPath(paths, settings.ProfileName, settings.GenerationID, "neofetch")
+					launcher, _ = app.ProfileLauncherPath(paths, settings.ProfileName, settings.GenerationID, "neofetch")
 					entrypoint = filepath.Join(paths.Store, pkg.Dir, "payload", "bin", "neofetch")
 				}
 			}
@@ -1354,11 +1355,11 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err := store.VerifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err == nil {
 		t.Fatal("store verification accepted changed executable permissions")
 	}
-	if err := reconcileCommandLinks(paths, db, settings); err != nil {
+	if err := app.ReconcileCommandLinks(paths, db, settings); err != nil {
 		t.Fatalf("reconcile with invalid entrypoint failed: %v", err)
 	}
 	assertLink(false)
-	if err := setUpdate(paths); err != nil {
+	if err := app.SetUpdate(paths); err != nil {
 		t.Fatalf("set update did not repair invalid executable permissions: %v", err)
 	}
 	assertLink(true)
@@ -1371,7 +1372,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 		t.Fatalf("set update did not restore valid package permissions: %v", err)
 	}
 
-	if err := envRemove(paths, "neofetch#1.0.0"); err != nil {
+	if err := app.EnvRemove(paths, "neofetch#1.0.0"); err != nil {
 		t.Fatalf("remove failed: %v", err)
 	}
 	assertEnabled(false)
@@ -1384,7 +1385,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runStoreGC(paths, db, false); err != nil {
+	if err := app.RunStoreGC(paths, db, false); err != nil {
 		t.Fatalf("run store GC: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(paths.Store, removedDir)); !os.IsNotExist(err) {
@@ -1408,7 +1409,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reconcileCommandLinks(paths, db, settings); err != nil {
+	if err := app.ReconcileCommandLinks(paths, db, settings); err != nil {
 		t.Fatalf("disabled command reconciliation failed: %v", err)
 	}
 	assertLink(false)
@@ -1426,13 +1427,13 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#shared#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#shared#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.InstallProfile(paths, "work"); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstallForProfileWithProgress(paths, "main#shared#1.0.0", "work", nil, nil); err != nil {
+	if err := app.EnvInstallForProfileWithProgress(paths, "main#shared#1.0.0", "work", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
@@ -1440,13 +1441,13 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := db.ProfileClosures["default.toml"]["shared"]
-	if err := envRemoveForProfileWithProgress(paths, "shared#1.0.0", "default", nil, nil); err != nil {
+	if err := app.EnvRemoveForProfileWithProgress(paths, "shared#1.0.0", "default", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
 		t.Fatalf("Store artifact was removed while work profile still references it: %v", err)
 	}
-	if err := envRemoveForProfileWithProgress(paths, "shared#1.0.0", "work", nil, nil); err != nil {
+	if err := app.EnvRemoveForProfileWithProgress(paths, "shared#1.0.0", "work", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
@@ -1461,7 +1462,7 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runStoreGC(paths, db, false); err != nil {
+	if err := app.RunStoreGC(paths, db, false); err != nil {
 		t.Fatalf("collect Store after pruning generations: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(paths.Store, dir)); !os.IsNotExist(err) {
@@ -1481,7 +1482,7 @@ func TestDependencyPackagesDoNotPublishCommandsUnlessEnabled(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#app#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#app#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := config.LoadSettings(paths)
@@ -1522,7 +1523,7 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "main#app#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "main#app#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	settings, err := config.LoadSettings(paths)
@@ -1537,7 +1538,7 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	if err := os.RemoveAll(filepath.Join(paths.Store, leaf.Dir)); err != nil {
 		t.Fatal(err)
 	}
-	if err := setUpdate(paths); err != nil {
+	if err := app.SetUpdate(paths); err != nil {
 		t.Fatalf("set update failed to repair missing transitive dependency: %v", err)
 	}
 	db, err = store.LoadDatabase(paths.Database)
@@ -1617,7 +1618,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := envInstall(paths, "second#tool#1.0.0"); err != nil {
+	if err := app.EnvInstall(paths, "second#tool#1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
@@ -1632,7 +1633,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 	if err := os.WriteFile(entrypoint, []byte("corrupt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := setUpdate(paths); err != nil {
+	if err := app.SetUpdate(paths); err != nil {
 		t.Fatal(err)
 	}
 	db, err = store.LoadDatabase(paths.Database)

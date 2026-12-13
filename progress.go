@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/app"
 	"math/rand"
 	"os"
 	"strings"
@@ -379,7 +380,7 @@ func (p *operationProgress) addLog(lines ...string) {
 	}
 }
 
-func (p *operationProgress) startPreparing(items []DownloadProgressItem) {
+func (p *operationProgress) startPreparing(items []app.DownloadProgressItem) {
 	if p == nil {
 		return
 	}

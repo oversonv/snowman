@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -412,7 +413,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		DryRun:       readOnly,
 	}
 	var stopActiveProgress func()
-	execOpts := ExecutionOptions{
+	execOpts := app.ExecutionOptions{
 		Ctx:          cliCtx,
 		DryRun:       options.dryRun,
 		Yes:          options.yes,
@@ -457,7 +458,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return reportError(ctx, err)
 	}
 	if paths.SystemRoot && !readOnly {
-		if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
+		if err := app.MigrateLegacyCommandLinks(paths, db, settings); err != nil {
 			return reportError(ctx, err)
 		}
 	}
@@ -466,10 +467,10 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
 			return reportError(ctx, err)
 		}
-		if err := ensureProfileLaunchers(paths, db, settings); err != nil {
+		if err := app.EnsureProfileLaunchers(paths, db, settings); err != nil {
 			return reportError(ctx, err)
 		}
-		if err := migrateLegacyCommandLinks(paths, db, settings); err != nil {
+		if err := app.MigrateLegacyCommandLinks(paths, db, settings); err != nil {
 			return reportError(ctx, err)
 		}
 	}

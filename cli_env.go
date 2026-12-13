@@ -9,23 +9,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
-func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts ExecutionOptions, cacheOpts apt.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
+func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts app.ExecutionOptions, cacheOpts apt.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
 	switch command {
 	case "env install":
 		// All package specifications were parsed above, before disk or network
 		// access. Configured-channel lookup is a separate semantic check.
 		for _, spec := range args {
 			repoName, _, _, _ := parseInstallSpec(spec)
-			if _, exists := repositoryChannel(settings, repoName); !exists {
+			if _, exists := apt.RepositoryChannel(settings, repoName); !exists {
 				return reportError(cliCtx, appError("channel_not_found", repoName))
 			}
 		}
 		packages := []PackageTransactionItem{}
-		var planSummary packageInstallPlan
+		var planSummary app.PackageInstallPlan
 		operationStarted := time.Now()
 		resolvedAt := operationStarted
 		installStarted := operationStarted
@@ -53,7 +54,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.setResolving(name + "==" + version)
 			}
 		}
-		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+		execOpts.OnDownloadStart = func(items []app.DownloadProgressItem) {
 			if progress != nil {
 				progress.startPreparing(items)
 			}
@@ -74,7 +75,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.updateInstall(done, total)
 			}
 		}
-		installErr := envInstallManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, nil, func(resolved packageInstallPlan) {
+		installErr := app.EnvInstallManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, nil, func(resolved app.PackageInstallPlan) {
 			planSummary = resolved
 			packages = resolved.Changes
 			resolutionElapsed = time.Since(operationStarted)
@@ -152,7 +153,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.pause()
 			}
 		}
-		removeErr := envRemoveManyForProfileWithProgressWithOptions(paths, resolvedArgs, profile, execOpts, func() {
+		removeErr := app.EnvRemoveManyForProfileWithProgressWithOptions(paths, resolvedArgs, profile, execOpts, func() {
 			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
 			progress = startLiveScreen("Remove", title)
 			if progress == nil {
@@ -179,7 +180,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if len(args) == 1 {
 				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
 				if targetProfile, profileErr := config.LoadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
-					if why, whyErr := inspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
+					if why, whyErr := app.InspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
 						fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), uvText(strings.Join(why.DeclaredBy, ", ")))
 					}
 				}
@@ -223,7 +224,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env freeze", "env unfreeze":
 		name, version, _ := parseFreezeSpec(arg)
 		frozen := action == "freeze"
-		if err := setFreezeForProfile(paths, arg, profile, frozen); err != nil {
+		if err := app.SetFreezeForProfile(paths, arg, profile, frozen); err != nil {
 			return reportError(cliCtx, err)
 		}
 		if version == "" {
@@ -262,10 +263,10 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if parseErr != nil {
 			return reportError(cliCtx, parseErr)
 		}
-		if _, exists := repositoryChannel(settings, repoName); !exists {
+		if _, exists := apt.RepositoryChannel(settings, repoName); !exists {
 			return reportError(cliCtx, appError("channel_not_found", repoName))
 		}
-		updatePlan := envUpdatePlan{}
+		updatePlan := app.EnvUpdatePlan{}
 		operationStarted := time.Now()
 		installStarted := operationStarted
 		var progress *operationProgress
@@ -291,7 +292,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.setResolving(name + "==" + version)
 			}
 		}
-		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+		execOpts.OnDownloadStart = func(items []app.DownloadProgressItem) {
 			if progress != nil {
 				progress.startPreparing(items)
 			}
@@ -312,7 +313,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.updateInstall(done, total)
 			}
 		}
-		updateErr := updateEnvironmentForProfileWithPlanWithOptions(paths, arg, profile, execOpts, nil, func(resolved envUpdatePlan) {
+		updateErr := app.UpdateEnvironmentForProfileWithPlanWithOptions(paths, arg, profile, execOpts, nil, func(resolved app.EnvUpdatePlan) {
 			updatePlan = resolved
 			installStarted = time.Now()
 		})
@@ -341,7 +342,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		script, err := renderProfileShellEnvironment(paths, targetProfile, state, arg)
+		script, err := app.RenderProfileShellEnvironment(paths, targetProfile, state, arg)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -355,7 +356,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if !options.installed {
 			progress = startOperationProgress("Searching")
 		}
-		results, err := searchRepositoryPackagesWithOptions(cliCtx, targetProfile, db, strings.Join(args, " "), options.installed, cacheOpts)
+		results, err := app.SearchRepositoryPackagesWithOptions(cliCtx, targetProfile, db, strings.Join(args, " "), options.installed, cacheOpts)
 		if progress != nil {
 			if err != nil {
 				progress.abort()
@@ -382,12 +383,12 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		if _, exists := repositoryChannel(targetProfile, repoName); !exists {
+		if _, exists := apt.RepositoryChannel(targetProfile, repoName); !exists {
 			return reportError(cliCtx, appError("channel_not_found", repoName))
 		}
 		var progress *operationProgress
 		progress = startOperationProgress("Fetching")
-		info, err := inspectRepositoryPackageWithOptions(cliCtx, targetProfile, db, arg, cacheOpts)
+		info, err := app.InspectRepositoryPackageWithOptions(cliCtx, targetProfile, db, arg, cacheOpts)
 		if progress != nil {
 			if err != nil {
 				progress.abort()
@@ -410,7 +411,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		report, err := inspectInstalledPackageFiles(paths, targetProfile, db, arg)
+		report, err := app.InspectInstalledPackageFiles(paths, targetProfile, db, arg)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -426,7 +427,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		matches, err := findPackageOwningCommand(paths, targetProfile, db, arg)
+		matches, err := app.FindPackageOwningCommand(paths, targetProfile, db, arg)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -442,7 +443,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		report, err := inspectPackageReverseDependencies(targetProfile, db, arg)
+		report, err := app.InspectPackageReverseDependencies(targetProfile, db, arg)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}

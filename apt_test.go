@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/settingsformat"
@@ -179,10 +180,10 @@ func TestAPTRepositoryIndexUsesReleaseAndCompressedPackages(t *testing.T) {
 	if !index.Debian || len(index.Packages) != 2 {
 		t.Fatalf("unexpected Debian repository index: %#v", index)
 	}
-	if entry, version, ok := latestRepositoryVersion(index.Packages["native-tool"]); !ok || version != "2:1.2-4" || !entry.Debian {
+	if entry, version, ok := apt.LatestRepositoryVersion(index.Packages["native-tool"]); !ok || version != "2:1.2-4" || !entry.Debian {
 		t.Fatalf("latest Debian version selection failed: %#v %q %v", entry, version, ok)
 	}
-	if entry, version, ok := latestRepositoryVersion(index.Packages["neofetch"]); !ok || version != "7.1.0-1" || entry.Architecture != "all" {
+	if entry, version, ok := apt.LatestRepositoryVersion(index.Packages["neofetch"]); !ok || version != "7.1.0-1" || entry.Architecture != "all" {
 		t.Fatalf("Architecture: all package was not indexed: %#v %q %v", entry, version, ok)
 	}
 }
@@ -198,7 +199,7 @@ func TestRepositorySelectionDistinguishesFailureFromAbsence(t *testing.T) {
 	if !isApplicationError(err, "http_error") {
 		t.Fatalf("all-index failure should retain repository error, got %v", err)
 	}
-	cache := map[string]RepositoryIndex{repositoryIndexCacheKey(channel): {Packages: map[string]map[string]RepositoryVersion{}}}
+	cache := map[string]RepositoryIndex{apt.RepositoryIndexCacheKey(channel): {Packages: map[string]map[string]RepositoryVersion{}}}
 	_, _, _, _, err = apt.SelectRepositoryVersionCached(context.Background(), settings, "missing", ">=1.0.0", "", apt.CacheOptions{}, cache)
 	if !isApplicationError(err, "dependency_not_found") {
 		t.Fatalf("valid index without package should report absence, got %v", err)
@@ -396,17 +397,17 @@ func TestSystemPackageStatusSatisfiesDebianDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SNOWMAN_DPKG_STATUS", statusPath)
-	if version, ok := systemPackageVersion("bash"); !ok || version != "5.2.37-1" {
+	if version, ok := app.SystemPackageVersion("bash"); !ok || version != "5.2.37-1" {
 		t.Fatalf("installed system package was not found: %q %v", version, ok)
 	}
-	if _, ok := systemPackageVersion("not-installed"); ok {
+	if _, ok := app.SystemPackageVersion("not-installed"); ok {
 		t.Fatal("package with config-files status must not count as installed")
 	}
 	alternatives, err := store.ParseDependencyGroup("bash>=5.0 | busybox")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dependencyGroupSatisfiedInDatabase(store.EmptyDatabase(), alternatives) {
+	if !app.DependencyGroupSatisfiedInDatabase(store.EmptyDatabase(), alternatives) {
 		t.Fatal("installed system bash should satisfy an alternative dependency group")
 	}
 }
@@ -414,11 +415,11 @@ func TestSystemPackageStatusSatisfiesDebianDependencies(t *testing.T) {
 func TestRepositoryRelativePathRejectsEscapes(t *testing.T) {
 	base := "https://packages-cf.termux.dev/apt/termux-main"
 	for _, file := range []string{"../evil.deb", "/etc/passwd", "https://evil.example/a.deb", "file:///tmp/a.deb", "pool\\..\\evil.deb"} {
-		if _, err := resolveRepositoryFile(base, file); err == nil {
+		if _, err := apt.ResolveRepositoryFile(base, file); err == nil {
 			t.Errorf("unsafe repository path accepted: %q", file)
 		}
 	}
-	got, err := resolveRepositoryFile(base, "pool/main/n/neofetch/neofetch.deb")
+	got, err := apt.ResolveRepositoryFile(base, "pool/main/n/neofetch/neofetch.deb")
 	if err != nil || got != base+"/pool/main/n/neofetch/neofetch.deb" {
 		t.Fatalf("valid repository path did not resolve: %q %v", got, err)
 	}
@@ -717,7 +718,7 @@ func TestSystemPackageStatusRejectsForeignArchitecture(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PREFIX", prefix)
-	if _, ok := systemPackageVersion("foreign-tool"); ok {
+	if _, ok := app.SystemPackageVersion("foreign-tool"); ok {
 		t.Fatalf("foreign-architecture package %q incorrectly satisfied local dependency", foreign)
 	}
 }

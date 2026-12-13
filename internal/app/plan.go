@@ -1,22 +1,25 @@
-package snowman
+package app
 
 import (
 	"context"
 	"fmt"
-	"github.com/oversonv/snowman/internal/store"
-	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
+	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/settingsformat"
-	"github.com/oversonv/snowman/internal/version"
-	"sort"
+	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
+	gversion "github.com/oversonv/snowman/internal/version"
 )
 
 // DownloadProgressItem describes a package scheduled for download.
@@ -61,38 +64,38 @@ type pendingPackageDownload struct {
 	ChannelURL string
 	Name       string
 	Version    string
-	Entry      RepositoryVersion
+	Entry      domain.RepositoryVersion
 	Repo       string
 }
 
-type packagePlan struct {
-	Artifacts          map[string]PackageArtifact
-	Resolved           map[string]InstalledPackage
+type PackagePlan struct {
+	Artifacts          map[string]domain.PackageArtifact
+	Resolved           map[string]domain.InstalledPackage
 	Frozen             map[string]string
 	ActivateGeneration string
 	Resolving          map[string]bool
 	Replace            map[string]bool
-	Indexes            map[string]RepositoryIndex
+	Indexes            map[string]domain.RepositoryIndex
 	DownloadSizes      map[string]int64
 	PendingDownloads   map[string]pendingPackageDownload
-	RemoveArtifacts    []InstalledPackage
+	RemoveArtifacts    []domain.InstalledPackage
 	VerifiedDirs       map[string]error
 	ParallelDownload   bool
 	Opts               ExecutionOptions
 	resolveStartOnce   *sync.Once
 }
 
-func newPackagePlan() *packagePlan {
+func NewPackagePlan() *PackagePlan {
 	return newPackagePlanWithOptions(ExecutionOptions{})
 }
 
-func newPackagePlanWithOptions(opts ExecutionOptions) *packagePlan {
-	return &packagePlan{
-		Artifacts:        map[string]PackageArtifact{},
-		Resolved:         map[string]InstalledPackage{},
+func newPackagePlanWithOptions(opts ExecutionOptions) *PackagePlan {
+	return &PackagePlan{
+		Artifacts:        map[string]domain.PackageArtifact{},
+		Resolved:         map[string]domain.InstalledPackage{},
 		Resolving:        map[string]bool{},
 		Replace:          map[string]bool{},
-		Indexes:          map[string]RepositoryIndex{},
+		Indexes:          map[string]domain.RepositoryIndex{},
 		DownloadSizes:    map[string]int64{},
 		PendingDownloads: map[string]pendingPackageDownload{},
 		VerifiedDirs:     map[string]error{},
@@ -101,10 +104,10 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *packagePlan {
 	}
 }
 
-func clonePackagePlan(source *packagePlan) *packagePlan {
+func clonePackagePlan(source *PackagePlan) *PackagePlan {
 	clone := newPackagePlanWithOptions(source.Opts)
 	clone.Indexes = source.Indexes
-	clone.RemoveArtifacts = append([]InstalledPackage(nil), source.RemoveArtifacts...)
+	clone.RemoveArtifacts = append([]domain.InstalledPackage(nil), source.RemoveArtifacts...)
 	for key, value := range source.Artifacts {
 		clone.Artifacts[key] = value
 	}
@@ -135,7 +138,7 @@ func clonePackagePlan(source *packagePlan) *packagePlan {
 	return clone
 }
 
-func commitResolvedPlan(destination, source *packagePlan) {
+func commitResolvedPlan(destination, source *PackagePlan) {
 	destination.Artifacts = source.Artifacts
 	destination.DownloadSizes = source.DownloadSizes
 	destination.PendingDownloads = source.PendingDownloads
@@ -149,7 +152,7 @@ func commitResolvedPlan(destination, source *packagePlan) {
 	destination.VerifiedDirs = source.VerifiedDirs
 }
 
-func verifyStoredPackageCached(paths AppPaths, plan *packagePlan, p InstalledPackage) error {
+func verifyStoredPackageCached(paths platform.AppPaths, plan *PackagePlan, p domain.InstalledPackage) error {
 	if plan != nil && plan.VerifiedDirs != nil && p.Dir != "" {
 		if cachedErr, ok := plan.VerifiedDirs[p.Dir]; ok {
 			return cachedErr
@@ -161,21 +164,21 @@ func verifyStoredPackageCached(paths AppPaths, plan *packagePlan, p InstalledPac
 	return store.VerifyStoredPackage(paths, p)
 }
 
-func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packagePlan, repo, name, version string, allowDowngrade bool) error {
-	key := normalizePackageName(name)
+func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, repo, name, version string, allowDowngrade bool) error {
+	key := gversion.NormalizePackageName(name)
 	if existing, ok := plan.Artifacts[key]; ok {
-		cmp, compareErr := compareVersions(existing.Manifest.Version, version)
+		cmp, compareErr := gversion.Compare(existing.Manifest.Version, version)
 		if compareErr != nil || cmp != 0 {
-			return appError("dependency_conflict", name+" requires incompatible versions")
+			return apperrors.New("dependency_conflict", name+" requires incompatible versions")
 		}
 		return nil
 	}
 	if plan.Resolving[key] {
-		return appError("dependency_cycle", name)
+		return apperrors.New("dependency_cycle", name)
 	}
-	channel, ok := repositoryChannel(settings, repo)
+	channel, ok := apt.RepositoryChannel(settings, repo)
 	if !ok {
-		return appError("channel_not_found", repo)
+		return apperrors.New("channel_not_found", repo)
 	}
 	if plan.resolveStartOnce == nil {
 		plan.resolveStartOnce = &sync.Once{}
@@ -189,60 +192,60 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 	if err != nil {
 		return err
 	}
-	var entry RepositoryVersion
+	var entry domain.RepositoryVersion
 	var resolvedVersion string
 	var found bool
 	if strings.EqualFold(version, "latest") {
-		entry, resolvedVersion, found = latestRepositoryVersion(index.Packages[key])
+		entry, resolvedVersion, found = apt.LatestRepositoryVersion(index.Packages[key])
 	} else {
-		entry, resolvedVersion, found = lookupRepositoryVersion(index.Packages[key], version)
+		entry, resolvedVersion, found = apt.LookupRepositoryVersion(index.Packages[key], version)
 	}
 	if !found {
-		return appError("version_not_found", name+" "+version)
+		return apperrors.New("version_not_found", name+" "+version)
 	}
 	version = resolvedVersion
-	if conflictErr := checkPackageConflicts(name, entry.Conflicts, plan, db); conflictErr != nil {
+	if conflictErr := CheckPackageConflicts(name, entry.Conflicts, plan, db); conflictErr != nil {
 		return conflictErr
 	}
 
 	installed, installedExists := db.Packages[key]
 	useInstalled := false
 	if installedExists {
-		if versionsEqual(installed.Version, version) {
+		if gversion.Equal(installed.Version, version) {
 			if verifyStoredPackageCached(paths, plan, installed) == nil {
 				useInstalled = true
 			} else {
 				plan.Replace[key] = true
 			}
 		}
-		if installed.Frozen && !versionsEqual(installed.Version, version) {
-			return appError("package_frozen", formatPackageVersion(installed.Name, installed.Version))
+		if installed.Frozen && !gversion.Equal(installed.Version, version) {
+			return apperrors.New("package_frozen", gversion.FormatPackageVersion(installed.Name, installed.Version))
 		}
-		cmp, compareErr := compareVersions(version, installed.Version)
+		cmp, compareErr := gversion.Compare(version, installed.Version)
 		if compareErr != nil {
-			return appError("invalid_version", compareErr.Error())
+			return apperrors.New("invalid_version", compareErr.Error())
 		}
 		if cmp < 0 && !allowDowngrade {
-			return appError("downgrade_requires_set_update", installed.Name+" "+installed.Version+" -> "+version)
+			return apperrors.New("downgrade_requires_set_update", installed.Name+" "+installed.Version+" -> "+version)
 		}
 	}
 
 	plan.Resolving[key] = true
-	var artifact *PackageArtifact
-	var cachedArtifact *InstalledPackage
-	var plannedPkg *InstalledPackage
+	var artifact *domain.PackageArtifact
+	var cachedArtifact *domain.InstalledPackage
+	var plannedPkg *domain.InstalledPackage
 	dependencies := []string{}
 	if useInstalled {
 		dependencies = append(dependencies, installed.Dependencies...)
 	} else {
 		for _, candidate := range db.Artifacts {
-			if normalizePackageName(candidate.Name) != key || !versionsEqual(candidate.Version, version) || !strings.EqualFold(candidate.Hash, entry.SHA256) {
+			if gversion.NormalizePackageName(candidate.Name) != key || !gversion.Equal(candidate.Version, version) || !strings.EqualFold(candidate.Hash, entry.SHA256) {
 				continue
 			}
 			if verifyStoredPackageCached(paths, plan, candidate) == nil {
 				manifestRaw, readErr := os.ReadFile(filepath.Join(paths.Store, candidate.Dir, "package.toml"))
 				manifest, parseErr := store.ParsePackageTOML(manifestRaw)
-				if readErr != nil || parseErr != nil || entry.Architecture != "" && !strings.EqualFold(goArchitectureForDebian(entry.Architecture), manifest.Architecture) {
+				if readErr != nil || parseErr != nil || entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(entry.Architecture), manifest.Architecture) {
 					continue
 				}
 				copy := candidate
@@ -253,10 +256,10 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 		if cachedArtifact != nil {
 			dependencies = append(dependencies, cachedArtifact.Dependencies...)
 		} else if plan.Opts.DryRun || (plan.ParallelDownload && entry.Debian) {
-			parsedDeps, depErr := parseDebDependencies(entry.Dependencies)
+			parsedDeps, depErr := deb.ParseDependencies(entry.Dependencies)
 			if depErr != nil {
 				delete(plan.Resolving, key)
-				return appError("invalid_repository", depErr.Error())
+				return apperrors.New("invalid_repository", depErr.Error())
 			}
 			dependencies = append(dependencies, parsedDeps...)
 			plan.DownloadSizes[key] = entry.Size
@@ -269,7 +272,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 					Repo:       repo,
 				}
 			}
-			plannedPkg = &InstalledPackage{
+			plannedPkg = &domain.InstalledPackage{
 				Name:         name,
 				Version:      version,
 				Hash:         entry.SHA256,
@@ -283,9 +286,9 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 				delete(plan.Resolving, key)
 				return downloadErr
 			}
-			if entry.Architecture != "" && !strings.EqualFold(goArchitectureForDebian(entry.Architecture), resolved.Manifest.Architecture) {
+			if entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(entry.Architecture), resolved.Manifest.Architecture) {
 				delete(plan.Resolving, key)
-				return appError("invalid_package", "DEB Architecture does not match the APT Packages index")
+				return apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
 			}
 			artifact = &resolved
 			plan.DownloadSizes[key] = entry.Size
@@ -296,7 +299,7 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 	for _, dependency := range dependencies {
 		if dependencyErr := resolveDependencyGroup(paths, settings, db, plan, dependency, repo, allowDowngrade); dependencyErr != nil {
 			delete(plan.Resolving, key)
-			return wrapAppError("dependency_not_found", name+" requires "+dependency, dependencyErr)
+			return apperrors.Wrap("dependency_not_found", name+" requires "+dependency, dependencyErr)
 		}
 	}
 	delete(plan.Resolving, key)
@@ -323,34 +326,34 @@ func resolvePackage(paths AppPaths, settings Settings, db Database, plan *packag
 	return nil
 }
 
-func checkPackageConflicts(name, conflictsField string, plan *packagePlan, db Database) error {
+func CheckPackageConflicts(name, conflictsField string, plan *PackagePlan, db domain.Database) error {
 	if strings.TrimSpace(conflictsField) == "" {
 		return nil
 	}
-	groups, err := parseDebDependencies(conflictsField)
+	groups, err := deb.ParseDependencies(conflictsField)
 	if err != nil {
 		return nil
 	}
-	selfKey := normalizePackageName(name)
+	selfKey := gversion.NormalizePackageName(name)
 	for _, group := range groups {
 		alts, altErr := store.ParseDependencyGroup(group)
 		if altErr != nil {
 			continue
 		}
 		for _, alt := range alts {
-			cKey := normalizePackageName(alt[0])
+			cKey := gversion.NormalizePackageName(alt[0])
 			if cKey == selfKey {
 				continue
 			}
 			constraint := alt[1]
 			if resolved, ok := plan.Resolved[cKey]; ok {
-				if satisfied, err := versionSatisfies(resolved.Version, constraint); err == nil && satisfied {
-					return appError("dependency_conflict", name+" conflicts with "+formatPackageVersion(resolved.Name, resolved.Version))
+				if satisfied, err := gversion.Satisfies(resolved.Version, constraint); err == nil && satisfied {
+					return apperrors.New("dependency_conflict", name+" conflicts with "+gversion.FormatPackageVersion(resolved.Name, resolved.Version))
 				}
 			}
 			if installed, ok := db.Packages[cKey]; ok {
-				if satisfied, err := versionSatisfies(installed.Version, constraint); err == nil && satisfied {
-					return appError("dependency_conflict", name+" conflicts with installed "+formatPackageVersion(installed.Name, installed.Version))
+				if satisfied, err := gversion.Satisfies(installed.Version, constraint); err == nil && satisfied {
+					return apperrors.New("dependency_conflict", name+" conflicts with installed "+gversion.FormatPackageVersion(installed.Name, installed.Version))
 				}
 			}
 		}
@@ -358,7 +361,7 @@ func checkPackageConflicts(name, conflictsField string, plan *packagePlan, db Da
 	return nil
 }
 
-func downloadPendingPackages(plan *packagePlan) error {
+func downloadPendingPackages(plan *PackagePlan) error {
 	if len(plan.PendingDownloads) == 0 {
 		return nil
 	}
@@ -416,8 +419,8 @@ func downloadPendingPackages(plan *packagePlan) error {
 					}
 					plan.Opts.OnDownloadProgress(item.Name, lastTotal, lastTotal)
 				}
-				if downloadErr == nil && item.Entry.Architecture != "" && !strings.EqualFold(goArchitectureForDebian(item.Entry.Architecture), resolved.Manifest.Architecture) {
-					downloadErr = appError("invalid_package", "DEB Architecture does not match the APT Packages index")
+				if downloadErr == nil && item.Entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(item.Entry.Architecture), resolved.Manifest.Architecture) {
+					downloadErr = apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
 				}
 				mu.Lock()
 				if downloadErr != nil {
@@ -440,8 +443,8 @@ func downloadPendingPackages(plan *packagePlan) error {
 	return nil
 }
 
-func installedPackageFromArtifact(artifact PackageArtifact) InstalledPackage {
-	return InstalledPackage{
+func installedPackageFromArtifact(artifact domain.PackageArtifact) domain.InstalledPackage {
+	return domain.InstalledPackage{
 		Name: artifact.Manifest.Name, Version: artifact.Manifest.Version,
 		Hash: artifact.Hash, ManifestHash: artifact.ManifestHash,
 		ChecksumsHash: artifact.ChecksumsHash,
@@ -453,7 +456,7 @@ func installedPackageFromArtifact(artifact PackageArtifact) InstalledPackage {
 	}
 }
 
-func resolveDependencyGroup(paths AppPaths, settings Settings, db Database, plan *packagePlan, dependency, preferredRepo string, allowDowngrade bool) error {
+func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, dependency, preferredRepo string, allowDowngrade bool) error {
 	alternatives, err := store.ParseDependencyGroup(dependency)
 	if err != nil {
 		return err
@@ -461,18 +464,18 @@ func resolveDependencyGroup(paths AppPaths, settings Settings, db Database, plan
 	var lastErr error
 	for _, alternative := range alternatives {
 		name, constraint := alternative[0], alternative[1]
-		key := normalizePackageName(name)
+		key := gversion.NormalizePackageName(name)
 		if planned, exists := plan.Artifacts[key]; exists {
-			if satisfied, checkErr := versionSatisfies(planned.Manifest.Version, constraint); checkErr == nil && satisfied {
+			if satisfied, checkErr := gversion.Satisfies(planned.Manifest.Version, constraint); checkErr == nil && satisfied {
 				return nil
 			}
 		} else if resolved, exists := plan.Resolved[key]; exists {
-			if satisfied, checkErr := versionSatisfies(resolved.Version, constraint); checkErr == nil && satisfied {
+			if satisfied, checkErr := gversion.Satisfies(resolved.Version, constraint); checkErr == nil && satisfied {
 				return nil
 			}
 		}
 		if installed, exists := db.Packages[key]; exists {
-			if satisfied, checkErr := versionSatisfies(installed.Version, constraint); checkErr == nil && satisfied && verifyStoredPackageCached(paths, plan, installed) == nil {
+			if satisfied, checkErr := gversion.Satisfies(installed.Version, constraint); checkErr == nil && satisfied && verifyStoredPackageCached(paths, plan, installed) == nil {
 				candidatePlan := clonePackagePlan(plan)
 				if closureErr := ensureInstalledDependencies(paths, settings, db, candidatePlan, installed, installed.Source, allowDowngrade); closureErr == nil {
 					// Keep reused dependencies in the resulting profile closure. Merely
@@ -486,8 +489,8 @@ func resolveDependencyGroup(paths AppPaths, settings Settings, db Database, plan
 				}
 			}
 		}
-		if systemVersion, exists := systemPackageVersion(name); exists {
-			if satisfied, checkErr := versionSatisfies(systemVersion, constraint); checkErr == nil && satisfied {
+		if systemVersion, exists := SystemPackageVersion(name); exists {
+			if satisfied, checkErr := gversion.Satisfies(systemVersion, constraint); checkErr == nil && satisfied {
 				return nil
 			}
 		}
@@ -501,7 +504,7 @@ func resolveDependencyGroup(paths AppPaths, settings Settings, db Database, plan
 			continue
 		}
 		candidatePlan := clonePackagePlan(plan)
-		if resolveErr := resolvePackage(paths, settings, db, candidatePlan, repo, name, resolvedVersion, allowDowngrade); resolveErr != nil {
+		if resolveErr := ResolvePackage(paths, settings, db, candidatePlan, repo, name, resolvedVersion, allowDowngrade); resolveErr != nil {
 			lastErr = resolveErr
 			continue
 		}
@@ -511,13 +514,13 @@ func resolveDependencyGroup(paths AppPaths, settings Settings, db Database, plan
 	if lastErr != nil {
 		return lastErr
 	}
-	return appError("dependency_not_found", dependency)
+	return apperrors.New("dependency_not_found", dependency)
 }
 
-func ensureInstalledDependencies(paths AppPaths, settings Settings, db Database, plan *packagePlan, installed InstalledPackage, preferredRepo string, allowDowngrade bool) error {
-	key := normalizePackageName(installed.Name)
+func ensureInstalledDependencies(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, installed domain.InstalledPackage, preferredRepo string, allowDowngrade bool) error {
+	key := gversion.NormalizePackageName(installed.Name)
 	if plan.Resolving[key] {
-		return appError("dependency_cycle", installed.Name)
+		return apperrors.New("dependency_cycle", installed.Name)
 	}
 	plan.Resolving[key] = true
 	defer func() {
@@ -531,7 +534,7 @@ func ensureInstalledDependencies(paths AppPaths, settings Settings, db Database,
 	return nil
 }
 
-func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettings, newSettings, oldActive, newActive Settings, switchLoaded bool) error {
+func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *PackagePlan, oldSettings, newSettings, oldActive, newActive domain.Settings, switchLoaded bool) error {
 	if err := plan.Opts.context().Err(); err != nil {
 		return err
 	}
@@ -575,7 +578,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 			frozenChanged = true
 		} else {
 			for name, version := range plan.Frozen {
-				if !versionsEqual(currentFrozen[normalizePackageName(name)], version) {
+				if !gversion.Equal(currentFrozen[gversion.NormalizePackageName(name)], version) {
 					frozenChanged = true
 					break
 				}
@@ -596,18 +599,18 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if len(plan.Artifacts) == 0 && !profileChanged && !closureChanged && !metadataChanged && !frozenChanged && !loadedChanged && !activeChanged {
 		return nil
 	}
-	if err := ensureDirectory(paths.Store, 0o755); err != nil {
-		return appError("io_error", err.Error())
+	if err := platform.EnsureDirectory(paths.Store, 0o755); err != nil {
+		return apperrors.New("io_error", err.Error())
 	}
-	if err := ensureDirectory(paths.Bin, 0o755); err != nil {
-		return appError("io_error", err.Error())
+	if err := platform.EnsureDirectory(paths.Bin, 0o755); err != nil {
+		return apperrors.New("io_error", err.Error())
 	}
-	if err := ensureDirectory(paths.Staging, 0o755); err != nil {
-		return appError("io_error", err.Error())
+	if err := platform.EnsureDirectory(paths.Staging, 0o755); err != nil {
+		return apperrors.New("io_error", err.Error())
 	}
 	stageRoot, err := os.MkdirTemp(paths.Staging, "txn-")
 	if err != nil {
-		return appError("io_error", err.Error())
+		return apperrors.New("io_error", err.Error())
 	}
 	cleanupStage := true
 	defer func() {
@@ -633,14 +636,14 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		final := filepath.Join(paths.Store, dir)
 		needsExtract := plan.Replace[key]
 		if _, statErr := os.Lstat(final); statErr == nil {
-			checkRecord := InstalledPackage{Name: a.Manifest.Name, Version: a.Manifest.Version, Dir: dir, Files: a.Files, Dependencies: a.Manifest.Dependencies, Entrypoints: a.Manifest.Entrypoints, MaintainerScripts: a.Manifest.MaintainerScripts, Modes: a.Modes}
+			checkRecord := domain.InstalledPackage{Name: a.Manifest.Name, Version: a.Manifest.Version, Dir: dir, Files: a.Files, Dependencies: a.Manifest.Dependencies, Entrypoints: a.Manifest.Entrypoints, MaintainerScripts: a.Manifest.MaintainerScripts, Modes: a.Modes}
 			if verifyStoredPackageCached(paths, plan, checkRecord) != nil {
 				needsExtract = true
 			}
 		} else if os.IsNotExist(statErr) {
 			needsExtract = true
 		} else {
-			return appError("io_error", statErr.Error())
+			return apperrors.New("io_error", statErr.Error())
 		}
 		if needsExtract {
 			if _, statErr := os.Lstat(final); statErr == nil {
@@ -649,7 +652,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
 			if _, err := store.ExtractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
-				return appError("invalid_package", err.Error())
+				return apperrors.New("invalid_package", err.Error())
 			}
 			moves = append(moves, transaction.Move{Kind: "install", Source: stage, Destination: final})
 		}
@@ -664,14 +667,14 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		if plan.Frozen != nil {
 			newDB.ProfileFrozen[newSettings.ProfileName] = map[string]string{}
 			for name, version := range plan.Frozen {
-				newDB.ProfileFrozen[newSettings.ProfileName][normalizePackageName(name)] = version
+				newDB.ProfileFrozen[newSettings.ProfileName][gversion.NormalizePackageName(name)] = version
 			}
 		}
 	}
-	removedDirs := make(map[string]InstalledPackage)
+	removedDirs := make(map[string]domain.InstalledPackage)
 	for _, requested := range plan.RemoveArtifacts {
 		for dir, artifact := range newDB.Artifacts {
-			if dir != requested.Dir || normalizePackageName(artifact.Name) != normalizePackageName(requested.Name) || store.ArtifactReferencedByClosure(newDB.ProfileClosures, dir) {
+			if dir != requested.Dir || gversion.NormalizePackageName(artifact.Name) != gversion.NormalizePackageName(requested.Name) || store.ArtifactReferencedByClosure(newDB.ProfileClosures, dir) {
 				continue
 			}
 			retainedByHistory, historyErr := profilefiles.ArtifactReferencedByGenerations(paths.Profiles, dir)
@@ -684,7 +687,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 			if _, err := os.Lstat(filepath.Join(paths.Store, dir)); err == nil {
 				removedDirs[dir] = artifact
 			} else if !os.IsNotExist(err) {
-				return wrapAppError("io_error", "inspect package Store artifact", err)
+				return apperrors.Wrap("io_error", "inspect package Store artifact", err)
 			}
 		}
 	}
@@ -702,7 +705,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		}
 		moves = append(moves, transaction.Move{Kind: "remove", Source: filepath.Join(paths.Store, dir), Destination: filepath.Join(stageRoot, "old", dir)})
 	}
-	profileDB := Database{Packages: store.PackagesForProfile(newDB, newSettings.ProfileName)}
+	profileDB := domain.Database{Packages: store.PackagesForProfile(newDB, newSettings.ProfileName)}
 	if err := validateInstalledDependencies(profileDB); err != nil {
 		return err
 	}
@@ -747,13 +750,13 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	}
 	exists, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
-		return appError("io_error", err.Error())
+		return apperrors.New("io_error", err.Error())
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Moves: moves, Links: links, Files: fileChanges}
 	if profileChanged {
 		profileExisted, profileBackup, profileErr := transaction.DatabaseBackup(newSettings.ProfilePath)
 		if profileErr != nil {
-			return appError("io_error", profileErr.Error())
+			return apperrors.New("io_error", profileErr.Error())
 		}
 		journal.ProfileChanged = true
 		journal.ProfileName = newSettings.ProfileName
@@ -764,7 +767,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	if loadedChanged {
 		currentExisted, currentBackup, currentErr := transaction.DatabaseBackup(paths.CurrentProfile)
 		if currentErr != nil {
-			return appError("io_error", currentErr.Error())
+			return apperrors.New("io_error", currentErr.Error())
 		}
 		journal.CurrentProfileChanged = true
 		journal.CurrentProfileExisted = currentExisted
@@ -776,52 +779,51 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	}
 	cleanupStage = false
 	if err := transaction.Apply(paths, journal, newDB); err != nil {
-		return appError("transaction_failed", err.Error())
+		return apperrors.New("transaction_failed", err.Error())
 	}
 	return nil
 }
 
-// commitConfigPlan adapts a prepared config.CommitPlan to the root package
-// planner; the planner itself moves in a later phase.
-func commitConfigPlan(paths AppPaths, db Database, plan config.CommitPlan, oldSettings, newSettings, oldActive, newActive Settings, switchLoaded bool) error {
-	p := newPackagePlan()
+// CommitConfigPlan adapts a prepared config.CommitPlan to the package planner.
+func CommitConfigPlan(paths platform.AppPaths, db domain.Database, plan config.CommitPlan, oldSettings, newSettings, oldActive, newActive domain.Settings, switchLoaded bool) error {
+	p := NewPackagePlan()
 	p.Resolved = plan.Resolved
 	p.Frozen = plan.Frozen
 	p.ActivateGeneration = plan.ActivateGeneration
 	return commitPackagePlan(paths, db, p, oldSettings, newSettings, oldActive, newActive, switchLoaded)
 }
 
-func configPlanChanges(paths AppPaths, current, resolved map[string]InstalledPackage) []PackageTransactionItem {
-	p := newPackagePlan()
+func ConfigPlanChanges(paths platform.AppPaths, current, resolved map[string]domain.InstalledPackage) []domain.PackageTransactionItem {
+	p := NewPackagePlan()
 	p.Resolved = resolved
 	return packagePlanChanges(paths, current, p)
 }
 
-func validateInstalledDependencies(db Database) error {
+func validateInstalledDependencies(db domain.Database) error {
 	for _, pkg := range db.Packages {
 		for _, dep := range pkg.Dependencies {
 			alternatives, err := store.ParseDependencyGroup(dep)
 			if err != nil {
 				return err
 			}
-			if !dependencyGroupSatisfiedInDatabase(db, alternatives) {
-				return appError("dependency_conflict", pkg.Name+" requires "+dep)
+			if !DependencyGroupSatisfiedInDatabase(db, alternatives) {
+				return apperrors.New("dependency_conflict", pkg.Name+" requires "+dep)
 			}
 		}
 	}
 	return nil
 }
 
-func dependencyGroupSatisfiedInDatabase(db Database, alternatives [][2]string) bool {
+func DependencyGroupSatisfiedInDatabase(db domain.Database, alternatives [][2]string) bool {
 	for _, alternative := range alternatives {
 		name, constraint := alternative[0], alternative[1]
-		if installed, ok := db.Packages[normalizePackageName(name)]; ok {
-			if satisfies, err := versionSatisfies(installed.Version, constraint); err == nil && satisfies {
+		if installed, ok := db.Packages[gversion.NormalizePackageName(name)]; ok {
+			if satisfies, err := gversion.Satisfies(installed.Version, constraint); err == nil && satisfies {
 				return true
 			}
 		}
-		if version, ok := systemPackageVersion(name); ok {
-			if satisfies, err := versionSatisfies(version, constraint); err == nil && satisfies {
+		if version, ok := SystemPackageVersion(name); ok {
+			if satisfies, err := gversion.Satisfies(version, constraint); err == nil && satisfies {
 				return true
 			}
 		}
@@ -829,9 +831,9 @@ func dependencyGroupSatisfiedInDatabase(db Database, alternatives [][2]string) b
 	return false
 }
 
-func systemPackageVersion(name string) (string, bool) {
+func SystemPackageVersion(name string) (string, bool) {
 	v, ok := platform.SystemPackageVersion(name)
-	if !ok || !version.ParseDebian(v).Valid {
+	if !ok || !gversion.ParseDebian(v).Valid {
 		return "", false
 	}
 	return v, true

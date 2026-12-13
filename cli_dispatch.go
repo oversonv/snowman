@@ -3,7 +3,9 @@ package snowman
 import (
 	"context"
 	"fmt"
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/repository/apt"
 	"os"
 	"runtime"
 	"strconv"
@@ -50,7 +52,7 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 		if arg == "" || strings.EqualFold(arg, "all") {
 			targets = append(targets, settings.Channels...)
 		} else {
-			channel, ok := repositoryChannel(settings, arg)
+			channel, ok := apt.RepositoryChannel(settings, arg)
 			if !ok {
 				return reportError(ctx, appError("channel_not_found", arg))
 			}
@@ -66,7 +68,7 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 			if !jsonOutput {
 				progress = startOperationProgress("Checking channel")
 			}
-			status, err := fetchChannelStatus(ctx, channel)
+			status, err := apt.FetchChannelStatus(ctx, channel)
 			if progress != nil {
 				if err == nil {
 					progress.complete()
@@ -92,7 +94,7 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 	return 0
 }
 
-func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, execOpts ExecutionOptions, readOnly bool) int {
+func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, execOpts app.ExecutionOptions, readOnly bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
@@ -149,7 +151,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			if progress == nil {
 				fmt.Printf("%s\n", uvDim("Restoring profile generation..."))
 			}
-		}, commitConfigPlan, configPlanChanges)
+		}, app.CommitConfigPlan, app.ConfigPlanChanges)
 		if progress != nil {
 			if err == nil {
 				progress.complete()
@@ -171,12 +173,12 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			renderActionSuccess("Restored profile", arg, targetLabel)
 		}
 	case "profiles use", "profiles switch":
-		if err := config.UseProfile(paths, arg, commitConfigPlan); err != nil {
+		if err := config.UseProfile(paths, arg, app.CommitConfigPlan); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Loaded profile", arg, "")
 	case "profiles update":
-		updatePlan := packageUpdatePlan{}
+		updatePlan := app.PackageUpdatePlan{}
 		operationStarted := time.Now()
 		resolvedAt := operationStarted
 		resolutionElapsed := time.Duration(0)
@@ -198,7 +200,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 				progress.setResolving(name + "==" + version)
 			}
 		}
-		execOpts.OnDownloadStart = func(items []DownloadProgressItem) {
+		execOpts.OnDownloadStart = func(items []app.DownloadProgressItem) {
 			if progress != nil {
 				progress.startPreparing(items)
 			}
@@ -219,7 +221,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 				progress.updateInstall(done, total)
 			}
 		}
-		updateErr := updateProfileWithPlanWithOptions(paths, arg, true, execOpts, func(resolved packageUpdatePlan) {
+		updateErr := app.UpdateProfileWithPlanWithOptions(paths, arg, true, execOpts, func(resolved app.PackageUpdatePlan) {
 			updatePlan = resolved
 			resolutionElapsed = time.Since(operationStarted)
 			resolvedAt = time.Now()
@@ -266,7 +268,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 	return 0
 }
 
-func dispatchGroupCommand(ctx context.Context, group, command, arg string, args []string, paths AppPaths, db Database, settings Settings, options cliOptions, execOpts ExecutionOptions, readOnly bool) int {
+func dispatchGroupCommand(ctx context.Context, group, command, arg string, args []string, paths AppPaths, db Database, settings Settings, options cliOptions, execOpts app.ExecutionOptions, readOnly bool) int {
 	switch group {
 	case "channel":
 		if command == "channel list" && options.jsonOutput {
@@ -345,7 +347,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			return 0
 		}
 		if command == "system doctor" {
-			report := collectDoctorReport(paths, db, settings)
+			report := app.CollectDoctorReport(paths, db, settings)
 			if options.jsonOutput {
 				if err := renderJSONOutput(report); err != nil {
 					return reportError(ctx, err)
@@ -358,7 +360,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			return renderDoctorReport(report)
 		}
 		if !options.dryRun {
-			preview, previewErr := collectStoreGC(paths, db, true)
+			preview, previewErr := app.CollectStoreGC(paths, db, true)
 			if previewErr != nil {
 				return reportError(ctx, previewErr)
 			}
@@ -366,7 +368,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 				return reportError(ctx, confirmErr)
 			}
 		}
-		gcReport, err := collectStoreGC(paths, db, options.dryRun)
+		gcReport, err := app.CollectStoreGC(paths, db, options.dryRun)
 		if err != nil {
 			return reportError(ctx, err)
 		}

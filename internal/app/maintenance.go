@@ -1,41 +1,45 @@
-package snowman
+package app
 
 import (
 	"fmt"
-	"github.com/oversonv/snowman/internal/config"
-	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/store"
 )
 
-type doctorCheckStatus string
+type DoctorCheckStatus string
 
 const (
-	doctorOK   doctorCheckStatus = "ok"
-	doctorWarn doctorCheckStatus = "warn"
-	doctorFail doctorCheckStatus = "fail"
+	DoctorOK   DoctorCheckStatus = "ok"
+	DoctorWarn DoctorCheckStatus = "warn"
+	DoctorFail DoctorCheckStatus = "fail"
 )
 
-type doctorCheckItem struct {
-	Status doctorCheckStatus `json:"status"`
+type DoctorCheckItem struct {
+	Status DoctorCheckStatus `json:"status"`
 	Label  string            `json:"label"`
 	Detail string            `json:"detail,omitempty"`
 }
 
-type doctorReport struct {
-	Items    []doctorCheckItem `json:"items"`
+type DoctorReport struct {
+	Items    []DoctorCheckItem `json:"items"`
 	Failures int               `json:"failures"`
 }
 
-type storeGCReport struct {
+type StoreGCReport struct {
 	RemovedItems   int
 	ReclaimedBytes int64
 	DryRun         bool
 }
 
-func totalDownloadSize(changes []PackageTransactionItem) int64 {
+func TotalDownloadSize(changes []domain.PackageTransactionItem) int64 {
 	var total int64
 	for _, item := range changes {
 		if item.DownloadSize > 0 {
@@ -61,11 +65,11 @@ func directorySize(root string) (int64, int) {
 	return total, files
 }
 
-func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorReport {
-	report := doctorReport{}
-	add := func(status doctorCheckStatus, label, detail string) {
-		report.Items = append(report.Items, doctorCheckItem{Status: status, Label: label, Detail: detail})
-		if status == doctorFail {
+func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings domain.Settings) DoctorReport {
+	report := DoctorReport{}
+	add := func(status DoctorCheckStatus, label, detail string) {
+		report.Items = append(report.Items, DoctorCheckItem{Status: status, Label: label, Detail: detail})
+		if status == DoctorFail {
 			report.Failures++
 		}
 	}
@@ -73,9 +77,9 @@ func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorR
 	for _, name := range []string{"gpgv", "xz"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
-			add(doctorFail, name+" not found in PATH", "")
+			add(DoctorFail, name+" not found in PATH", "")
 		} else {
-			add(doctorOK, name, path)
+			add(DoctorOK, name, path)
 		}
 	}
 
@@ -88,35 +92,35 @@ func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorR
 		{"bin", paths.Bin},
 	} {
 		if dir.path == "" {
-			add(doctorFail, dir.label+" path is not configured", "")
+			add(DoctorFail, dir.label+" path is not configured", "")
 			continue
 		}
 		if info, err := os.Stat(dir.path); err != nil || !info.IsDir() {
 			if dir.label == "bin" {
-				add(doctorWarn, dir.label+" missing: "+dir.path, "")
+				add(DoctorWarn, dir.label+" missing: "+dir.path, "")
 			} else {
-				add(doctorOK, dir.label, "(not initialized yet)")
+				add(DoctorOK, dir.label, "(not initialized yet)")
 			}
 			continue
 		}
-		add(doctorOK, dir.label, dir.path)
+		add(DoctorOK, dir.label, dir.path)
 	}
 
 	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
-		add(doctorFail, "active profile closure: "+err.Error(), "")
+		add(DoctorFail, "active profile closure: "+err.Error(), "")
 	} else {
-		add(doctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")
+		add(DoctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")
 	}
 
 	corrupt := 0
 	for _, pkg := range db.Packages {
 		if err := store.VerifyStoredPackage(paths, pkg); err != nil {
-			add(doctorFail, fmt.Sprintf("store package %s==%s: %v", pkg.Name, pkg.Version, err), "")
+			add(DoctorFail, fmt.Sprintf("store package %s==%s: %v", pkg.Name, pkg.Version, err), "")
 			corrupt++
 		}
 	}
 	if corrupt == 0 {
-		add(doctorOK, fmt.Sprintf("store integrity (%d packages verified)", len(db.Packages)), "")
+		add(DoctorOK, fmt.Sprintf("store integrity (%d packages verified)", len(db.Packages)), "")
 	}
 
 	if paths.Bin != "" {
@@ -129,21 +133,21 @@ func collectDoctorReport(paths AppPaths, db Database, settings Settings) doctorR
 			}
 		}
 		if !inPath {
-			add(doctorWarn, "bin directory not in PATH", paths.Bin)
+			add(DoctorWarn, "bin directory not in PATH", paths.Bin)
 		}
 	}
 	for _, ch := range settings.Channels {
 		if ch.Keyring != "" {
 			if _, err := os.Stat(ch.Keyring); err != nil {
-				add(doctorWarn, fmt.Sprintf("channel %s keyring missing", ch.Name), ch.Keyring)
+				add(DoctorWarn, fmt.Sprintf("channel %s keyring missing", ch.Name), ch.Keyring)
 			}
 		}
 	}
-	add(doctorOK, fmt.Sprintf("channels configured: %d", len(settings.Channels)), "")
+	add(DoctorOK, fmt.Sprintf("channels configured: %d", len(settings.Channels)), "")
 	return report
 }
 
-func collectStoreGC(paths AppPaths, db Database, dryRun bool) (storeGCReport, error) {
+func CollectStoreGC(paths platform.AppPaths, db domain.Database, dryRun bool) (StoreGCReport, error) {
 	referenced := map[string]bool{}
 	for _, pkg := range db.Packages {
 		referenced[pkg.Dir] = true
@@ -155,13 +159,13 @@ func collectStoreGC(paths AppPaths, db Database, dryRun bool) (storeGCReport, er
 	}
 	profiles, err := config.ListProfileFilenames(paths)
 	if err != nil {
-		return storeGCReport{}, wrapAppError("io_error", "list profiles for Store garbage collection", err)
+		return StoreGCReport{}, apperrors.Wrap("io_error", "list profiles for Store garbage collection", err)
 	}
 	for _, profile := range profiles {
 		name := strings.TrimSuffix(profile, ".toml")
 		generations, _, err := config.ListProfileGenerations(paths, name)
 		if err != nil {
-			return storeGCReport{}, err
+			return StoreGCReport{}, err
 		}
 		for _, generation := range generations {
 			for _, artifactID := range generation.Closure {
@@ -184,7 +188,7 @@ func collectStoreGC(paths AppPaths, db Database, dryRun bool) (storeGCReport, er
 			removedItems++
 			if !dryRun {
 				if remErr := os.RemoveAll(target); remErr != nil {
-					return storeGCReport{}, wrapAppError("io_error", "remove unreferenced store directory "+entry.Name(), remErr)
+					return StoreGCReport{}, apperrors.Wrap("io_error", "remove unreferenced store directory "+entry.Name(), remErr)
 				}
 			}
 		}
@@ -210,20 +214,20 @@ func collectStoreGC(paths AppPaths, db Database, dryRun bool) (storeGCReport, er
 			removedItems++
 			if !dryRun {
 				if remErr := os.RemoveAll(target); remErr != nil {
-					return storeGCReport{}, wrapAppError("io_error", "clean "+target, remErr)
+					return StoreGCReport{}, apperrors.Wrap("io_error", "clean "+target, remErr)
 				}
 			}
 		}
 	}
 
-	return storeGCReport{
+	return StoreGCReport{
 		RemovedItems:   removedItems,
 		ReclaimedBytes: reclaimedBytes,
 		DryRun:         dryRun,
 	}, nil
 }
 
-func runStoreGC(paths AppPaths, db Database, dryRun bool) error {
-	_, err := collectStoreGC(paths, db, dryRun)
+func RunStoreGC(paths platform.AppPaths, db domain.Database, dryRun bool) error {
+	_, err := CollectStoreGC(paths, db, dryRun)
 	return err
 }

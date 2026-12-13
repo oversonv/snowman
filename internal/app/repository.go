@@ -1,4 +1,4 @@
-package snowman
+package app
 
 import (
 	"archive/zip"
@@ -7,60 +7,38 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/oversonv/snowman/internal/store"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/store"
+	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-func fetchChannelStatus(ctx context.Context, channel Channel) (ChannelStatus, error) {
-	return apt.FetchChannelStatus(ctx, channel)
-}
-
-const (
-	maxRepositoryPackageSize = apt.MaxRepositoryPackageSize
-	maxPackagePayloadSize    = apt.MaxPackagePayloadSize
-	repositoryCacheTTL       = apt.RepositoryCacheTTL
-)
-
-func buildProvidesIndex(index *RepositoryIndex) {
-	apt.BuildProvidesIndex(index)
-}
-
-func loadRepositoryIndexFromDiskCache(cacheDir string, channel Channel) (RepositoryIndex, bool) {
-	return apt.LoadRepositoryIndexFromDiskCache(cacheDir, channel)
-}
-
-func saveRepositoryIndexToDiskCache(cacheDir string, channel Channel, index RepositoryIndex) {
-	apt.SaveRepositoryIndexToDiskCache(cacheDir, channel, index)
-}
-
-func resolveRepositoryFile(baseURL, file string) (string, error) {
-	return apt.ResolveRepositoryFile(baseURL, file)
-}
-
-func downloadRepositoryPackageWithContext(ctx context.Context, baseURL, packageName, version string, entry RepositoryVersion, source string) (PackageArtifact, error) {
+func downloadRepositoryPackageWithContext(ctx context.Context, baseURL, packageName, version string, entry domain.RepositoryVersion, source string) (domain.PackageArtifact, error) {
 	return downloadRepositoryPackageWithProgress(ctx, baseURL, packageName, version, entry, source, nil)
 }
 
-func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, packageName, version string, entry RepositoryVersion, source string, onProgress func(done, total int64)) (PackageArtifact, error) {
+func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, packageName, version string, entry domain.RepositoryVersion, source string, onProgress func(done, total int64)) (domain.PackageArtifact, error) {
 	path := entry.URL
 	if path == "" {
 		path = entry.File
 	}
 	if path == "" || entry.SHA256 == "" {
-		return PackageArtifact{}, appError("invalid_repository", "package entry requires url/file and sha256")
+		return domain.PackageArtifact{}, apperrors.New("invalid_repository", "package entry requires url/file and sha256")
 	}
-	if entry.Size > maxRepositoryPackageSize {
-		return PackageArtifact{}, appError("invalid_package", "package archive exceeds the 256 MiB download limit")
+	if entry.Size > apt.MaxRepositoryPackageSize {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", "package archive exceeds the 256 MiB download limit")
 	}
-	artifactURL, err := resolveRepositoryFile(baseURL, path)
+	artifactURL, err := apt.ResolveRepositoryFile(baseURL, path)
 	if err != nil {
-		return PackageArtifact{}, err
+		return domain.PackageArtifact{}, err
 	}
-	raw, err := apt.FetchBytesLimitedWithProgress(ctx, artifactURL, maxRepositoryPackageSize, func(done, total int64) {
+	raw, err := apt.FetchBytesLimitedWithProgress(ctx, artifactURL, apt.MaxRepositoryPackageSize, func(done, total int64) {
 		if onProgress != nil {
 			if total <= 0 && entry.Size > 0 {
 				total = entry.Size
@@ -69,57 +47,57 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 		}
 	})
 	if err != nil {
-		return PackageArtifact{}, err
+		return domain.PackageArtifact{}, err
 	}
 	if entry.Size > 0 && int64(len(raw)) != entry.Size {
-		return PackageArtifact{}, appError("checksum_mismatch", formatPackageVersion(packageName, version)+" (size mismatch)")
+		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version)+" (size mismatch)")
 	}
 	expected := strings.ToLower(strings.TrimSpace(entry.SHA256))
 	if len(expected) != 64 {
-		return PackageArtifact{}, appError("invalid_repository", "sha256 must contain 64 hexadecimal characters")
+		return domain.PackageArtifact{}, apperrors.New("invalid_repository", "sha256 must contain 64 hexadecimal characters")
 	}
 	if _, err := hex.DecodeString(expected); err != nil {
-		return PackageArtifact{}, appError("invalid_repository", "invalid sha256")
+		return domain.PackageArtifact{}, apperrors.New("invalid_repository", "invalid sha256")
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != expected {
-		return PackageArtifact{}, appError("checksum_mismatch", formatPackageVersion(packageName, version))
+		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
 	}
 	storeRaw := raw
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		storeRaw, err = debToZipWithContext(ctx, raw)
+		storeRaw, err = deb.ToZip(ctx, raw)
 		if err != nil {
-			return PackageArtifact{}, appError("invalid_package", err.Error())
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 		}
 	}
 	manifest, files, err := store.InspectPackageArchive(ctx, storeRaw)
 	if err != nil {
-		return PackageArtifact{}, appError("invalid_package", err.Error())
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
-	identityMatches := versionsEqual(manifest.Version, version)
+	identityMatches := gversion.Equal(manifest.Version, version)
 	if entry.Debian {
-		if cmp, compareErr := compareDebianVersions(manifest.Version, version); compareErr == nil {
+		if cmp, compareErr := gversion.CompareDebian(manifest.Version, version); compareErr == nil {
 			identityMatches = cmp == 0
 		} else {
 			identityMatches = false
 		}
 	}
-	if normalizePackageName(manifest.Name) != normalizePackageName(packageName) || !identityMatches {
-		return PackageArtifact{}, appError("invalid_package", "archive identity does not match repository index")
+	if gversion.NormalizePackageName(manifest.Name) != gversion.NormalizePackageName(packageName) || !identityMatches {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", "archive identity does not match repository index")
 	}
 	manifestHash, checksumsHash, err := packageMetadataHashes(ctx, storeRaw)
 	if err != nil {
-		return PackageArtifact{}, err
+		return domain.PackageArtifact{}, err
 	}
 	modes, err := store.PackageFileModes(storeRaw, manifest)
 	if err != nil {
-		return PackageArtifact{}, appError("invalid_package", err.Error())
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
 	installedSize, err := packagePayloadSize(storeRaw)
 	if err != nil {
-		return PackageArtifact{}, appError("invalid_package", err.Error())
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
-	return PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
+	return domain.PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 }
 
 func packagePayloadSize(raw []byte) (int64, error) {
@@ -130,7 +108,7 @@ func packagePayloadSize(raw []byte) (int64, error) {
 	var size int64
 	for _, file := range reader.File {
 		if strings.HasPrefix(file.Name, "payload/") && !file.FileInfo().IsDir() {
-			if file.UncompressedSize64 > uint64(maxPackagePayloadSize)-uint64(size) {
+			if file.UncompressedSize64 > uint64(apt.MaxPackagePayloadSize)-uint64(size) {
 				return 0, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
 			}
 			if file.UncompressedSize64 > uint64(^uint64(0)>>1)-uint64(size) {
@@ -142,25 +120,9 @@ func packagePayloadSize(raw []byte) (int64, error) {
 	return size, nil
 }
 
-func repositoryChannel(settings Settings, name string) (Channel, bool) {
-	return apt.RepositoryChannel(settings, name)
-}
-
-func repositoryIndexCacheKey(channel Channel) string {
-	return apt.RepositoryIndexCacheKey(channel)
-}
-
-func lookupRepositoryVersion(versions map[string]RepositoryVersion, wanted string) (RepositoryVersion, string, bool) {
-	return apt.LookupRepositoryVersion(versions, wanted)
-}
-
-func latestRepositoryVersion(versions map[string]RepositoryVersion) (RepositoryVersion, string, bool) {
-	return apt.LatestRepositoryVersion(versions)
-}
-
 func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, error) {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := debToZipWithContext(ctx, raw)
+		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
 			return "", "", err
 		}
@@ -190,14 +152,14 @@ func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, err
 	return hex.EncodeToString(manifestSum[:]), hex.EncodeToString(checksumsSum[:]), nil
 }
 
-func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings, db Database, query string, installedOnly bool, cacheOpts apt.CacheOptions) ([]SearchResult, error) {
+func SearchRepositoryPackagesWithOptions(ctx context.Context, settings domain.Settings, db domain.Database, query string, installedOnly bool, cacheOpts apt.CacheOptions) ([]domain.SearchResult, error) {
 	terms := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 	if len(terms) == 0 && !installedOnly {
-		return nil, appError("missing_args", "search query cannot be empty")
+		return nil, apperrors.New("missing_args", "search query cannot be empty")
 	}
 	installed := store.PackagesForProfile(db, settings.ProfileName)
 	if installedOnly {
-		results := make([]SearchResult, 0, len(installed))
+		results := make([]domain.SearchResult, 0, len(installed))
 		keys := make([]string, 0, len(installed))
 		for key := range installed {
 			keys = append(keys, key)
@@ -214,13 +176,13 @@ func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings,
 				}
 			}
 			if matched {
-				results = append(results, SearchResult{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Description: strings.TrimSpace(strings.SplitN(pkg.Description, "\n", 2)[0]), Installed: true})
+				results = append(results, domain.SearchResult{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Description: strings.TrimSpace(strings.SplitN(pkg.Description, "\n", 2)[0]), Installed: true})
 			}
 		}
 		return results, nil
 	}
-	cache := map[string]RepositoryIndex{}
-	results := []SearchResult{}
+	cache := map[string]domain.RepositoryIndex{}
+	results := []domain.SearchResult{}
 	var lastErr error
 	sawValidIndex := false
 	for _, ch := range settings.Channels {
@@ -231,7 +193,7 @@ func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings,
 		}
 		sawValidIndex = true
 		for key, versions := range index.Packages {
-			entry, ver, ok := latestRepositoryVersion(versions)
+			entry, ver, ok := apt.LatestRepositoryVersion(versions)
 			if !ok {
 				continue
 			}
@@ -253,7 +215,7 @@ func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings,
 			}
 			if matched {
 				firstLineDesc := strings.SplitN(entry.Description, "\n", 2)[0]
-				results = append(results, SearchResult{
+				results = append(results, domain.SearchResult{
 					Channel:     ch.Name,
 					Name:        displayName,
 					Version:     ver,
@@ -284,7 +246,7 @@ func searchRepositoryPackagesWithOptions(ctx context.Context, settings Settings,
 	return results, nil
 }
 
-func inspectInstalledPackage(settings Settings, packages map[string]InstalledPackage, pkg InstalledPackage) PackageInfo {
+func inspectInstalledPackage(settings domain.Settings, packages map[string]domain.InstalledPackage, pkg domain.InstalledPackage) domain.PackageInfo {
 	hostDeps := []string{}
 	for _, group := range pkg.Dependencies {
 		alts, err := store.ParseDependencyGroup(group)
@@ -293,8 +255,8 @@ func inspectInstalledPackage(settings Settings, packages map[string]InstalledPac
 		}
 		satisfiedByProfile := false
 		for _, alt := range alts {
-			if candidate, ok := packages[normalizePackageName(alt[0])]; ok {
-				if sat, _ := versionSatisfies(candidate.Version, alt[1]); sat {
+			if candidate, ok := packages[gversion.NormalizePackageName(alt[0])]; ok {
+				if sat, _ := gversion.Satisfies(candidate.Version, alt[1]); sat {
 					satisfiedByProfile = true
 					break
 				}
@@ -304,36 +266,36 @@ func inspectInstalledPackage(settings Settings, packages map[string]InstalledPac
 			continue
 		}
 		for _, alt := range alts {
-			if version, ok := systemPackageVersion(alt[0]); ok {
-				if sat, _ := versionSatisfies(version, alt[1]); sat {
-					hostDeps = append(hostDeps, formatPackageVersion(alt[0], version))
+			if version, ok := SystemPackageVersion(alt[0]); ok {
+				if sat, _ := gversion.Satisfies(version, alt[1]); sat {
+					hostDeps = append(hostDeps, gversion.FormatPackageVersion(alt[0], version))
 					break
 				}
 			}
 		}
 	}
 	sort.Strings(hostDeps)
-	return PackageInfo{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Architecture: pkg.Architecture, Size: pkg.Size, Dependencies: strings.Join(pkg.Dependencies, ", "), HostDependencies: hostDeps, Provides: pkg.Provides, Description: pkg.Description, InstalledVersion: pkg.Version}
+	return domain.PackageInfo{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Architecture: pkg.Architecture, Size: pkg.Size, Dependencies: strings.Join(pkg.Dependencies, ", "), HostDependencies: hostDeps, Provides: pkg.Provides, Description: pkg.Description, InstalledVersion: pkg.Version}
 }
 
-func inspectRepositoryPackageWithOptions(ctx context.Context, settings Settings, db Database, spec string, cacheOpts apt.CacheOptions) (PackageInfo, error) {
-	repo, name, version, err := parseInstallSpec(spec)
+func InspectRepositoryPackageWithOptions(ctx context.Context, settings domain.Settings, db domain.Database, spec string, cacheOpts apt.CacheOptions) (domain.PackageInfo, error) {
+	repo, name, version, err := gversion.ParseInstallSpec(spec)
 	if err != nil {
-		return PackageInfo{}, err
+		return domain.PackageInfo{}, err
 	}
 	if repo == "" {
-		if pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[normalizePackageName(name)]; ok && (version == "" || strings.EqualFold(version, "latest") || versionsEqual(pkg.Version, version)) {
+		if pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[gversion.NormalizePackageName(name)]; ok && (version == "" || strings.EqualFold(version, "latest") || gversion.Equal(pkg.Version, version)) {
 			return inspectInstalledPackage(settings, store.PackagesForProfile(db, settings.ProfileName), pkg), nil
 		}
 	}
-	cache := map[string]RepositoryIndex{}
+	cache := map[string]domain.RepositoryIndex{}
 	chName, _, resolvedVer, entry, err := apt.FindRepositoryVersionCached(ctx, settings, name, version, repo, cacheOpts, cache)
 	if err != nil {
-		return PackageInfo{}, err
+		return domain.PackageInfo{}, err
 	}
-	key := normalizePackageName(name)
+	key := gversion.NormalizePackageName(name)
 	available := []string{}
-	if ch, ok := repositoryChannel(settings, chName); ok {
+	if ch, ok := apt.RepositoryChannel(settings, chName); ok {
 		if idx, idxErr := apt.LoadRepositoryIndexCached(ctx, ch, cacheOpts, cache); idxErr == nil {
 			for v := range idx.Packages[key] {
 				available = append(available, v)
@@ -351,13 +313,13 @@ func inspectRepositoryPackageWithOptions(ctx context.Context, settings Settings,
 	}
 	var hostDeps []string
 	if entry.Dependencies != "" {
-		if depGroups, depErr := parseDebDependencies(entry.Dependencies); depErr == nil {
+		if depGroups, depErr := deb.ParseDependencies(entry.Dependencies); depErr == nil {
 			for _, depGroup := range depGroups {
 				if alts, altErr := store.ParseDependencyGroup(depGroup); altErr == nil {
 					for _, alt := range alts {
-						if hostVer, ok := systemPackageVersion(alt[0]); ok {
-							if sat, satErr := versionSatisfies(hostVer, alt[1]); satErr == nil && sat {
-								hostDeps = append(hostDeps, formatPackageVersion(alt[0], hostVer))
+						if hostVer, ok := SystemPackageVersion(alt[0]); ok {
+							if sat, satErr := gversion.Satisfies(hostVer, alt[1]); satErr == nil && sat {
+								hostDeps = append(hostDeps, gversion.FormatPackageVersion(alt[0], hostVer))
 								break
 							}
 						}
@@ -366,7 +328,7 @@ func inspectRepositoryPackageWithOptions(ctx context.Context, settings Settings,
 			}
 		}
 	}
-	return PackageInfo{
+	return domain.PackageInfo{
 		Channel:           chName,
 		Name:              displayName,
 		Version:           resolvedVer,
