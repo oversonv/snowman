@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -10,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"

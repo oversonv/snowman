@@ -14,22 +14,22 @@ import (
 )
 
 type snowpkgIndex struct {
-	Format   int             `json:"format"`
-	Channel  string          `json:"channel"`
-	Packages []snowpkgEntry  `json:"packages"`
+	Format   int            `json:"format"`
+	Channel  string         `json:"channel"`
+	Packages []snowpkgEntry `json:"packages"`
 }
 
 type snowpkgEntry struct {
-	Name                string   `json:"name"`
-	Version             string   `json:"version"`
-	Architecture        string   `json:"architecture"`
-	License             string   `json:"license"`
-	Filename            string   `json:"filename"`
-	SHA256              string   `json:"sha256"`
-	Size                int64    `json:"size"`
-	Dependencies        []string `json:"dependencies"`
-	Entrypoints         []string `json:"entrypoints"`
-	MaintainerScripts   []string `json:"maintainer_scripts"`
+	Name              string   `json:"name"`
+	Version           string   `json:"version"`
+	Architecture      string   `json:"architecture"`
+	License           string   `json:"license"`
+	Filename          string   `json:"filename"`
+	SHA256            string   `json:"sha256"`
+	Size              int64    `json:"size"`
+	Dependencies      []string `json:"dependencies"`
+	Entrypoints       []string `json:"entrypoints"`
+	MaintainerScripts []string `json:"maintainer_scripts"`
 }
 
 func IsSnowpkgChannel(channel domain.Channel) bool {
@@ -105,4 +105,3 @@ func LoadSnowpkgIndex(ctx context.Context, channel domain.Channel) (domain.Repos
 	BuildProvidesIndex(&result)
 	return result, nil
 }
-

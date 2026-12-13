@@ -50,10 +50,10 @@ func buildSpkg(t *testing.T, entries map[string][]byte, modes map[string]int64) 
 
 func TestToZipConvertsSpkg(t *testing.T) {
 	raw := buildSpkg(t, map[string][]byte{
-		"package.toml":       []byte("[package]\nname = \"hello\"\nversion = \"1.0\"\n"),
-		"checksums.sha256":   []byte("abc  payload/bin/hello\n"),
+		"package.toml":        []byte("[package]\nname = \"hello\"\nversion = \"1.0\"\n"),
+		"checksums.sha256":    []byte("abc  payload/bin/hello\n"),
 		"maintainer/postinst": []byte("#!/bin/sh\nexit 0\n"),
-		"payload/bin/hello":  []byte("#!/bin/sh\necho hi\n"),
+		"payload/bin/hello":   []byte("#!/bin/sh\necho hi\n"),
 	}, map[string]int64{"payload/bin/hello": 0o755, "maintainer/postinst": 0o755})
 	if !IsSpkg(raw) {
 		t.Fatal("IsSpkg returned false for zstd archive")

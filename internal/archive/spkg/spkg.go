@@ -25,10 +25,10 @@ func IsSpkg(raw []byte) bool {
 }
 
 type entry struct {
-	name string
-	mode uint32
-	data []byte
-	link string
+	name  string
+	mode  uint32
+	data  []byte
+	link  string
 	isDir bool
 }
 
@@ -142,4 +142,3 @@ func readTar(raw []byte) ([]entry, string, error) {
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
 	return entries, formatVersion, nil
 }
-
