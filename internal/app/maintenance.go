@@ -158,7 +158,7 @@ func CollectStoreGC(paths platform.AppPaths, db domain.Database, dryRun bool) (S
 		}
 	}
 	profiles, err := config.ListProfileFilenames(paths)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return StoreGCReport{}, apperrors.Wrap("io_error", "list profiles for Store garbage collection", err)
 	}
 	for _, profile := range profiles {
