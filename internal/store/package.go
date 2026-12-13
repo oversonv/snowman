@@ -40,7 +40,7 @@ func ParsePackageTOML(raw []byte) (domain.PackageManifest, error) {
 	if !ok {
 		return m, fmt.Errorf("package.toml requires [package], name and version")
 	}
-	if err := tomlRejectUnknownKeys(packageValue, "name", "version", "platform", "architecture", "dependencies", "entrypoints", "maintainer_scripts"); err != nil {
+	if err := tomlRejectUnknownKeys(packageValue, "name", "version", "platform", "architecture", "dependencies", "entrypoints", "maintainer_scripts", "license"); err != nil {
 		return m, err
 	}
 	var valid bool
@@ -72,6 +72,11 @@ func ParsePackageTOML(raw []byte) (domain.PackageManifest, error) {
 		m.Entrypoints, valid = tomlStringArray(value)
 		if !valid {
 			return m, fmt.Errorf("package.entrypoints must be a TOML array of strings")
+		}
+	}
+	if value, exists := packageValue["license"]; exists {
+		if text, ok := value.(string); ok {
+			m.License = text
 		}
 	}
 	if value, exists := packageValue["maintainer_scripts"]; exists {

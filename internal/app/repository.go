@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/archive/spkg"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -64,7 +65,12 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
 	}
 	storeRaw := raw
-	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+	if spkg.IsSpkg(raw) {
+		storeRaw, err = spkg.ToZip(ctx, raw)
+		if err != nil {
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+		}
+	} else if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		storeRaw, err = deb.ToZip(ctx, raw)
 		if err != nil {
 			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())

@@ -31,6 +31,7 @@ type PackageManifest struct {
 	Dependencies      []string
 	Entrypoints       []string
 	MaintainerScripts []string
+	License           string
 }
 
 // PackageArtifact represents a verified, ready-to-extract package archive.
