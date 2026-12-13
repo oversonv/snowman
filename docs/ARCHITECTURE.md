@@ -8,13 +8,13 @@ The root source files are grouped by responsibility, even though they are not ye
 
 | Area | Files / Packages | Responsibility |
 |---|---|---|
-| CLI and output | `cli.go`, `output.go`, `debug.go`, `errors.go` (`internal/errors`) | Argument validation, command dispatch, user-facing output, debug logging, typed errors |
+| CLI and output | `cli.go`, `cli_contract.go`, `output.go`, `debug.go`, `errors.go` (`internal/errors`), `term_size_*.go` | Argument validation, command catalog (`cli_contract.go` is the single source of truth for syntax, flags, help and completion), command dispatch, user-facing output, debug logging, typed errors, terminal-size queries |
 | Application operations | `operations.go` | Install/remove/sync/freeze workflows and dependency resolution |
 | Configuration & profiles | `settings.go`, `profiles.go`, `generation.go`, `spec.go` (`internal/version`) | `channels.json`, profile TOML files, generations, package specifications, validation and normalization |
 | Repository client | `repository.go`, `apt.go` (`internal/repository/apt`) | HTTP retrieval, DNS fallback, APT Release and Packages metadata, signature verification, repository selection |
 | Debian archive | `deb.go`, `debian_version.go` (`internal/archive/deb`, `internal/version`) | AR/TAR parsing, payload conversion and Debian/PEP440 version ordering |
 | Store and metadata | `package.go`, `database.go`, `metadata.go`, `launchers.go`, `jsonutil.go`, `paths.go` (`internal/domain`, `internal/platform`) | Package extraction, verification, installed database, command links, host dpkg status and filesystem paths |
-| Transactions and maintenance | `transaction.go`, `atomic.go`, `maintenance.go`, `inspect.go` | Journaling, commit/rollback, atomic writes, process lock, store GC, doctor checks and inspection |
+| Transactions and maintenance | `transaction.go`, `atomic.go`, `maintenance.go`, `inspect.go`, `selfupdate.go` | Journaling, commit/rollback, atomic writes, process lock, store GC, doctor checks, inspection and binary self-update |
 
 Tests remain alongside the root package so they can exercise internal transaction and repository behavior. Runtime state under `/snow/` for root on Linux or `$HOME/snow/` otherwise is not source code and is not included in the source archive.
 
@@ -47,6 +47,8 @@ Low-level extracted packages (`internal/errors`, `internal/domain`, `internal/pl
 
 ## Extracted and target package layout
 
+The five `planned` packages below do not exist yet; their code currently lives in the root monoliths listed in the table above (`operations.go`, `settings.go`/`profiles.go`, `database.go`/`package.go`, `transaction.go`, `cli.go`/`output.go`).
+
 ```text
 cmd/snowman/
 internal/
@@ -56,6 +58,7 @@ internal/
   version/          # extracted: PEP 440, Debian versions, constraints, package specs
   archive/deb/      # extracted: ar/tar parsing and DEB conversion
   repository/apt/   # extracted: APT metadata, signature verification, HTTP/DNS client and index selection
+  toml/             # extracted: self-contained TOML parser/encoder (no external dependencies)
   app/              # planned: use cases (install, remove, synchronize, freeze)
   config/           # planned: settings parsing, validation, migration
   store/            # planned: package database, payload verification and command links
@@ -63,4 +66,4 @@ internal/
   cli/              # planned: command parsing and output
 ```
 
-Move one cohesive responsibility at a time, add package-level tests, and avoid moving files solely to make the tree look layered. `github.com/pelletier/go-toml/v2` is used for TOML parsing and encoding alongside legacy config normalization.
+Move one cohesive responsibility at a time, add package-level tests, and avoid moving files solely to make the tree look layered. TOML parsing and encoding use the self-contained `internal/toml` package; the module has no external dependencies. Legacy config normalization remains alongside it in `settings.go`.
