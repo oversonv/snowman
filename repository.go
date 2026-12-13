@@ -24,14 +24,6 @@ const (
 	repositoryCacheTTL       = apt.RepositoryCacheTTL
 )
 
-func loadRepositoryIndex(channel Channel) (RepositoryIndex, error) {
-	return apt.LoadRepositoryIndex(currentCLIContext(), channel, apt.CacheOptions{})
-}
-
-func fetchBytesLimited(rawURL string, maxBytes int64) ([]byte, error) {
-	return apt.FetchBytesLimited(currentCLIContext(), rawURL, maxBytes)
-}
-
 func buildProvidesIndex(index *RepositoryIndex) {
 	apt.BuildProvidesIndex(index)
 }

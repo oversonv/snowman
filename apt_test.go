@@ -168,7 +168,7 @@ func TestAPTRepositoryIndexUsesReleaseAndCompressedPackages(t *testing.T) {
 	}
 	server := testAPTRepository(t, "aarch64", packages)
 	defer server.Close()
-	index, err := loadRepositoryIndex(Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"})
+	index, err := apt.LoadRepositoryIndex(context.Background(), Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}, apt.CacheOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestAPTRepositoryRejectsCorruptedIndexChecksum(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	_, err := loadAPTRepositoryIndex(Channel{Name: "termux", URL: server.URL, Distribution: "stable", Component: "main", Architecture: "aarch64"})
+	_, err := apt.LoadAPTIndex(context.Background(), Channel{Name: "termux", URL: server.URL, Distribution: "stable", Component: "main", Architecture: "aarch64"})
 	if !isApplicationError(err, "checksum_mismatch") {
 		t.Fatalf("corrupted APT index was not rejected: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestAPTRepositoryRejectsUnsignedRelease(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	_, err := loadRepositoryIndex(Channel{Name: "unsigned", URL: server.URL, Distribution: "stable", Component: "main", Architecture: "aarch64"})
+	_, err := apt.LoadRepositoryIndex(context.Background(), Channel{Name: "unsigned", URL: server.URL, Distribution: "stable", Component: "main", Architecture: "aarch64"}, apt.CacheOptions{})
 	if !isApplicationError(err, "repository_signature") {
 		t.Fatalf("unsigned APT Release was not rejected: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestAPTRepositoryRejectsModifiedReleaseSignature(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	_, err := loadRepositoryIndex(Channel{Name: "modified", URL: server.URL, Distribution: "stable", Component: "main", Architecture: "aarch64"})
+	_, err := apt.LoadRepositoryIndex(context.Background(), Channel{Name: "modified", URL: server.URL, Distribution: "stable", Component: "main", Architecture: "aarch64"}, apt.CacheOptions{})
 	if !isApplicationError(err, "repository_signature") {
 		t.Fatalf("modified Release metadata passed signature verification: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestAPTChannelDoesNotFallbackToLegacyIndexJSON(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	_, err := loadRepositoryIndex(Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"})
+	_, err := apt.LoadRepositoryIndex(context.Background(), Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}, apt.CacheOptions{})
 	if err == nil {
 		t.Fatal("missing APT Release metadata must fail")
 	}
@@ -655,7 +655,7 @@ func TestAPTRepositoryRejectsCrossOriginRedirect(t *testing.T) {
 		http.Redirect(w, r, foreign.URL+"/Release", http.StatusFound)
 	}))
 	defer origin.Close()
-	if _, err := fetchBytesLimited(origin.URL, 1024); err == nil || !strings.Contains(err.Error(), "cross-origin") {
+	if _, err := apt.FetchBytesLimited(context.Background(), origin.URL, 1024); err == nil || !strings.Contains(err.Error(), "cross-origin") {
 		t.Fatalf("cross-origin redirect was not rejected: %v", err)
 	}
 }
@@ -689,7 +689,7 @@ func TestAPTRepositoryIndexSupportsXZPackages(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	index, err := loadRepositoryIndex(Channel{Name: "xz", URL: server.URL, Distribution: "stable", Component: "main", Architecture: architecture})
+	index, err := apt.LoadRepositoryIndex(context.Background(), Channel{Name: "xz", URL: server.URL, Distribution: "stable", Component: "main", Architecture: architecture}, apt.CacheOptions{})
 	if err != nil {
 		t.Fatalf("xz APT index failed: %v", err)
 	}

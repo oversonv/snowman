@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
@@ -529,7 +530,7 @@ func testDebControl(t *testing.T, raw []byte) []byte {
 	}
 	for _, member := range members {
 		if strings.HasPrefix(member.Name, "control.tar") {
-			decoded, err := decompressDebTar(member.Data, member.Name, maxDebControlSize)
+			decoded, err := deb.DecompressDebTar(context.Background(), member.Data, member.Name, maxDebControlSize)
 			if err != nil {
 				t.Fatal(err)
 			}

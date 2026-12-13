@@ -5,12 +5,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/oversonv/snowman/internal/archive/deb"
 )
 
 type debFixtureEntry struct {
@@ -297,7 +300,7 @@ func TestDebCompressionReaderLimit(t *testing.T) {
 	gz := gzip.NewWriter(&buf)
 	_, _ = gz.Write(data)
 	_ = gz.Close()
-	if _, err := decompressDebTar(buf.Bytes(), "control.tar.gz", 100); err == nil {
+	if _, err := deb.DecompressDebTar(context.Background(), buf.Bytes(), "control.tar.gz", 100); err == nil {
 		t.Fatal("decompressed archive over configured limit was accepted")
 	}
 	if xz, err := exec.LookPath("xz"); err == nil {
@@ -307,7 +310,7 @@ func TestDebCompressionReaderLimit(t *testing.T) {
 		if compressErr != nil {
 			t.Fatal(compressErr)
 		}
-		if _, decompressErr := runXZDecompress(compressed, 100); decompressErr == nil {
+		if _, decompressErr := deb.RunXZDecompress(context.Background(), compressed, 100); decompressErr == nil {
 			t.Fatal("XZ decompression exceeded its output limit without an error")
 		}
 	}

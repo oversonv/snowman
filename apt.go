@@ -10,10 +10,6 @@ func defaultAPTChannel(channel Channel) Channel {
 	return apt.DefaultChannel(channel)
 }
 
-func loadAPTRepositoryIndex(channel Channel) (RepositoryIndex, error) {
-	return apt.LoadAPTIndex(currentCLIContext(), channel)
-}
-
 func parseAPTRelease(raw string) (aptRelease, error) {
 	return apt.ParseAPTRelease(raw)
 }

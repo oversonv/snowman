@@ -23,10 +23,6 @@ func debToZipWithContext(ctx context.Context, raw []byte) ([]byte, error) {
 	return deb.ToZip(ctx, raw)
 }
 
-func runXZDecompress(raw []byte, limit int64) ([]byte, error) {
-	return deb.RunXZDecompress(currentCLIContext(), raw, limit)
-}
-
 func parseDebDependencies(fields ...string) ([]string, error) {
 	return deb.ParseDependencies(fields...)
 }
@@ -37,10 +33,6 @@ func goArchitectureForDebian(arch string) string {
 
 func readDebAr(raw []byte) ([]deb.ArMember, error) {
 	return deb.ReadDebAr(raw)
-}
-
-func decompressDebTar(raw []byte, memberName string, limit int64) ([]byte, error) {
-	return deb.DecompressDebTar(currentCLIContext(), raw, memberName, limit)
 }
 
 func readDebControlTar(raw []byte) ([]byte, error) {
