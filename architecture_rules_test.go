@@ -28,7 +28,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 		"plan.go":        read("plan.go"),
 		"transaction.go": read("transaction.go"),
 		"database.go":    read("database.go"),
-		"repository.go":  read("repository.go"),
+		"aptRepository":  read("internal/repository/apt/repository.go"),
 	}
 	detected := map[string]bool{}
 	if strings.Contains(functions["cli.go"], "var cliContextState =") && !strings.Contains(functions["cli.go"], "var cliInvocationMu sync.Mutex") {
@@ -43,7 +43,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	if body := architectureFunction(functions["database.go"], "loadDatabase"); strings.Contains(body, "json.Unmarshal(raw, &legacy)") && strings.Contains(body, "db = emptyDatabase()") && !strings.Contains(body, `strings.TrimSpace(string(raw)) == "null"`) {
 		detected["P3-09-1"] = true
 	}
-	if body := architectureFunction(functions["repository.go"], "selectRepositoryVersionCached"); strings.Contains(body, "loadRepositoryIndexCached(ch, cache)") && (!strings.Contains(body, "sawValidIndex") || !strings.Contains(body, "lastErr")) {
+	if body := architectureFunction(functions["aptRepository"], "SelectRepositoryVersionCached"); strings.Contains(body, "LoadRepositoryIndexCached(ctx, ch, opts, cache)") && (!strings.Contains(body, "sawValidIndex") || !strings.Contains(body, "lastErr")) {
 		detected["P3-14-1"] = true
 	}
 	if err := checkArchitectureAllowlist(detected, architectureViolationAllowlist); err != nil {

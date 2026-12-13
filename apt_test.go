@@ -3,6 +3,7 @@ package snowman
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
 func containsStringValue(values []string, wanted string) bool {
@@ -187,12 +190,12 @@ func TestRepositorySelectionDistinguishesFailureFromAbsence(t *testing.T) {
 	defer server.Close()
 	channel := Channel{Name: "offline", URL: server.URL}
 	settings := Settings{Channels: []Channel{channel}}
-	_, _, _, _, err := selectRepositoryVersion(settings, "missing", ">=1.0.0", "")
+	_, _, _, _, err := apt.SelectRepositoryVersionCached(context.Background(), settings, "missing", ">=1.0.0", "", apt.CacheOptions{}, nil)
 	if !isApplicationError(err, "http_error") {
 		t.Fatalf("all-index failure should retain repository error, got %v", err)
 	}
 	cache := map[string]RepositoryIndex{repositoryIndexCacheKey(channel): {Packages: map[string]map[string]RepositoryVersion{}}}
-	_, _, _, _, err = selectRepositoryVersionCached(settings, "missing", ">=1.0.0", "", cache)
+	_, _, _, _, err = apt.SelectRepositoryVersionCached(context.Background(), settings, "missing", ">=1.0.0", "", apt.CacheOptions{}, cache)
 	if !isApplicationError(err, "dependency_not_found") {
 		t.Fatalf("valid index without package should report absence, got %v", err)
 	}

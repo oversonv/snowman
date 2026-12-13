@@ -157,24 +157,12 @@ func repositoryIndexCacheKey(channel Channel) string {
 	return apt.RepositoryIndexCacheKey(channel)
 }
 
-func loadRepositoryIndexCached(channel Channel, cache map[string]RepositoryIndex) (RepositoryIndex, error) {
-	return apt.LoadRepositoryIndexCached(currentCLIContext(), channel, apt.CacheOptions{}, cache)
-}
-
 func lookupRepositoryVersion(versions map[string]RepositoryVersion, wanted string) (RepositoryVersion, string, bool) {
 	return apt.LookupRepositoryVersion(versions, wanted)
 }
 
 func latestRepositoryVersion(versions map[string]RepositoryVersion) (RepositoryVersion, string, bool) {
 	return apt.LatestRepositoryVersion(versions)
-}
-
-func selectRepositoryVersion(settings Settings, name, constraint, preferred string) (string, Channel, string, RepositoryVersion, error) {
-	return selectRepositoryVersionCached(settings, name, constraint, preferred, nil)
-}
-
-func selectRepositoryVersionCached(settings Settings, name, constraint, preferred string, cache map[string]RepositoryIndex) (string, Channel, string, RepositoryVersion, error) {
-	return apt.SelectRepositoryVersionCached(currentCLIContext(), settings, name, constraint, preferred, apt.CacheOptions{}, cache)
 }
 
 func packageMetadataHashes(raw []byte) (string, string, error) {

@@ -2,6 +2,7 @@ package snowman
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
 func currentProfileDatabase(t *testing.T, paths AppPaths, db Database) Database {
@@ -722,10 +725,10 @@ func TestRepositorySelectionUsesDebianVersionOrdering(t *testing.T) {
 	server := testAPTRepository(t, runtimeDebianArchitecture(), packages)
 	defer server.Close()
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: runtimeDebianArchitecture()}}}
-	if _, err := loadRepositoryIndex(settings.Channels[0]); err != nil {
+	if _, err := apt.LoadRepositoryIndex(context.Background(), settings.Channels[0], apt.CacheOptions{}); err != nil {
 		t.Fatalf("failed loading test APT repository: %v", err)
 	}
-	_, _, version, _, err := selectRepositoryVersion(settings, "demo", ">=1.0~rc1-1", "")
+	_, _, version, _, err := apt.SelectRepositoryVersionCached(context.Background(), settings, "demo", ">=1.0~rc1-1", "", apt.CacheOptions{}, nil)
 	if err != nil || version != "1.0-1" {
 		t.Fatalf("Debian version ordering did not choose the final release: version=%q err=%v", version, err)
 	}
