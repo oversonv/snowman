@@ -24,27 +24,40 @@ rewritten. Baseline tag: `pre-refactor-1.0.3`.
 - [ ] Phase 3 (rest) — deferred: migrating all callers off root wrappers is
       intentionally skipped; wrappers disappear during Phase 6 extraction
       instead of churning every call site twice
-- [ ] Phase 4 — split root monoliths inside the same package (verbatim
+- [x] Phase 4 — split root monoliths inside the same package (verbatim
       moves only):
       - [x] `output.go` → `progress.go` + `usage.go`
       - [x] `operations.go` → `plan.go`, `install.go`, `remove.go`, `update.go`
       - [x] `settings.go` → `profile_config.go`, `channels.go`,
             `legacy_settings.go`
-      - [ ] `cli.go` — `dispatchEnvCommand` extracted to `cli_env.go`;
-            argument validation, `dispatchChannelCommand`/
-            `dispatchProfileCommand` and the `store`/`system` block remain
-            in `runCLI` (`cli.go` still ~1000 lines)
-- [ ] Phase 5 — remove global CLI context (`cliContextState` +
-      `cliInvocationMu`), pass `context.Context` explicitly via
-      `ExecutionOptions` and parameters
+      - [x] `cli.go` — `dispatchEnvCommand` (`cli_env.go`),
+            `dispatchChannelCommand`/`dispatchProfileCommand`/
+            `dispatchGroupCommand` (`cli_dispatch.go`) and
+            `validateCommandSyntax` (`cli_validate.go`) extracted;
+            `runCLI` is now parse/canonicalize + setup + two dispatches
+- [x] Phase 5 — global CLI context removed: `context.Context` is threaded
+      explicitly (`RunCLI` → `runCLI` → dispatchers → operations via
+      `ExecutionOptions.Ctx`; `reportError(ctx, err)` carries the debug
+      logger). `cliContextState`, `cliInvocationMu` and the invocation
+      serializer are deleted; overlapping invocations now run concurrently
+      with isolated contexts/loggers (see `cli_context_test.go`)
 - [ ] Phase 6 — extract packages bottom-up, one per step with its tests:
       `internal/store`, `internal/config`, `internal/transaction`,
-      `internal/app`, `internal/cli` (last)
+      `internal/app`, `internal/cli` (last).
+      **Blocked on a design decision:** `database.go` (store) reads profile
+      generations (`generation.go`, config) while `profiles.go` (config)
+      writes closures through the database (store) — a store↔config cycle.
+      The generation-manifest format must first move to a leaf (e.g. into
+      store, or a small `internal/profilefiles` package) before either side
+      can be extracted. Do not force this mechanically.
 - [ ] Phase 7 — isolate legacy formats (`settings.toml.migrated*`, legacy DB
       keys, legacy command links, bare-array `channels.json`) behind
-      dedicated files with fixture tests; removal only at a major version
-- [ ] Phase 8 — final: update `ARCHITECTURE.md`, drop `aliases.go` when
-      obsolete, smoke-test against a copy of a real user `HOME`
+      dedicated files with fixture tests; removal only at a major version.
+      Partially done: settings legacy codec/migration already isolated in
+      `legacy_settings.go`; DB legacy keys remain in `database.go`
+- [ ] Phase 8 — final: update `ARCHITECTURE.md` (done for the file splits),
+      drop `aliases.go` when obsolete (Phase 6), smoke-test against a copy
+      of a real user `HOME`
 
 ## Open issues
 
@@ -56,8 +69,16 @@ Top-level short aliases exist only for `env` actions (`i`, `r`, `u`, `l`,
 have no short aliases at all, which makes the CLI surface feel arbitrary:
 some workflows get one-letter shortcuts, others must always be spelled out.
 
-Decision needed before Phase 6 (`internal/cli` extraction), because the
-alias table lives in `cli_contract.go`:
+Decision (2026-12-13): **option 3 — keep env-only aliases as a deliberate,
+documented exception.** Rationale: removing them breaks existing scripts
+and muscle memory for zero functional gain; adding single-letter aliases
+for `profiles`/`channel`/`store`/`system` spends a scarce namespace and
+invites collisions (`s` is already taken by `search`). The inconsistency is
+accepted by design: high-frequency `env` actions get shortcuts, everything
+else is spelled out. Revisit only if a future UX pass redesigns the whole
+command surface as a breaking CLI change.
+
+For reference, the rejected options were:
 
 1. **Remove short aliases entirely.** Simplest, most consistent surface;
    costs a breaking change for anyone scripting `snowman i …` etc.
