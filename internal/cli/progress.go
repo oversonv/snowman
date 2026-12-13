@@ -350,7 +350,11 @@ func progressFrameOutput(line string) string {
 }
 
 func (p *operationProgress) drawLocked() {
-	lines := append([]string{p.snow.render(p.colored)}, p.buildLiveLinesLocked()...)
+	snowLabel := "Snowflake Build"
+	if p.colored {
+		snowLabel = "\033[2m" + snowLabel + resetColor
+	}
+	lines := append([]string{fmt.Sprintf("%s %s", p.snow.render(p.colored), snowLabel)}, p.buildLiveLinesLocked()...)
 	width := progressLineWidth()
 	for i := range lines {
 		lines[i] = truncateProgressLine(lines[i], width)
