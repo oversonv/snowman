@@ -36,12 +36,12 @@ func NormalizeSettings(settings *domain.Settings) error {
 		}
 		channel = apt.DefaultChannel(channel)
 		parsedURL, urlErr := url.Parse(channel.URL)
-		if channel.Keyring == "" && platform.GOOS == "android" && strings.EqualFold(channel.Name, "termux") && urlErr == nil && strings.HasSuffix(strings.ToLower(parsedURL.Hostname()), ".termux.dev") {
+		if channel.Keyring == "" && platform.GOOS == "android" && strings.EqualFold(channel.Name, "snowpkg") && urlErr == nil && strings.HasSuffix(strings.ToLower(parsedURL.Hostname()), ".github.io") {
 			prefix := strings.TrimSpace(os.Getenv("PREFIX"))
 			if prefix == "" {
-				prefix = "/data/data/com.termux/files/usr"
+				prefix = "/data/data/com.vscodroid.bionic/files/usr"
 			}
-			channel.Keyring = filepath.Join(prefix, "share", "termux-keyring")
+			channel.Keyring = filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")
 		}
 		if !channelNamePattern.MatchString(channel.Name) || urlErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 			return apperrors.New("invalid_config", "channels require a valid name and a clean HTTP(S) repository URL")
@@ -216,7 +216,7 @@ func DefaultSettings() domain.Settings {
 		if prefix == "" {
 			prefix = "/data/data/com.termux/files/usr"
 		}
-		channels = append(channels, domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main", Keyring: filepath.Join(prefix, "share", "termux-keyring")})
+		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snow-vscode/", Distribution: "vscodroid", Component: "main", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
 	}
 	return domain.Settings{Channels: channels, Enabled: []string{}}
 }

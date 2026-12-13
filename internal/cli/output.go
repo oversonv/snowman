@@ -192,7 +192,7 @@ func renderMaintainerScriptWarningTo(writer io.Writer, item PackageTransactionIt
 	if len(item.Package.MaintainerScripts) == 0 || item.Action == "Remove" {
 		return
 	}
-	fmt.Fprintf(writer, "%s %s: skipped Debian maintainer scripts (%s); Snowman does not execute package-provided scripts.\n",
+	fmt.Fprintf(writer, "%s %s: maintainer scripts (%s) run in the package prefix; script failures are warnings.\n",
 		uvAccent("Warning:"), uvPackageRef(item.Package.Name, item.Package.Version),
 		strings.Join(item.Package.MaintainerScripts, ", "))
 }

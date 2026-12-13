@@ -91,7 +91,7 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot decompress %s: %w", controlName, err)
 	}
-	control, maintainerScripts, err := ReadDebControlTarMetadata(controlRaw)
+	control, maintainerContents, maintainerScripts, err := ReadDebControlTarMetadata(controlRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +202,11 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 			mode |= 0o111
 		}
 		if err := write(name, entry.data, mode); err != nil {
+			return nil, err
+		}
+	}
+	for _, scriptName := range maintainerScripts {
+		if err := write("maintainer/"+scriptName, maintainerContents[scriptName], 0o755); err != nil {
 			return nil, err
 		}
 	}
@@ -380,17 +385,18 @@ func RunXZDecompress(parent context.Context, raw []byte, limit int64) ([]byte, e
 // helper; callers that need to report skipped hooks should use
 // ReadDebControlTarMetadata.
 func ReadDebControlTar(raw []byte) ([]byte, error) {
-	control, _, err := ReadDebControlTarMetadata(raw)
+	control, _, _, err := ReadDebControlTarMetadata(raw)
 	return control, err
 }
 
 // ReadDebControlTarMetadata extracts the Debian control file and returns the
 // names of maintainer scripts/triggers found beside it. Snowman records these
 // names for user visibility but never executes package-provided scripts.
-func ReadDebControlTarMetadata(raw []byte) ([]byte, []string, error) {
+func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string, error) {
 	tr := tar.NewReader(bytes.NewReader(raw))
 	var control []byte
 	maintainerScripts := []string{}
+	scriptContents := map[string][]byte{}
 	seenScripts := map[string]bool{}
 	for {
 		header, err := tr.Next()
@@ -398,11 +404,11 @@ func ReadDebControlTarMetadata(raw []byte) ([]byte, []string, error) {
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid control.tar archive: %w", err)
+			return nil, nil, nil, fmt.Errorf("invalid control.tar archive: %w", err)
 		}
 		name, normalizeErr := normalizeDebPayloadPath(header.Name)
 		if normalizeErr != nil {
-			return nil, nil, fmt.Errorf("invalid control.tar path: %w", normalizeErr)
+			return nil, nil, nil, fmt.Errorf("invalid control.tar path: %w", normalizeErr)
 		}
 		baseName := path.Base(name)
 		switch baseName {
@@ -413,40 +419,43 @@ func ReadDebControlTarMetadata(raw []byte) ([]byte, []string, error) {
 				continue
 			}
 			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-				return nil, nil, fmt.Errorf("Debian maintainer member %q is not a regular file", baseName)
+				return nil, nil, nil, fmt.Errorf("Debian maintainer member %q is not a regular file", baseName)
 			}
 			if seenScripts[baseName] {
-				return nil, nil, fmt.Errorf("control.tar contains duplicate maintainer member %q", baseName)
+				return nil, nil, nil, fmt.Errorf("control.tar contains duplicate maintainer member %q", baseName)
 			}
 			seenScripts[baseName] = true
 			maintainerScripts = append(maintainerScripts, baseName)
-			// Drain the member so the tar reader can advance safely. The
-			// enclosing control archive is already bounded by maxDebControlSize.
-			if _, err := io.Copy(io.Discard, tr); err != nil {
-				return nil, nil, err
+			content, err := io.ReadAll(io.LimitReader(tr, maxDebControlSize+1))
+			if err != nil {
+				return nil, nil, nil, err
 			}
+			if int64(len(content)) > maxDebControlSize {
+				return nil, nil, nil, fmt.Errorf("Debian maintainer script %q exceeds size limit", baseName)
+			}
+			scriptContents[baseName] = content
 		case "control":
 			if control != nil {
-				return nil, nil, fmt.Errorf("control.tar contains duplicate control files")
+				return nil, nil, nil, fmt.Errorf("control.tar contains duplicate control files")
 			}
 			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-				return nil, nil, fmt.Errorf("Debian control member is not a regular file")
+				return nil, nil, nil, fmt.Errorf("Debian control member is not a regular file")
 			}
 			content, err := io.ReadAll(io.LimitReader(tr, maxDebControlSize+1))
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if int64(len(content)) > maxDebControlSize {
-				return nil, nil, fmt.Errorf("Debian control file exceeds size limit")
+				return nil, nil, nil, fmt.Errorf("Debian control file exceeds size limit")
 			}
 			control = content
 		}
 	}
 	if control == nil {
-		return nil, nil, fmt.Errorf("control.tar does not contain a control file")
+		return nil, nil, nil, fmt.Errorf("control.tar does not contain a control file")
 	}
 	sort.Strings(maintainerScripts)
-	return control, maintainerScripts, nil
+	return control, scriptContents, maintainerScripts, nil
 }
 
 func readDebDataTar(raw []byte) (map[string]debPayloadFile, error) {

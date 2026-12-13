@@ -386,7 +386,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		paths = platform.PrepareWritablePaths(paths)
 	}
 	if paths.Bin == "" {
-		return reportError(ctx, appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
+		return reportError(ctx, appError("invalid_config", "PREFIX must be an absolute Bionic prefix on Android"))
 	}
 	// All command, flag, and positional syntax is now validated. Only after
 	// this point may debug logging or filesystem initialization occur.

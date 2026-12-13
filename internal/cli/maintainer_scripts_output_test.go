@@ -16,8 +16,8 @@ func TestMaintainerScriptWarningIsShownForInstallAndNotRemoval(t *testing.T) {
 	}
 	var output strings.Builder
 	renderMaintainerScriptWarningTo(&output, item)
-	if !strings.Contains(output.String(), "skipped Debian maintainer scripts (postinst)") {
-		t.Fatalf("missing skipped-script warning: %q", output.String())
+	if !strings.Contains(output.String(), "maintainer scripts (postinst) run in the package prefix") {
+		t.Fatalf("missing maintainer-script notice: %q", output.String())
 	}
 
 	output.Reset()

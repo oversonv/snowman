@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -193,7 +194,7 @@ func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManif
 				return domain.PackageManifest{}, nil, err
 			}
 		}
-		if name != "package.toml" && name != "checksums.sha256" && !strings.HasPrefix(name, "payload/") {
+		if name != "package.toml" && name != "checksums.sha256" && !strings.HasPrefix(name, "payload/") && !strings.HasPrefix(name, "maintainer/") {
 			return domain.PackageManifest{}, nil, fmt.Errorf("unexpected archive member %q", name)
 		}
 	}
@@ -203,6 +204,18 @@ func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManif
 	manifest, err := ParsePackageTOML(packageTOML)
 	if err != nil {
 		return manifest, nil, err
+	}
+	allowedScripts := map[string]bool{}
+	for _, script := range manifest.MaintainerScripts {
+		allowedScripts[script] = true
+	}
+	for name, f := range files {
+		if !strings.HasPrefix(name, "maintainer/") {
+			continue
+		}
+		if !allowedScripts[path.Base(name)] || f.UncompressedSize64 > 256<<10 {
+			return manifest, nil, fmt.Errorf("unexpected maintainer archive member %q", name)
+		}
 	}
 	expected := map[string]string{}
 	for _, line := range strings.Split(string(checksums), "\n") {
@@ -291,6 +304,38 @@ func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManif
 	return manifest, fileNames, nil
 }
 
+func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination string) error {
+	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+		converted, err := deb.ToZip(ctx, raw)
+		if err != nil {
+			return err
+		}
+		raw = converted
+	}
+	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return err
+	}
+	for _, f := range reader.File {
+		name := filepath.ToSlash(f.Name)
+		if !strings.HasPrefix(name, "maintainer/") || f.FileInfo().IsDir() {
+			continue
+		}
+		content, err := readZipFileLimit(f, 256<<10)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(destination, "maintainer", path.Base(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := platform.AtomicWriteFile(target, content, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, manifest domain.PackageManifest) ([]string, error) {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		converted, err := deb.ToZip(ctx, raw)
@@ -316,6 +361,23 @@ func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, 
 				return nil, e
 			}
 			if e := platform.AtomicWriteFile(filepath.Join(destination, name), content, 0o644); e != nil {
+				return nil, e
+			}
+			continue
+		}
+		if strings.HasPrefix(name, "maintainer/") {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			content, e := readZipFileLimit(f, 256<<10)
+			if e != nil {
+				return nil, e
+			}
+			target := filepath.Join(destination, "maintainer", path.Base(name))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return nil, err
+			}
+			if e := platform.AtomicWriteFile(target, content, 0o755); e != nil {
 				return nil, e
 			}
 			continue

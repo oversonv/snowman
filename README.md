@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.1.0-7c3aed?style=for-the-badge" alt="Snowman 1.1.0">
+  <img src="https://img.shields.io/badge/Snowman-1.1.1-7c3aed?style=for-the-badge" alt="Snowman 1.1.1">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -7,12 +7,12 @@
 <h1 align="center">❄️ Snowman</h1>
 
 <p align="center">
-  A profile-based Debian package manager for Linux and Android/Termux.
+  A profile-based Debian package manager for Linux and Android/Bionic.
 </p>
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.1.0">Release v1.1.0</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.1.1">Release v1.1.0</a>
 </p>
 
 ---
@@ -28,19 +28,19 @@ Snowman installs Debian `.deb` packages into its own Store instead of registerin
 - **Rollback:** restore a saved profile generation without downloading packages again, as long as its Store artifacts are retained.
 - **Verified repositories:** check signed APT metadata and SHA-256 hashes with `gpgv`.
 - **Recoverable operations:** journal package changes so interrupted transactions can be recovered.
-- **Termux support:** publish commands in `$PREFIX/bin` and read installed host packages to satisfy dependencies.
+- **Bionic support:** publish commands in `$PREFIX/bin` and read installed host packages to satisfy dependencies.
 
 Snowman works alongside the host package manager. It does not install, remove, or upgrade host packages.
 
 ### Install
 
-The `v1.1.0` release provides:
+The `v1.1.1` release provides:
 
 | Binary | Platform |
 |---|---|
 | `snowman-linux-amd64` | Linux x86_64 |
 | `snowman-linux-arm64` | Linux ARM64 |
-| `snowman-android-arm64` | Android / Termux ARM64 |
+| `snowman-android-arm64` | Android / Bionic ARM64 |
 
 Install with:
 
@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | 
 
 The installer requires `curl` or `wget`. **It does not currently verify the downloaded binary against `SHA256SUMS`.** For manual verification, download the matching checksum file and run `sha256sum -c SHA256SUMS` in the directory containing all listed release binaries.
 
-APT signature verification requires `gpgv`; XZ-compressed indexes or package archives require `xz`. On Termux:
+APT signature verification requires `gpgv`; XZ-compressed indexes or package archives require `xz`. On Bionic:
 
 ```sh
 pkg install gpgv xz
@@ -58,11 +58,11 @@ pkg install gpgv xz
 
 ### Quick start
 
-**Termux** — the official `termux-main` channel is configured by default:
+**Bionic** — the official `snowpkg` channel is configured by default:
 
 ```sh
 snowman env search neofetch
-snowman env install termux#neofetch#latest
+snowman env install snowpkg#neofetch#latest
 snowman env list
 ```
 
@@ -82,7 +82,7 @@ A profile contains explicitly requested packages and their resolved dependencies
 
 ```sh
 snowman profiles install work
-snowman --profile work env install termux#eza#latest
+snowman --profile work env install snowpkg#eza#latest
 snowman profiles use work
 snowman profiles generations work
 snowman profiles rollback work 2
@@ -125,19 +125,19 @@ Snowman устанавливает Debian-пакеты `.deb` в собстве�
 - **Откат:** восстановление сохранённого состояния профиля без повторного скачивания пакетов, пока нужные файлы остаются в Store.
 - **Проверка репозиториев:** проверка подписанных APT-метаданных и SHA-256 через `gpgv`.
 - **Восстановление операций:** журналирование изменений для восстановления после прерванных транзакций.
-- **Интеграция с Termux:** публикация команд в `$PREFIX/bin` и чтение списка системных пакетов для разрешения зависимостей.
+- **Интеграция с Bionic:** публикация команд в `$PREFIX/bin` и чтение списка системных пакетов для разрешения зависимостей.
 
 Snowman работает рядом с системным пакетным менеджером и не устанавливает, не удаляет и не обновляет системные пакеты.
 
 ### Установка
 
-В релизе `v1.1.0` доступны бинарники:
+В релизе `v1.1.1` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
 | `snowman-linux-amd64` | Linux x86_64 |
 | `snowman-linux-arm64` | Linux ARM64 |
-| `snowman-android-arm64` | Android / Termux ARM64 |
+| `snowman-android-arm64` | Android / Bionic ARM64 |
 
 Установка:
 
@@ -147,7 +147,7 @@ curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | 
 
 Установщику нужен `curl` или `wget`. **Сейчас он не сверяет скачанный бинарник с `SHA256SUMS`.** Для ручной проверки скачайте файл контрольных сумм и выполните `sha256sum -c SHA256SUMS` в каталоге со всеми перечисленными бинарниками релиза.
 
-Для проверки подписей APT нужен `gpgv`; для XZ-сжатых индексов и архивов пакетов — `xz`. В Termux:
+Для проверки подписей APT нужен `gpgv`; для XZ-сжатых индексов и архивов пакетов — `xz`. В Bionic:
 
 ```sh
 pkg install gpgv xz
@@ -155,11 +155,11 @@ pkg install gpgv xz
 
 ### Быстрый старт
 
-**Termux** — официальный канал `termux-main` настроен по умолчанию:
+**Bionic** — официальный канал `snowpkg` настроен по умолчанию:
 
 ```sh
 snowman env search neofetch
-snowman env install termux#neofetch#latest
+snowman env install snowpkg#neofetch#latest
 snowman env list
 ```
 
@@ -179,7 +179,7 @@ snowman env install stable#tool#1.2.3
 
 ```sh
 snowman profiles install work
-snowman --profile work env install termux#eza#latest
+snowman --profile work env install snowpkg#eza#latest
 snowman profiles use work
 snowman profiles generations work
 snowman profiles rollback work 2

@@ -651,9 +651,14 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 				moves = append(moves, transaction.Move{Kind: "remove", Source: final, Destination: backup})
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
+			if err := store.ExtractMaintainerScripts(plan.Opts.context(), a.Raw, stage); err != nil {
+				return apperrors.New("invalid_package", err.Error())
+			}
+			runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
 			if _, err := store.ExtractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
 				return apperrors.New("invalid_package", err.Error())
 			}
+			runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "postinst", "configure")
 			moves = append(moves, transaction.Move{Kind: "install", Source: stage, Destination: final})
 		}
 		pkg := installedPackageFromArtifact(a)
@@ -691,7 +696,17 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 			}
 		}
 	}
+	postrmJobs := []string{}
 	for dir := range removedDirs {
+		finalDir := filepath.Join(paths.Store, dir)
+		runMaintainerScript(plan.Opts.context(), paths, finalDir, removedDirs[dir].Name, "prerm", "remove")
+		if _, err := os.Stat(filepath.Join(finalDir, "maintainer", "postrm")); err == nil {
+			copied := filepath.Join(stageRoot, "postrm", dir)
+			if err := copyDirTree(filepath.Join(finalDir, "maintainer"), filepath.Join(copied, "maintainer")); err == nil {
+				_ = os.MkdirAll(filepath.Join(copied, "payload"), 0o755)
+				postrmJobs = append(postrmJobs, dir)
+			}
+		}
 		delete(newDB.Artifacts, dir)
 		for key, pkg := range newDB.Packages {
 			if pkg.Dir == dir {
@@ -780,6 +795,9 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	cleanupStage = false
 	if err := transaction.Apply(paths, journal, newDB); err != nil {
 		return apperrors.New("transaction_failed", err.Error())
+	}
+	for _, dir := range postrmJobs {
+		runMaintainerScript(plan.Opts.context(), paths, filepath.Join(stageRoot, "postrm", dir), removedDirs[dir].Name, "postrm", "remove")
 	}
 	return nil
 }
