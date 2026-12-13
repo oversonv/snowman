@@ -20,17 +20,11 @@ func ReadChannels(path string) ([]domain.Channel, bool, error) {
 	if err != nil {
 		return nil, false, apperrors.New("io_error", err.Error())
 	}
-	var wrapper struct {
-		Channels []domain.Channel `json:"channels"`
+	channels, err := parseChannelsJSON(raw)
+	if err != nil {
+		return nil, true, err
 	}
-	if err := json.Unmarshal(raw, &wrapper); err != nil {
-		var channels []domain.Channel
-		if arrayErr := json.Unmarshal(raw, &channels); arrayErr != nil {
-			return nil, true, apperrors.New("invalid_config", "channels.json: "+err.Error())
-		}
-		wrapper.Channels = channels
-	}
-	return wrapper.Channels, true, nil
+	return channels, true, nil
 }
 
 func WriteChannels(path string, channels []domain.Channel) error {

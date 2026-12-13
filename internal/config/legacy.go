@@ -1,10 +1,12 @@
 package config
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
 
 	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/settingsformat"
 	pkgversion "github.com/oversonv/snowman/internal/version"
@@ -62,4 +64,20 @@ func mergeProfileEnabled(primary, legacy []string) []string {
 		seen[pkgversion.NormalizePackageName(name)] = true
 	}
 	return merged
+}
+
+// parseChannelsJSON accepts both the wrapper object
+// ({"channels": [...]}) and the legacy bare-array channels.json form.
+func parseChannelsJSON(raw []byte) ([]domain.Channel, error) {
+	var wrapper struct {
+		Channels []domain.Channel `json:"channels"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		var channels []domain.Channel
+		if arrayErr := json.Unmarshal(raw, &channels); arrayErr != nil {
+			return nil, apperrors.New("invalid_config", "channels.json: "+err.Error())
+		}
+		wrapper.Channels = channels
+	}
+	return wrapper.Channels, nil
 }

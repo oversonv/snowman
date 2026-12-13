@@ -922,20 +922,6 @@ func managedCommandTarget(paths platform.AppPaths, command, target string) bool 
 	return pathErr == nil && returnTarget == target
 }
 
-func ManagedCommandTargetWithLegacy(paths platform.AppPaths, command, target string) bool {
-	if managedCommandTarget(paths, command, target) {
-		return true
-	}
-	if paths.LegacyRoot == "" {
-		return false
-	}
-	legacyPaths := paths
-	legacyPaths.Root = paths.LegacyRoot
-	legacyPaths.Store = filepath.Join(paths.LegacyRoot, "store")
-	legacyPaths.Profiles = filepath.Join(paths.LegacyRoot, "profiles")
-	return managedCommandTarget(legacyPaths, command, target)
-}
-
 func applyFileChange(change FileChange) error {
 	if change.Delete {
 		if err := os.Remove(change.Path); err != nil && !os.IsNotExist(err) {
