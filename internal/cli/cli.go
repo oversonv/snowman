@@ -376,10 +376,22 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if code := validateCommandSyntax(ctx, command, args, arg, options); code >= 0 {
 		return code
 	}
+	home, err := platform.FetchHome()
+	if err != nil {
+		return reportError(ctx, appError("io_error", err.Error()))
+	}
+	readOnly := !isMutatingCommand(command) && command != "channel fetch" || options.dryRun
+	paths := platform.PathsForHome(home)
+	if !readOnly {
+		paths = platform.PrepareWritablePaths(paths)
+	}
+	if paths.Bin == "" {
+		return reportError(ctx, appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
+	}
 	// All command, flag, and positional syntax is now validated. Only after
 	// this point may debug logging or filesystem initialization occur.
 	if options.debug {
-		logger, path, logErr := openDebugLog()
+		logger, path, logErr := openDebugLog(paths.Root)
 		if logErr != nil {
 			reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
 		} else {
@@ -394,18 +406,6 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			}()
 			logger.printf("debug logging started; log=%s", path)
 		}
-	}
-	home, err := platform.FetchHome()
-	if err != nil {
-		return reportError(ctx, appError("io_error", err.Error()))
-	}
-	readOnly := !isMutatingCommand(command) && command != "channel fetch" || options.dryRun
-	paths := platform.PathsForHome(home)
-	if !readOnly {
-		paths = platform.PrepareWritablePaths(paths)
-	}
-	if paths.Bin == "" {
-		return reportError(ctx, appError("invalid_config", "PREFIX must be an absolute Termux prefix on Android"))
 	}
 	cliCtx := ctx
 	cacheOpts := apt.CacheOptions{

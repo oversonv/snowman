@@ -26,12 +26,11 @@ type debugLog struct {
 	mu       sync.Mutex
 }
 
-func openDebugLog() (*debugLog, string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, "", fmt.Errorf("locate home directory: %w", err)
-	}
-	dir := filepath.Join(home, "snow", "logs")
+// openDebugLog opens the debug log under the resolved data root (paths.Root),
+// so root-on-Linux logs live in /snow/logs alongside the data they describe
+// instead of recreating a legacy ~/snow tree that blocks root migration.
+func openDebugLog(root string) (*debugLog, string, error) {
+	dir := filepath.Join(root, "logs")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", fmt.Errorf("create debug log directory: %w", err)
 	}
