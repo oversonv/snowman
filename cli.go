@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"os/signal"
 	"strings"
@@ -437,7 +438,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if err != nil {
 			return reportError(ctx, appError("io_error", err.Error()))
 		}
-		if err := recoverTransaction(paths); err != nil {
+		if err := transaction.Recover(paths); err != nil {
 			unlock()
 			return reportError(ctx, appError("transaction_failed", err.Error()))
 		}

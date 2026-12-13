@@ -1,13 +1,18 @@
-package snowman
+package transaction
 
 import (
 	"errors"
 	"fmt"
-	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/oversonv/snowman/internal/domain"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
+	"github.com/oversonv/snowman/internal/store"
 )
 
 func TestTransactionCrashRecoveryAtEveryMutationBoundary(t *testing.T) {
@@ -20,7 +25,7 @@ func TestTransactionCrashRecoveryAtEveryMutationBoundary(t *testing.T) {
 		t.Run(checkpoint, func(t *testing.T) {
 			paths, journal, oldDB, newDB, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock, oldLink, newLink := newTransactionCrashFixture(t)
 			interrupted := fmt.Errorf("simulated process interruption at %s", checkpoint)
-			err := applyTransactionObserved(paths, journal, newDB, func(name string) error {
+			err := ApplyObserved(paths, journal, newDB, func(name string) error {
 				if name == checkpoint {
 					return interrupted
 				}
@@ -31,10 +36,10 @@ func TestTransactionCrashRecoveryAtEveryMutationBoundary(t *testing.T) {
 			}
 
 			committed := checkpoint == "committed_journal" || checkpoint == "stage_cleanup" || checkpoint == "transaction_cleanup"
-			if err := recoverTransaction(paths); err != nil {
+			if err := Recover(paths); err != nil {
 				t.Fatalf("first recovery failed: %v", err)
 			}
-			if err := recoverTransaction(paths); err != nil {
+			if err := Recover(paths); err != nil {
 				t.Fatalf("second recovery failed: %v", err)
 			}
 			assertCrashState(t, paths, journal, oldDB, newDB, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock, oldLink, newLink, committed)
@@ -45,7 +50,7 @@ func TestTransactionCrashRecoveryAtEveryMutationBoundary(t *testing.T) {
 func TestRecoveryKeepsJournalWhenRollbackSyncFails(t *testing.T) {
 	paths, journal, oldDB, newDB, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock, oldLink, newLink := newTransactionCrashFixture(t)
 	interrupted := fmt.Errorf("simulated process interruption")
-	err := applyTransactionObserved(paths, journal, newDB, func(name string) error {
+	err := ApplyObserved(paths, journal, newDB, func(name string) error {
 		if name == "move:0" {
 			return interrupted
 		}
@@ -56,18 +61,18 @@ func TestRecoveryKeepsJournalWhenRollbackSyncFails(t *testing.T) {
 	}
 
 	syncFailed := false
-	err = recoverTransactionWithSync(paths, func(path string) error {
+	err = RecoverWithSync(paths, func(path string) error {
 		if path == paths.Store && !syncFailed {
 			syncFailed = true
 			return fmt.Errorf("injected directory sync failure")
 		}
-		return syncDirectory(path)
+		return platform.SyncDirectory(path)
 	})
 	if err == nil || !syncFailed {
 		t.Fatalf("expected rollback sync failure, got err=%v syncFailed=%t", err, syncFailed)
 	}
 	assertPathExists(t, paths.Transaction, true)
-	if err := recoverTransaction(paths); err != nil {
+	if err := Recover(paths); err != nil {
 		t.Fatalf("retrying recovery failed: %v", err)
 	}
 	assertCrashState(t, paths, journal, oldDB, newDB, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock, oldLink, newLink, false)
@@ -77,7 +82,7 @@ func TestTransactionRollbackErrorRetainsBothCauses(t *testing.T) {
 	paths, journal, _, newDB, _, _, _, _, _, _, _, _, _, _ := newTransactionCrashFixture(t)
 	secondMoveSource := journal.Moves[1].Source
 	firstMoveSource := journal.Moves[0].Source
-	err := applyTransactionObserved(paths, journal, newDB, func(name string) error {
+	err := ApplyObserved(paths, journal, newDB, func(name string) error {
 		if name != "move:0" {
 			return nil
 		}
@@ -103,22 +108,22 @@ func TestTransactionRollbackErrorRetainsBothCauses(t *testing.T) {
 	}
 }
 
-func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Database, Database, []byte, []byte, []byte, []byte, []byte, []byte, []byte, []byte, string, string) {
+func newTransactionCrashFixture(t *testing.T) (platform.AppPaths, Journal, domain.Database, domain.Database, []byte, []byte, []byte, []byte, []byte, []byte, []byte, []byte, string, string) {
 	t.Helper()
-	paths := pathsForHomeForPlatform(t.TempDir(), "linux", "")
+	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
 	for _, dir := range []string{paths.Set, paths.Store, paths.Profiles, paths.Staging, paths.Bin} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	profilePathDefault, _ := profilePath(paths, "default.toml")
-	profilePathNext, _ := profilePath(paths, "next.toml")
-	oldProfile := []byte(encodeProfileTOML(nil))
-	newProfile := []byte(encodeProfileTOML([]string{"demo#2.0.0"}))
+	profilePathDefault, _ := profilefiles.ProfilePath(paths.Profiles, "default.toml")
+	profilePathNext, _ := profilefiles.ProfilePath(paths.Profiles, "next.toml")
+	oldProfile := []byte(settingsformat.EncodeProfileTOML(nil))
+	newProfile := []byte(settingsformat.EncodeProfileTOML([]string{"demo#2.0.0"}))
 	if err := os.WriteFile(profilePathDefault, oldProfile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(profilePathNext, []byte(encodeProfileTOML(nil)), 0o644); err != nil {
+	if err := os.WriteFile(profilePathNext, []byte(settingsformat.EncodeProfileTOML(nil)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	oldCurrent, newCurrent := []byte("default.toml\n"), []byte("next.toml\n")
@@ -129,8 +134,8 @@ func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Dat
 	if err := os.WriteFile(paths.ProfilesLock, oldLock, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	oldSettings := []byte(encodeSettingsTOML(Settings{Channels: []Channel{{Name: "main", URL: "https://example.org"}}}))
-	newSettings := []byte(encodeSettingsTOML(Settings{Channels: []Channel{{Name: "main", URL: "https://example.org"}}, Enabled: []string{"demo#2.0.0"}}))
+	oldSettings := []byte(settingsformat.EncodeSettingsTOML(domain.Settings{Channels: []domain.Channel{{Name: "main", URL: "https://example.org"}}}))
+	newSettings := []byte(settingsformat.EncodeSettingsTOML(domain.Settings{Channels: []domain.Channel{{Name: "main", URL: "https://example.org"}}, Enabled: []string{"demo#2.0.0"}}))
 	if err := os.WriteFile(paths.Settings, oldSettings, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -165,17 +170,17 @@ func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Dat
 		t.Fatal(err)
 	}
 	oldLink, newLink := filepath.Join(oldPackage, "payload", "bin", "demo"), filepath.Join(newPackage, "payload", "bin", "demo")
-	if err := atomicSymlink(oldLink, filepath.Join(paths.Bin, "demo")); err != nil {
+	if err := platform.AtomicSymlink(oldLink, filepath.Join(paths.Bin, "demo")); err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicSymlink(oldLink, filepath.Join(paths.Bin, "legacy-demo")); err != nil {
+	if err := platform.AtomicSymlink(oldLink, filepath.Join(paths.Bin, "legacy-demo")); err != nil {
 		t.Fatal(err)
 	}
-	lockChange, err := captureTransactionFileChange(paths.ProfilesLock, newLock, 0o600, false)
+	lockChange, err := CaptureFileChange(paths.ProfilesLock, newLock, 0o600, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal := transactionJournal{
+	journal := Journal{
 		State:                 "prepared",
 		StageRoot:             stageRoot,
 		DatabaseExisted:       true,
@@ -193,20 +198,20 @@ func newTransactionCrashFixture(t *testing.T) (AppPaths, transactionJournal, Dat
 		CurrentProfileExisted: true,
 		CurrentProfileBackup:  oldCurrent,
 		CurrentProfileContent: newCurrent,
-		Moves: []transactionMove{
+		Moves: []Move{
 			{Kind: "remove", Source: oldPackage, Destination: oldPackageBackup},
 			{Kind: "install", Source: newPackageSource, Destination: newPackage},
 		},
-		Links: []transactionLink{
+		Links: []Link{
 			{Name: "demo", OldTarget: oldLink, NewTarget: newLink},
 			{Name: "legacy-demo", OldTarget: oldLink},
 		},
-		Files: []transactionFileChange{lockChange},
+		Files: []FileChange{lockChange},
 	}
 	return paths, journal, oldDB, newDB, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock, oldLink, newLink
 }
 
-func assertCrashState(t *testing.T, paths AppPaths, journal transactionJournal, oldDB, newDB Database, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock []byte, oldLink, newLink string, committed bool) {
+func assertCrashState(t *testing.T, paths platform.AppPaths, journal Journal, oldDB, newDB domain.Database, oldSettings, newSettings, oldProfile, newProfile, oldCurrent, newCurrent, oldLock, newLock []byte, oldLink, newLink string, committed bool) {
 	t.Helper()
 	wantDB, wantSettings, wantProfile, wantCurrent, wantLock, wantLink := oldDB, oldSettings, oldProfile, oldCurrent, oldLock, oldLink
 	oldPackageExists, newPackageExists := true, false
@@ -214,7 +219,7 @@ func assertCrashState(t *testing.T, paths AppPaths, journal transactionJournal, 
 		wantDB, wantSettings, wantProfile, wantCurrent, wantLock, wantLink = newDB, newSettings, newProfile, newCurrent, newLock, newLink
 		oldPackageExists, newPackageExists = false, true
 	}
-	wantDBBytes, err := marshalPythonJSON(wantDB)
+	wantDBBytes, err := platform.MarshalPythonJSON(wantDB)
 	if err != nil {
 		t.Fatal(err)
 	}

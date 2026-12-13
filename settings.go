@@ -2,21 +2,14 @@ package snowman
 
 import (
 	"fmt"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 func defaultSettings() Settings {
-	channels := []Channel{}
-	if runtimeGOOS == "android" {
-		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
-		if prefix == "" {
-			prefix = "/data/data/com.termux/files/usr"
-		}
-		channels = append(channels, Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main", Keyring: filepath.Join(prefix, "share", "termux-keyring")})
-	}
-	return Settings{Channels: channels, Enabled: []string{}}
+	return settingsformat.DefaultSettings()
 }
 
 func cloneSettings(settings Settings) Settings {

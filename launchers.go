@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,17 +12,7 @@ import (
 )
 
 func profileLauncherPath(paths AppPaths, profile, generation, command string) (string, error) {
-	if _, err := profileFilename(strings.TrimSuffix(profile, ".toml")); err != nil || !strings.HasSuffix(profile, ".toml") {
-		return "", appError("invalid_config", "invalid launcher profile")
-	}
-	if !profilefiles.ValidID(generation) || command == "" || filepath.Base(command) != command || strings.ContainsAny(command, `/\\`) || command == "." || command == ".." {
-		return "", appError("invalid_config", "invalid profile launcher path")
-	}
-	dir := filepath.Join(paths.Profiles, strings.TrimSuffix(profile, ".toml"), "launchers", generation)
-	if !pathWithin(paths.Profiles, filepath.Join(dir, command)) {
-		return "", appError("invalid_config", "profile launcher is outside profiles")
-	}
-	return filepath.Join(dir, command), nil
+	return profilefiles.LauncherPath(paths.Profiles, profile, generation, command)
 }
 
 func shellQuote(value string) string {
@@ -83,13 +74,13 @@ func launcherContent(executable string, libraryDirs []string) []byte {
 	return []byte(content)
 }
 
-func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]transactionFileChange, error) {
+func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]transaction.FileChange, error) {
 	if settings.GenerationID == "" {
 		return nil, nil
 	}
 	packages := store.PackagesForProfile(db, settings.ProfileName)
 	libraries := packageRuntimeLibraries(paths, packages)
-	changes := []transactionFileChange{}
+	changes := []transaction.FileChange{}
 	for _, spec := range settings.Enabled {
 		name, version, err := parseStoredPackageVersion(spec)
 		if err != nil {
@@ -113,7 +104,7 @@ func profileLauncherChanges(paths AppPaths, db Database, settings Settings) ([]t
 				return nil, wrapAppError("invalid_config", "unsafe profile launcher path", err)
 			}
 			executable := filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean))
-			change, err := captureTransactionFileChange(path, launcherContent(executable, libraries), 0o755, false)
+			change, err := transaction.CaptureFileChange(path, launcherContent(executable, libraries), 0o755, false)
 			if err != nil {
 				return nil, wrapAppError("io_error", "prepare profile command launcher", err)
 			}
@@ -151,7 +142,7 @@ func ensureProfileLaunchers(paths AppPaths, db Database, settings Settings) erro
 }
 
 func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) error {
-	desired, err := packageLinkMap(paths, db, settings)
+	desired, err := transaction.PackageLinkMap(paths, db, settings)
 	if err != nil {
 		return err
 	}
@@ -198,18 +189,18 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 			if linkErr != nil {
 				return linkErr
 			}
-			if !filepath.IsAbs(oldTarget) || !managedCommandTargetWithLegacy(paths, "", oldTarget) {
+			if !filepath.IsAbs(oldTarget) || !transaction.ManagedCommandTargetWithLegacy(paths, "", oldTarget) {
 				continue
 			}
 			if target := desired[entry.Name()]; target != "" {
 				if err := ensureDirectory(paths.Bin, 0o755); err != nil {
 					return err
 				}
-				current, readErr := readLink(filepath.Join(paths.Bin, entry.Name()))
+				current, readErr := transaction.ReadLink(filepath.Join(paths.Bin, entry.Name()))
 				if readErr != nil {
 					return readErr
 				}
-				if current != "" && current != target && !managedCommandTargetWithLegacy(paths, "", current) {
+				if current != "" && current != target && !transaction.ManagedCommandTargetWithLegacy(paths, "", current) {
 					return appError("binary_conflict", entry.Name())
 				}
 				if current != target {
@@ -230,7 +221,7 @@ func migrateLegacyCommandLinks(paths AppPaths, db Database, settings Settings) e
 }
 
 func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error {
-	desired, err := packageLinkMap(paths, db, settings)
+	desired, err := transaction.PackageLinkMap(paths, db, settings)
 	if err != nil {
 		return err
 	}
@@ -266,7 +257,7 @@ func reconcileCommandLinks(paths AppPaths, db Database, settings Settings) error
 		if linkErr != nil {
 			return linkErr
 		}
-		if !filepath.IsAbs(current) || !managedCommandTargetWithLegacy(paths, "", current) {
+		if !filepath.IsAbs(current) || !transaction.ManagedCommandTargetWithLegacy(paths, "", current) {
 			if wanted != "" {
 				return appError("binary_conflict", entry.Name())
 			}

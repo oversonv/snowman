@@ -3,8 +3,8 @@ package snowman
 import (
 	"fmt"
 	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	"github.com/oversonv/snowman/internal/store"
-	toml "github.com/oversonv/snowman/internal/toml"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,7 +120,7 @@ func loadProfileSettings(paths AppPaths, filename string) (Settings, error) {
 	}
 	warnConflictingProfilePackages(filename, enabled)
 	settings := Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}
-	settings.GenerationID, err = readCurrentGeneration(paths, filename)
+	settings.GenerationID, err = profilefiles.ReadCurrent(paths.Profiles, filename)
 	if err != nil {
 		return Settings{}, err
 	}
@@ -193,32 +193,11 @@ func warnConflictingProfilePackages(profile string, enabled []string) {
 }
 
 func parseProfileTOML(input string) ([]string, error) {
-	doc, err := toml.Parse(input)
-	if err != nil {
-		return nil, err
-	}
-	if err := tomlRejectUnknownKeys(doc, "profile"); err != nil {
-		return nil, err
-	}
-	profile, ok := doc["profile"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("profile.enabled must be a TOML array")
-	}
-	if err := tomlRejectUnknownKeys(profile, "enabled"); err != nil {
-		return nil, err
-	}
-	enabled, ok := tomlStringArray(profile["enabled"])
-	if !ok {
-		return nil, fmt.Errorf("profile.enabled must be a TOML array")
-	}
-	return enabled, nil
+	return settingsformat.ParseProfileTOML(input)
 }
 
 func encodeProfileTOML(enabled []string) string {
-	if enabled == nil {
-		enabled = []string{}
-	}
-	return "[profile]\nenabled = " + toml.QuoteArray(enabled) + "\n"
+	return settingsformat.EncodeProfileTOML(enabled)
 }
 
 func writeProfile(paths AppPaths, filename string, enabled []string) error {
@@ -273,44 +252,6 @@ func newestProfile(paths AppPaths, filenames []string) string {
 		}
 	}
 	return newest
-}
-
-func tomlRejectUnknownKeys(values map[string]any, allowed ...string) error {
-	known := make(map[string]bool, len(allowed))
-	for _, key := range allowed {
-		known[key] = true
-	}
-	for key := range values {
-		if !known[key] {
-			return fmt.Errorf("unknown TOML field %q", key)
-		}
-	}
-	return nil
-}
-
-func tomlString(values map[string]any, key string) (string, bool) {
-	value, exists := values[key]
-	if !exists {
-		return "", false
-	}
-	text, ok := value.(string)
-	return text, ok
-}
-
-func tomlStringArray(value any) ([]string, bool) {
-	items, ok := value.([]any)
-	if !ok {
-		return nil, false
-	}
-	result := make([]string, len(items))
-	for i, item := range items {
-		text, ok := item.(string)
-		if !ok {
-			return nil, false
-		}
-		result[i] = text
-	}
-	return result, true
 }
 
 func sortStrings(values []string) { sort.Strings(values) }

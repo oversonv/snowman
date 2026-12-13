@@ -11,6 +11,7 @@ import (
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -605,12 +606,12 @@ func TestTransactionRollbackBeforeInstallMovePreservesExistingDirectory(t *testi
 	if err := os.WriteFile(filepath.Join(destination, "old-file"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	journal := transactionJournal{
+	journal := transaction.Journal{
 		State:     "prepared",
 		StageRoot: stageRoot,
-		Moves:     []transactionMove{{Kind: "install", Source: source, Destination: destination}},
+		Moves:     []transaction.Move{{Kind: "install", Source: source, Destination: destination}},
 	}
-	if err := rollbackTransaction(paths, journal); err != nil {
+	if err := transaction.Rollback(paths, journal); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(destination, "old-file")); err != nil {
@@ -761,14 +762,14 @@ func TestLegacyChannelsMigrationDoesNotOverwriteCorruptFile(t *testing.T) {
 
 func TestTransactionJournalRejectsPathsOutsideHomeStore(t *testing.T) {
 	paths := pathsForHome(t.TempDir())
-	journal := transactionJournal{
+	journal := transaction.Journal{
 		State:     "prepared",
 		StageRoot: filepath.Join(paths.Staging, "txn-test"),
-		Moves: []transactionMove{{
+		Moves: []transaction.Move{{
 			Kind: "remove", Source: filepath.Join(paths.Root, "important"), Destination: filepath.Join(paths.Staging, "txn-test", "old", "important"),
 		}},
 	}
-	if err := validateTransactionJournal(paths, journal); err == nil {
+	if err := transaction.ValidateJournal(paths, journal); err == nil {
 		t.Fatal("transaction journal must not move paths outside the store")
 	}
 }
@@ -784,12 +785,12 @@ func TestTransactionRollbackRestoresRemovedPackage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(backup, "package.toml"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	journal := transactionJournal{
+	journal := transaction.Journal{
 		State:     "prepared",
 		StageRoot: stageRoot,
-		Moves:     []transactionMove{{Kind: "remove", Source: source, Destination: backup}},
+		Moves:     []transaction.Move{{Kind: "remove", Source: source, Destination: backup}},
 	}
-	if err := rollbackTransaction(paths, journal); err != nil {
+	if err := transaction.Rollback(paths, journal); err != nil {
 		t.Fatal(err)
 	}
 	if content, err := os.ReadFile(filepath.Join(source, "package.toml")); err != nil || string(content) != "old" {
@@ -1106,7 +1107,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	if !oldArtifactFound {
 		t.Fatal("installing Python 3.15.2 removed Python 3.14.0 from the store database")
 	}
-	manifestPath, err := generationPath(paths, current.ProfileName, oldGeneration)
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, current.ProfileName, oldGeneration)
 	if err != nil {
 		t.Fatalf("resolve previous generation path: %v", err)
 	}
@@ -1573,7 +1574,7 @@ func TestTransactionRollbackRestoresSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal := transactionJournal{
+	journal := transaction.Journal{
 		State:           "prepared",
 		StageRoot:       stageRoot,
 		SettingsChanged: true,
@@ -1587,7 +1588,7 @@ func TestTransactionRollbackRestoresSettings(t *testing.T) {
 	if err := atomicWriteFile(paths.Settings, journal.SettingsContent, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverTransaction(paths); err != nil {
+	if err := transaction.Recover(paths); err != nil {
 		t.Fatalf("transaction recovery failed: %v", err)
 	}
 	actual, err := loadSettings(paths)

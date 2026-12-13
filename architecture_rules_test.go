@@ -26,7 +26,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	functions := map[string]string{
 		"cli.go":         read("cli.go"),
 		"plan.go":        read("plan.go"),
-		"transaction.go": read("transaction.go"),
+		"transaction.go": read("internal/transaction/transaction.go"),
 		"database.go":    read("internal/store/database.go"),
 		"aptRepository":  read("internal/repository/apt/repository.go"),
 	}
@@ -37,7 +37,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	if body := architectureFunction(functions["plan.go"], "resolvePackage"); strings.Contains(body, "dependencyErr.Error()") && strings.Contains(body, `appError("dependency_not_found"`) {
 		detected["P3-03-1"] = true
 	}
-	if body := architectureFunction(functions["transaction.go"], "applyTransactionObserved"); strings.Contains(body, `fmt.Errorf("%v; rollback failed: %w", cause, rollbackErr)`) {
+	if body := architectureFunction(functions["transaction.go"], "ApplyObserved"); strings.Contains(body, `fmt.Errorf("%v; rollback failed: %w", cause, rollbackErr)`) {
 		detected["P3-08-1"] = true
 	}
 	if body := architectureFunction(functions["database.go"], "LoadDatabase"); strings.Contains(body, "json.Unmarshal(raw, &legacy)") && strings.Contains(body, "db = EmptyDatabase()") && !strings.Contains(body, `strings.TrimSpace(string(raw)) == "null"`) {
@@ -179,8 +179,7 @@ func TestArchitectureLayerBoundaries(t *testing.T) {
 		"inspect.go",
 		"maintenance.go",
 		"internal/store/database.go",
-		"transaction.go",
-		"generation.go",
+		"internal/transaction/transaction.go",
 		"launchers.go",
 	}
 	for _, path := range domainFiles {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"path/filepath"
 	"strings"
@@ -581,7 +582,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 	activeGeneration := ""
 	if newSettings.ProfileName != "" {
 		var generationErr error
-		activeGeneration, generationErr = readCurrentGeneration(paths, newSettings.ProfileName)
+		activeGeneration, generationErr = profilefiles.ReadCurrent(paths.Profiles, newSettings.ProfileName)
 		if generationErr != nil {
 			return generationErr
 		}
@@ -622,7 +623,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		plan.Opts.OnInstallStart(len(keys))
 		plan.Opts.OnInstallProgress(0, len(keys))
 	}
-	moves := []transactionMove{}
+	moves := []transaction.Move{}
 	for idx, key := range keys {
 		a := plan.Artifacts[key]
 		dir := store.PackageDirectory(a.Hash, a.Manifest.Name, a.Manifest.Version)
@@ -641,13 +642,13 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		if needsExtract {
 			if _, statErr := os.Lstat(final); statErr == nil {
 				backup := filepath.Join(stageRoot, "old", dir)
-				moves = append(moves, transactionMove{Kind: "remove", Source: final, Destination: backup})
+				moves = append(moves, transaction.Move{Kind: "remove", Source: final, Destination: backup})
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
 			if _, err := store.ExtractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
 				return appError("invalid_package", err.Error())
 			}
-			moves = append(moves, transactionMove{Kind: "install", Source: stage, Destination: final})
+			moves = append(moves, transaction.Move{Kind: "install", Source: stage, Destination: final})
 		}
 		pkg := installedPackageFromArtifact(a)
 		newDB.Artifacts[dir] = pkg
@@ -696,25 +697,25 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 				delete(newDB.LegacyPackages, key)
 			}
 		}
-		moves = append(moves, transactionMove{Kind: "remove", Source: filepath.Join(paths.Store, dir), Destination: filepath.Join(stageRoot, "old", dir)})
+		moves = append(moves, transaction.Move{Kind: "remove", Source: filepath.Join(paths.Store, dir), Destination: filepath.Join(stageRoot, "old", dir)})
 	}
 	profileDB := Database{Packages: store.PackagesForProfile(newDB, newSettings.ProfileName)}
 	if err := validateInstalledDependencies(profileDB); err != nil {
 		return err
 	}
-	fileChanges := []transactionFileChange{}
+	fileChanges := []transaction.FileChange{}
 	if plan.ActivateGeneration != "" {
 		newSettings.GenerationID = plan.ActivateGeneration
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = plan.ActivateGeneration
 		}
-		pointerChange, changeErr := generationPointerChange(paths, newSettings.ProfileName, plan.ActivateGeneration)
+		pointerChange, changeErr := transaction.GenerationPointerChange(paths, newSettings.ProfileName, plan.ActivateGeneration)
 		if changeErr != nil {
 			return changeErr
 		}
 		fileChanges = append(fileChanges, pointerChange)
 	} else if newSettings.ProfileName != "" && (profileChanged || closureChanged || frozenChanged) {
-		generation, generationErr := newProfileGeneration(newSettings.ProfileName, newSettings, newDB)
+		generation, generationErr := profilefiles.NewGeneration(newSettings.Enabled, newDB.ProfileClosures[newSettings.ProfileName], newDB.ProfileFrozen[newSettings.ProfileName], newSettings.ProfileName)
 		if generationErr != nil {
 			return generationErr
 		}
@@ -722,11 +723,11 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = generation.ID
 		}
-		manifestChange, changeErr := generationManifestChange(paths, generation)
+		manifestChange, changeErr := transaction.GenerationManifestChange(paths, generation)
 		if changeErr != nil {
 			return changeErr
 		}
-		pointerChange, changeErr := generationPointerChange(paths, newSettings.ProfileName, generation.ID)
+		pointerChange, changeErr := transaction.GenerationPointerChange(paths, newSettings.ProfileName, generation.ID)
 		if changeErr != nil {
 			return changeErr
 		}
@@ -737,17 +738,17 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		return launcherErr
 	}
 	fileChanges = append(fileChanges, launcherChanges...)
-	links, err := buildLinkChanges(paths, oldDB, newDB, oldActive, newActive)
+	links, err := transaction.BuildLinkChanges(paths, oldDB, newDB, oldActive, newActive)
 	if err != nil {
 		return err
 	}
-	exists, backup, err := databaseBackup(paths.Database)
+	exists, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		return appError("io_error", err.Error())
 	}
-	journal := transactionJournal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Moves: moves, Links: links, Files: fileChanges}
+	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Moves: moves, Links: links, Files: fileChanges}
 	if profileChanged {
-		profileExisted, profileBackup, profileErr := databaseBackup(newSettings.ProfilePath)
+		profileExisted, profileBackup, profileErr := transaction.DatabaseBackup(newSettings.ProfilePath)
 		if profileErr != nil {
 			return appError("io_error", profileErr.Error())
 		}
@@ -758,7 +759,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		journal.ProfileContent = []byte(encodeProfileTOML(newSettings.Enabled))
 	}
 	if loadedChanged {
-		currentExisted, currentBackup, currentErr := databaseBackup(paths.CurrentProfile)
+		currentExisted, currentBackup, currentErr := transaction.DatabaseBackup(paths.CurrentProfile)
 		if currentErr != nil {
 			return appError("io_error", currentErr.Error())
 		}
@@ -771,7 +772,7 @@ func commitPackagePlan(paths AppPaths, db Database, plan *packagePlan, oldSettin
 		return err
 	}
 	cleanupStage = false
-	if err := applyTransaction(paths, journal, newDB); err != nil {
+	if err := transaction.Apply(paths, journal, newDB); err != nil {
 		return appError("transaction_failed", err.Error())
 	}
 	return nil

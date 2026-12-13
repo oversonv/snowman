@@ -1,0 +1,66 @@
+package profilefiles
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/oversonv/snowman/internal/domain"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
+)
+
+// NewGeneration builds a frozen profile generation snapshot for profile
+// (a profile filename such as "default.toml"), copying enabled, closure
+// and frozen.
+func NewGeneration(enabled []string, closure, frozen map[string]string, profile string) (domain.ProfileGeneration, error) {
+	name := strings.TrimSuffix(profile, ".toml")
+	filename, err := Filename(name)
+	if err != nil {
+		return domain.ProfileGeneration{}, err
+	}
+	if filename != profile {
+		return domain.ProfileGeneration{}, apperrors.New("invalid_config", "profile generation owner does not match its settings")
+	}
+	now := time.Now().UTC()
+	closureCopy := map[string]string{}
+	for name, artifactID := range closure {
+		closureCopy[name] = artifactID
+	}
+	frozenCopy := map[string]string{}
+	for name, version := range frozen {
+		frozenCopy[name] = version
+	}
+	generation := domain.ProfileGeneration{
+		SchemaVersion: SchemaVersion,
+		ID:            fmt.Sprintf("%x", now.UnixNano()),
+		Profile:       profile,
+		CreatedAt:     now,
+		Enabled:       append([]string{}, enabled...),
+		Closure:       closureCopy,
+		Frozen:        frozenCopy,
+	}
+	digest, err := Digest(generation)
+	if err != nil {
+		return domain.ProfileGeneration{}, err
+	}
+	generation.Digest = digest
+	return generation, nil
+}
+
+// LauncherPath returns the path of a profile launcher script inside
+// profilesDir for profile (a profile filename), generation ID and command.
+func LauncherPath(profilesDir, profile, generation, command string) (string, error) {
+	if _, err := Filename(strings.TrimSuffix(profile, ".toml")); err != nil || !strings.HasSuffix(profile, ".toml") {
+		return "", apperrors.New("invalid_config", "invalid launcher profile")
+	}
+	if !ValidID(generation) || command == "" || filepath.Base(command) != command || strings.ContainsAny(command, `/\`) || command == "." || command == ".." {
+		return "", apperrors.New("invalid_config", "invalid profile launcher path")
+	}
+	dir := filepath.Join(profilesDir, strings.TrimSuffix(profile, ".toml"), "launchers", generation)
+	if !platform.PathWithin(profilesDir, filepath.Join(dir, command)) {
+		return "", apperrors.New("invalid_config", "profile launcher is outside profiles")
+	}
+	return filepath.Join(dir, command), nil
+}

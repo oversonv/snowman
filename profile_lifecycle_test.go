@@ -38,7 +38,7 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 		t.Fatalf("load work settings: %v", err)
 	}
 	for index := 0; index < 3; index++ {
-		generation, err := newProfileGeneration("work.toml", profileSettings, db)
+		generation, err := profilefiles.NewGeneration(profileSettings.Enabled, db.ProfileClosures["work.toml"], db.ProfileFrozen["work.toml"], "work.toml")
 		if err != nil {
 			t.Fatalf("create generation fixture %d: %v", index, err)
 		}
@@ -52,7 +52,7 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode generation fixture %d: %v", index, err)
 		}
-		path, err := generationPath(paths, "work.toml", generation.ID)
+		path, err := profilefiles.ManifestPath(paths.Profiles, "work.toml", generation.ID)
 		if err != nil {
 			t.Fatalf("resolve generation fixture path: %v", err)
 		}

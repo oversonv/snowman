@@ -33,11 +33,11 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 	db := store.EmptyDatabase()
 	db.Artifacts[demo.Dir], db.Artifacts[tool.Dir] = demo, tool
 	db.ProfileClosures[settings.ProfileName] = map[string]string{"demo": demo.Dir, "tool": tool.Dir}
-	generation, err := newProfileGeneration(settings.ProfileName, settings, db)
+	generation, err := profilefiles.NewGeneration(settings.Enabled, db.ProfileClosures[settings.ProfileName], db.ProfileFrozen[settings.ProfileName], settings.ProfileName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	generationPath, err := generationPath(paths, settings.ProfileName, generation.ID)
+	generationPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, generation.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package snowman
 import (
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"path/filepath"
 	"sort"
@@ -35,19 +36,19 @@ func installProfile(paths AppPaths, name string) error {
 	newDB.ProfileClosures[filename] = map[string]string{}
 	newDB.ProfileFrozen[filename] = map[string]string{}
 	settings := Settings{Enabled: []string{}, ProfileName: filename, ProfilePath: path}
-	generation, err := newProfileGeneration(filename, settings, newDB)
+	generation, err := profilefiles.NewGeneration(settings.Enabled, newDB.ProfileClosures[filename], newDB.ProfileFrozen[filename], filename)
 	if err != nil {
 		return err
 	}
-	profileChange, err := captureTransactionFileChange(path, []byte(encodeProfileTOML(nil)), 0o644, false)
+	profileChange, err := transaction.CaptureFileChange(path, []byte(encodeProfileTOML(nil)), 0o644, false)
 	if err != nil {
 		return err
 	}
-	manifestChange, err := generationManifestChange(paths, generation)
+	manifestChange, err := transaction.GenerationManifestChange(paths, generation)
 	if err != nil {
 		return err
 	}
-	pointerChange, err := generationPointerChange(paths, filename, generation.ID)
+	pointerChange, err := transaction.GenerationPointerChange(paths, filename, generation.ID)
 	if err != nil {
 		return err
 	}
@@ -58,13 +59,13 @@ func installProfile(paths AppPaths, name string) error {
 	if err != nil {
 		return wrapAppError("io_error", "prepare profile creation transaction", err)
 	}
-	existed, backup, err := databaseBackup(paths.Database)
+	existed, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		_ = os.RemoveAll(stageRoot)
 		return wrapAppError("io_error", "save profile creation recovery data", err)
 	}
-	journal := transactionJournal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: []transactionFileChange{profileChange, manifestChange, pointerChange}}
-	if err := applyTransaction(paths, journal, newDB); err != nil {
+	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: []transaction.FileChange{profileChange, manifestChange, pointerChange}}
+	if err := transaction.Apply(paths, journal, newDB); err != nil {
 		return wrapAppError("transaction_failed", "create profile", err)
 	}
 	return nil
@@ -176,11 +177,11 @@ func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, s
 	if !profileInfo.Mode().IsRegular() {
 		return nil, "", appError("invalid_config", "profile must be a regular file")
 	}
-	dir, err := generationDirectory(paths, filename)
+	dir, err := profilefiles.Directory(paths.Profiles, filename)
 	if err != nil {
 		return nil, "", err
 	}
-	current, err := readCurrentGeneration(paths, filename)
+	current, err := profilefiles.ReadCurrent(paths.Profiles, filename)
 	if err != nil {
 		return nil, "", err
 	}
@@ -200,7 +201,7 @@ func listProfileGenerations(paths AppPaths, name string) ([]ProfileGeneration, s
 			return nil, "", appError("invalid_database", "generation directory contains a non-regular manifest")
 		}
 		id := strings.TrimSuffix(entry.Name(), ".json")
-		manifestPath, err := generationPath(paths, filename, id)
+		manifestPath, err := profilefiles.ManifestPath(paths.Profiles, filename, id)
 		if err != nil {
 			return nil, "", err
 		}
@@ -274,16 +275,16 @@ func pruneProfileGenerations(paths AppPaths, name string, keep int) (int, error)
 	for i := len(generations) - 1; i >= 0 && len(retain) < keep; i-- {
 		retain[generations[i].ID] = true
 	}
-	changes := []transactionFileChange{}
+	changes := []transaction.FileChange{}
 	for _, generation := range generations {
 		if retain[generation.ID] {
 			continue
 		}
-		path, err := generationPath(paths, generation.Profile, generation.ID)
+		path, err := profilefiles.ManifestPath(paths.Profiles, generation.Profile, generation.ID)
 		if err != nil {
 			return 0, err
 		}
-		change, err := captureTransactionFileChange(path, nil, 0o644, true)
+		change, err := transaction.CaptureFileChange(path, nil, 0o644, true)
 		if err != nil {
 			return 0, wrapAppError("io_error", "prepare profile history cleanup", err)
 		}
@@ -304,13 +305,13 @@ func pruneProfileGenerations(paths AppPaths, name string, keep int) (int, error)
 		_ = os.RemoveAll(stageRoot)
 		return 0, err
 	}
-	existed, backup, err := databaseBackup(paths.Database)
+	existed, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		_ = os.RemoveAll(stageRoot)
 		return 0, err
 	}
-	journal := transactionJournal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: changes}
-	if err := applyTransaction(paths, journal, db); err != nil {
+	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: changes}
+	if err := transaction.Apply(paths, journal, db); err != nil {
 		return 0, wrapAppError("transaction_failed", "prune profile history", err)
 	}
 	return len(changes), nil
@@ -332,7 +333,7 @@ func rollbackProfileWithPlan(paths AppPaths, name, id string, onPlan func([]Pack
 	if err != nil {
 		return err
 	}
-	manifestPath, err := generationPath(paths, filename, id)
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, filename, id)
 	if err != nil {
 		return err
 	}
@@ -471,7 +472,7 @@ func removeProfile(paths AppPaths, name string) error {
 	newDB := store.CloneDatabase(db)
 	delete(newDB.ProfileClosures, filename)
 	delete(newDB.ProfileFrozen, filename)
-	links, err := buildLinkChanges(paths, db, newDB, active, next)
+	links, err := transaction.BuildLinkChanges(paths, db, newDB, active, next)
 	if err != nil {
 		return err
 	}
@@ -483,15 +484,15 @@ func removeProfile(paths AppPaths, name string) error {
 		return wrapAppError("io_error", "prepare profile removal transaction", err)
 	}
 	cleanupStage := func() { _ = os.RemoveAll(stageRoot) }
-	files := make([]transactionFileChange, 0, 5)
-	profileChange, err := captureTransactionFileChange(path, nil, 0o644, true)
+	files := make([]transaction.FileChange, 0, 5)
+	profileChange, err := transaction.CaptureFileChange(path, nil, 0o644, true)
 	if err != nil {
 		cleanupStage()
 		return err
 	}
 	files = append(files, profileChange)
 
-	generationDir, err := generationDirectory(paths, filename)
+	generationDir, err := profilefiles.Directory(paths.Profiles, filename)
 	if err != nil {
 		cleanupStage()
 		return err
@@ -502,7 +503,7 @@ func removeProfile(paths AppPaths, name string) error {
 				cleanupStage()
 				return appError("invalid_database", "profile generation directory contains an unsupported entry")
 			}
-			change, changeErr := captureTransactionFileChange(filepath.Join(generationDir, entry.Name()), nil, 0o644, true)
+			change, changeErr := transaction.CaptureFileChange(filepath.Join(generationDir, entry.Name()), nil, 0o644, true)
 			if changeErr != nil {
 				cleanupStage()
 				return changeErr
@@ -513,8 +514,8 @@ func removeProfile(paths AppPaths, name string) error {
 		cleanupStage()
 		return wrapAppError("io_error", "list profile generation files", readErr)
 	}
-	if pointer, pointerErr := generationPointerPath(paths, filename); pointerErr == nil {
-		change, changeErr := captureTransactionFileChange(pointer, nil, 0o600, true)
+	if pointer, pointerErr := profilefiles.PointerPath(paths.Profiles, filename); pointerErr == nil {
+		change, changeErr := transaction.CaptureFileChange(pointer, nil, 0o600, true)
 		if changeErr != nil {
 			cleanupStage()
 			return changeErr
@@ -525,14 +526,14 @@ func removeProfile(paths AppPaths, name string) error {
 		return pointerErr
 	}
 	if newDefault == "" {
-		change, changeErr := captureTransactionFileChange(paths.ProfilesLock, nil, 0o600, true)
+		change, changeErr := transaction.CaptureFileChange(paths.ProfilesLock, nil, 0o600, true)
 		if changeErr != nil {
 			cleanupStage()
 			return changeErr
 		}
 		files = append(files, change)
 	} else {
-		change, changeErr := captureTransactionFileChange(paths.ProfilesLock, []byte(newDefault+"\n"), 0o600, false)
+		change, changeErr := transaction.CaptureFileChange(paths.ProfilesLock, []byte(newDefault+"\n"), 0o600, false)
 		if changeErr != nil {
 			cleanupStage()
 			return changeErr
@@ -540,27 +541,27 @@ func removeProfile(paths AppPaths, name string) error {
 		files = append(files, change)
 	}
 	if newCurrent == "" {
-		change, changeErr := captureTransactionFileChange(paths.CurrentProfile, nil, 0o600, true)
+		change, changeErr := transaction.CaptureFileChange(paths.CurrentProfile, nil, 0o600, true)
 		if changeErr != nil {
 			cleanupStage()
 			return changeErr
 		}
 		files = append(files, change)
 	} else if currentProfile == filename {
-		change, changeErr := captureTransactionFileChange(paths.CurrentProfile, []byte(newCurrent+"\n"), 0o600, false)
+		change, changeErr := transaction.CaptureFileChange(paths.CurrentProfile, []byte(newCurrent+"\n"), 0o600, false)
 		if changeErr != nil {
 			cleanupStage()
 			return changeErr
 		}
 		files = append(files, change)
 	}
-	exists, backup, err := databaseBackup(paths.Database)
+	exists, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		cleanupStage()
 		return wrapAppError("io_error", "save profile removal recovery data", err)
 	}
-	journal := transactionJournal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Links: links, Files: files}
-	if err := applyTransaction(paths, journal, newDB); err != nil {
+	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Links: links, Files: files}
+	if err := transaction.Apply(paths, journal, newDB); err != nil {
 		return wrapAppError("transaction_failed", "remove profile", err)
 	}
 	_ = os.Remove(generationDir)

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
 	"net/http"
 	"net/http/httptest"
@@ -587,7 +588,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if len(profile.Enabled) != 1 || profile.Enabled[0] != "demo#1.0.0" {
 		t.Fatalf("rollback did not restore version 1 declaration: %#v", profile.Enabled)
 	}
-	activeGeneration, err := readCurrentGeneration(paths, profile.ProfileName)
+	activeGeneration, err := profilefiles.ReadCurrent(paths.Profiles, profile.ProfileName)
 	if err != nil || activeGeneration != previousGeneration {
 		t.Fatalf("rollback active generation = %q, want %q: %v", activeGeneration, previousGeneration, err)
 	}
