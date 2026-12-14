@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -97,7 +98,25 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
-	return domain.PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
+	artifact := domain.PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
+	if len(storeRaw) > 16<<20 {
+		tmpFile, err := os.CreateTemp("", "snowman-artifact-*.zip")
+		if err != nil {
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		if _, err := tmpFile.Write(storeRaw); err != nil {
+			tmpFile.Close()
+			os.Remove(tmpFile.Name())
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		if err := tmpFile.Close(); err != nil {
+			os.Remove(tmpFile.Name())
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		artifact.Raw = nil
+		artifact.RawPath = tmpFile.Name()
+	}
+	return artifact, nil
 }
 
 func packagePayloadSize(raw []byte) (int64, error) {

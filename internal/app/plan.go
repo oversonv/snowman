@@ -415,7 +415,7 @@ func downloadPendingPackages(plan *PackagePlan) error {
 				})
 				if downloadErr == nil && plan.Opts.OnDownloadProgress != nil {
 					if lastTotal <= 0 {
-						lastTotal = int64(len(resolved.Raw))
+						lastTotal = artifactTotalSize(resolved)
 					}
 					plan.Opts.OnDownloadProgress(item.Name, lastTotal, lastTotal)
 				}
@@ -651,11 +651,20 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 				moves = append(moves, transaction.Move{Kind: "remove", Source: final, Destination: backup})
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
-			if err := store.ExtractMaintainerScripts(plan.Opts.context(), a.Raw, stage); err != nil {
+			rawBytes := a.Raw
+			if a.RawPath != "" {
+				loaded, loadErr := os.ReadFile(a.RawPath)
+				if loadErr != nil {
+					return apperrors.New("io_error", loadErr.Error())
+				}
+				rawBytes = loaded
+				defer os.Remove(a.RawPath)
+			}
+			if err := store.ExtractMaintainerScripts(plan.Opts.context(), rawBytes, stage); err != nil {
 				return apperrors.New("invalid_package", err.Error())
 			}
 			runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
-			if _, err := store.ExtractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
+			if _, err := store.ExtractPackageArchive(plan.Opts.context(), rawBytes, stage, a.Manifest); err != nil {
 				return apperrors.New("invalid_package", err.Error())
 			}
 			runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "postinst", "configure")
@@ -855,4 +864,16 @@ func SystemPackageVersion(name string) (string, bool) {
 		return "", false
 	}
 	return v, true
+}
+
+func artifactTotalSize(artifact domain.PackageArtifact) int64 {
+	if artifact.Raw != nil {
+		return int64(len(artifact.Raw))
+	}
+	if artifact.RawPath != "" {
+		if info, err := os.Stat(artifact.RawPath); err == nil {
+			return info.Size()
+		}
+	}
+	return 0
 }

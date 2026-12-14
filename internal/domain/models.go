@@ -38,6 +38,7 @@ type PackageManifest struct {
 type PackageArtifact struct {
 	Manifest      PackageManifest
 	Raw           []byte
+	RawPath       string
 	Hash          string
 	ManifestHash  string
 	ChecksumsHash string

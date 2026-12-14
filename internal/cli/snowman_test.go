@@ -408,14 +408,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.3.4" || metadata.Status != "release" || metadata.Data != "2026-12-13" {
+	if metadata.Name != "snowman" || metadata.Version != "1.3.5" || metadata.Status != "release" || metadata.Data != "2026-12-13" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.3.4\nstatus: release\ndata: 2026-12-13\n"
+	want := "name: snowman\nversion: 1.3.5\nstatus: release\ndata: 2026-12-13\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
