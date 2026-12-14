@@ -324,7 +324,7 @@ func inspectPackageZip(ctx context.Context, reader *zip.Reader) (domain.PackageM
 	return manifest, fileNames, nil
 }
 
-func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination string) error {
+func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination string, manifest domain.PackageManifest) error {
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
@@ -336,23 +336,30 @@ func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination strin
 	if err != nil {
 		return err
 	}
-	return extractMaintainerScriptsZip(reader, destination)
+	return extractMaintainerScriptsZip(reader, destination, manifest)
 }
 
 // ExtractMaintainerScriptsAt is ExtractMaintainerScripts for a file-backed zip.
-func ExtractMaintainerScriptsAt(ctx context.Context, r io.ReaderAt, size int64, destination string) error {
+func ExtractMaintainerScriptsAt(ctx context.Context, r io.ReaderAt, size int64, destination string, manifest domain.PackageManifest) error {
 	reader, err := zip.NewReader(r, size)
 	if err != nil {
 		return err
 	}
-	return extractMaintainerScriptsZip(reader, destination)
+	return extractMaintainerScriptsZip(reader, destination, manifest)
 }
 
-func extractMaintainerScriptsZip(reader *zip.Reader, destination string) error {
+func extractMaintainerScriptsZip(reader *zip.Reader, destination string, manifest domain.PackageManifest) error {
+	allowedScripts := map[string]bool{}
+	for _, script := range manifest.MaintainerScripts {
+		allowedScripts[script] = true
+	}
 	for _, f := range reader.File {
 		name := filepath.ToSlash(f.Name)
 		if !strings.HasPrefix(name, "maintainer/") || f.FileInfo().IsDir() {
 			continue
+		}
+		if !allowedScripts[path.Base(name)] {
+			return fmt.Errorf("unexpected maintainer archive member %q", name)
 		}
 		content, err := readZipFileLimit(f, 256<<10)
 		if err != nil {

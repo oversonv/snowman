@@ -697,14 +697,14 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 					if statErr != nil {
 						return statErr
 					}
-					if err := store.ExtractMaintainerScriptsAt(plan.Opts.context(), f, info.Size(), stage); err != nil {
+					if err := store.ExtractMaintainerScriptsAt(plan.Opts.context(), f, info.Size(), stage, a.Manifest); err != nil {
 						return err
 					}
 					runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
 					_, err := store.ExtractPackageArchiveAt(plan.Opts.context(), f, info.Size(), stage, a.Manifest)
 					return err
 				}
-				if err := store.ExtractMaintainerScripts(plan.Opts.context(), a.Raw, stage); err != nil {
+				if err := store.ExtractMaintainerScripts(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
 					return err
 				}
 				runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")

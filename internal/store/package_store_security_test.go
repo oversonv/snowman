@@ -110,6 +110,44 @@ func TestExtractPackageArchiveRejectsUndeclaredMaintainerScriptVER02(t *testing.
 	}
 }
 
+// The pre-extraction helper (used by the install flow to stage scripts
+// before ExtractPackageArchive runs preinst) must enforce the same
+// manifest allowlist itself: an undeclared maintainer/postinst must be
+// rejected and not written, while a declared script still extracts.
+func TestExtractMaintainerScriptsRejectsUndeclaredMaintainerScript(t *testing.T) {
+	archive := buildVER02Archive(t)
+	undeclared := domain.PackageManifest{
+		Name: "evil", Version: "1.0.0", Platform: "all", Architecture: "all",
+		MaintainerScripts: []string{"preinst"},
+	}
+	dest := filepath.Join(t.TempDir(), "pkg")
+	if err := ExtractMaintainerScripts(context.Background(), archive, dest, undeclared); err == nil {
+		t.Fatal("ExtractMaintainerScripts succeeded; want error rejecting undeclared maintainer script postinst")
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "maintainer", "postinst")); !os.IsNotExist(err) {
+		t.Fatalf("undeclared maintainer/postinst exists (stat err=%v)", err)
+	}
+	// File-backed variant must enforce the same allowlist.
+	destAt := filepath.Join(t.TempDir(), "pkg-at")
+	r := bytes.NewReader(archive)
+	if err := ExtractMaintainerScriptsAt(context.Background(), r, int64(len(archive)), destAt, undeclared); err == nil {
+		t.Fatal("ExtractMaintainerScriptsAt succeeded; want error rejecting undeclared maintainer script postinst")
+	}
+	if _, err := os.Lstat(filepath.Join(destAt, "maintainer", "postinst")); !os.IsNotExist(err) {
+		t.Fatalf("undeclared maintainer/postinst exists via At variant (stat err=%v)", err)
+	}
+	// Declared script still extracts.
+	declared := undeclared
+	declared.MaintainerScripts = []string{"postinst"}
+	destOK := filepath.Join(t.TempDir(), "pkg-ok")
+	if err := ExtractMaintainerScripts(context.Background(), archive, destOK, declared); err != nil {
+		t.Fatalf("ExtractMaintainerScripts with declared postinst: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(destOK, "maintainer", "postinst")); err != nil {
+		t.Fatalf("declared maintainer/postinst not written: %v", err)
+	}
+}
+
 // SEC-01: a payload symlink to ../../maintainer followed by a regular file
 // through it must not write an undeclared <dest>/maintainer/postinst.
 func TestExtractPackageArchiveRejectsSymlinkParentTraversalSEC01(t *testing.T) {
