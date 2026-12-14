@@ -397,6 +397,17 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 	if err := os.MkdirAll(destination, 0o755); err != nil {
 		return nil, err
 	}
+	absDestination, err := filepath.Abs(destination)
+	if err != nil {
+		return nil, err
+	}
+	validateNoSymlinkParents := func(target string) error {
+		absTarget, err := filepath.Abs(target)
+		if err != nil {
+			return err
+		}
+		return platform.ValidateNoSymlinkParents(absDestination, absTarget)
+	}
 	files := []string{"package.toml", "checksums.sha256"}
 	var payloadSize int64
 	for _, f := range reader.File {
@@ -406,7 +417,11 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 			if e != nil {
 				return nil, e
 			}
-			if e := platform.AtomicWriteFile(filepath.Join(destination, name), content, 0o644); e != nil {
+			target := filepath.Join(destination, name)
+			if e := validateNoSymlinkParents(target); e != nil {
+				return nil, e
+			}
+			if e := platform.AtomicWriteFile(target, content, 0o644); e != nil {
 				return nil, e
 			}
 			continue
@@ -420,6 +435,9 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 				return nil, e
 			}
 			target := filepath.Join(destination, "maintainer", path.Base(name))
+			if err := validateNoSymlinkParents(target); err != nil {
+				return nil, err
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return nil, err
 			}
@@ -436,6 +454,9 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 			if !platform.PathWithin(destination, target) {
 				return nil, fmt.Errorf("archive directory escapes package directory")
 			}
+			if err := validateNoSymlinkParents(target); err != nil {
+				return nil, err
+			}
 			permissions := f.Mode().Perm()
 			if permissions == 0 {
 				permissions = 0o755
@@ -447,6 +468,9 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 		}
 		if !platform.PathWithin(destination, target) {
 			return nil, fmt.Errorf("archive path escapes package directory")
+		}
+		if err := validateNoSymlinkParents(target); err != nil {
+			return nil, err
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return nil, err
