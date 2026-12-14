@@ -266,7 +266,7 @@ func resolveGenerationSelector(generations []domain.ProfileGeneration, current, 
 		}
 		return "", apperrors.New("invalid_database", "current profile generation is missing")
 	}
-	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector && len(selector) < 4 {
+	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector {
 		if number > len(generations) {
 			return "", apperrors.New("profile_not_found", "generation "+selector)
 		}

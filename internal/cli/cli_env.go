@@ -15,6 +15,15 @@ import (
 	versionpkg "github.com/oversonv/snowman/internal/version"
 )
 
+// installedPackageJSON re-exposes the computed Frozen flag in JSON output.
+// The InstalledPackage.Frozen field itself is not persisted (json:"-")
+// because frozen state is per-profile and canonical in
+// Database.ProfileFrozen; PackagesForProfile computes it on read.
+type installedPackageJSON struct {
+	InstalledPackage
+	Frozen bool `json:"frozen"`
+}
+
 func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts app.ExecutionOptions, cacheOpts apt.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
 	switch command {
 	case "env install":
@@ -208,9 +217,9 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		if options.jsonOutput {
 			pkgs := store.PackagesForProfile(db, targetProfile.ProfileName)
-			items := make([]InstalledPackage, 0, len(pkgs))
+			items := make([]installedPackageJSON, 0, len(pkgs))
 			for _, pkg := range pkgs {
-				items = append(items, pkg)
+				items = append(items, installedPackageJSON{InstalledPackage: pkg, Frozen: pkg.Frozen})
 			}
 			if err := renderJSONOutput(items); err != nil {
 				return reportError(cliCtx, err)

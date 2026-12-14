@@ -37,19 +37,7 @@ func ProfileFilename(name string) (string, error) {
 }
 
 func ProfilePath(paths platform.AppPaths, filename string) (string, error) {
-	if filename == "profiles.lock" || filepath.Base(filename) != filename || !strings.HasSuffix(filename, ".toml") {
-		return "", apperrors.New("invalid_config", "invalid profile filename")
-	}
-	name := strings.TrimSuffix(filename, ".toml")
-	valid, err := ProfileFilename(name)
-	if err != nil || valid != filename {
-		return "", apperrors.New("invalid_config", "invalid profile filename")
-	}
-	path := filepath.Join(paths.Profiles, filename)
-	if !platform.PathWithin(paths.Profiles, path) {
-		return "", apperrors.New("invalid_config", "profile path is outside the profiles directory")
-	}
-	return path, nil
+	return profilefiles.ProfilePath(paths.Profiles, filename)
 }
 
 func ReadOptionalProfileLock(paths platform.AppPaths) (string, bool, error) {

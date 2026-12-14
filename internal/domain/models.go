@@ -66,7 +66,7 @@ type InstalledPackage struct {
 	Entrypoints       []string          `json:"entrypoints"`
 	MaintainerScripts []string          `json:"maintainer_scripts,omitempty"`
 	Modes             map[string]uint32 `json:"modes,omitempty"`
-	Frozen            bool              `json:"frozen"`
+	Frozen            bool              `json:"-"`
 }
 
 // Database represents the persisted store.json state.

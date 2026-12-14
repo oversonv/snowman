@@ -122,7 +122,11 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 	case "profiles prune":
 		keep := 5
 		if len(args) > 1 {
-			keep, _ = strconv.Atoi(args[1])
+			parsedKeep, parseErr := strconv.Atoi(args[1])
+			if parseErr != nil || parsedKeep < 1 {
+				return reportError(ctx, appError("invalid_args", "generation retention count must be at least one"))
+			}
+			keep = parsedKeep
 		}
 		removed, err := config.PruneProfileGenerations(paths, arg, keep)
 		if err != nil {

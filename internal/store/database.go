@@ -403,6 +403,10 @@ func SetProfileClosure(db *domain.Database, profile string, packages map[string]
 		key := versionpkg.NormalizePackageName(name)
 		artifactID := pkg.Dir
 		closure[key] = artifactID
+		// Artifacts is shared across profiles and frozen state is
+		// per-profile (ProfileFrozen), so no single bool stored here can
+		// be sound. PackagesForProfile recomputes Frozen on read.
+		pkg.Frozen = false
 		db.Artifacts[artifactID] = pkg
 	}
 	db.ProfileClosures[profile] = closure
@@ -459,6 +463,10 @@ func SameStrings(a, b []string) bool {
 func SafeStoreDirectoryName(name string) bool {
 	return name != "" && name != "." && name != ".." && !filepath.IsAbs(name) && filepath.Base(name) == name && !strings.Contains(name, "\\")
 }
+
+// ListInstalled reads Frozen from Packages, so db must be profile-scoped
+// (see DatabaseForProfile); on a raw loaded database Packages is the
+// legacy/global view and Frozen is always false.
 func ListInstalled(db domain.Database) []string {
 	keys := make([]string, 0, len(db.Packages))
 	for key := range db.Packages {
@@ -485,6 +493,9 @@ func ListInstalled(db domain.Database) []string {
 	}
 	return lines
 }
+
+// FrozenPackages reads Frozen from Packages, so db must be profile-scoped
+// (see DatabaseForProfile); on a raw loaded database it returns nothing.
 func FrozenPackages(db domain.Database) []string {
 	keys := make([]string, 0)
 	for key, p := range db.Packages {
