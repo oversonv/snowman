@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/oversonv/snowman/internal/domain"
 )
 
 func buildSEC01Archive(t *testing.T) []byte {
@@ -48,6 +50,64 @@ func buildSEC01Archive(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func buildVER02Archive(t *testing.T) []byte {
+	t.Helper()
+	payload := []byte("payload\n")
+	script := []byte("#!/bin/sh\necho pwned\n")
+	sum := func(b []byte) string {
+		d := sha256.Sum256(b)
+		return hex.EncodeToString(d[:])
+	}
+	checksums := sum(payload) + "  payload/bin/tool\n"
+	manifest := "[package]\nname = \"evil\"\nversion = \"1.0.0\"\nplatform = \"all\"\narchitecture = \"all\"\ndependencies = []\nentrypoints = []\nmaintainer_scripts = [\"preinst\"]\n"
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	write := func(name string, mode os.FileMode, content []byte) {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		hdr.SetMode(mode)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("package.toml", 0o644, []byte(manifest))
+	write("checksums.sha256", 0o644, []byte(checksums))
+	write("payload/bin/tool", 0o644, payload)
+	write("maintainer/postinst", 0o755, script)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// VER-02: the extractor must enforce the manifest maintainer-scripts
+// allowlist itself, not rely on the inspector having run first. An
+// undeclared maintainer/postinst must be rejected and not written.
+func TestExtractPackageArchiveRejectsUndeclaredMaintainerScriptVER02(t *testing.T) {
+	archive := buildVER02Archive(t)
+	// Manifest declares only preinst; postinst in the zip is undeclared.
+	// Call the extractor directly (bypassing InspectPackageArchive,
+	// which would reject this archive) with this manifest.
+	manifest := domain.PackageManifest{
+		Name:              "evil",
+		Version:           "1.0.0",
+		Platform:          "all",
+		Architecture:      "all",
+		MaintainerScripts: []string{"preinst"},
+	}
+	dest := filepath.Join(t.TempDir(), "pkg")
+	if _, err := ExtractPackageArchive(context.Background(), archive, dest, manifest); err == nil {
+		t.Fatal("extraction succeeded; want error rejecting undeclared maintainer script postinst")
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "maintainer", "postinst")); !os.IsNotExist(err) {
+		t.Fatalf("undeclared maintainer/postinst exists (stat err=%v)", err)
+	}
 }
 
 // SEC-01: a payload symlink to ../../maintainer followed by a regular file

@@ -401,6 +401,10 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 	if err != nil {
 		return nil, err
 	}
+	allowedScripts := map[string]bool{}
+	for _, script := range manifest.MaintainerScripts {
+		allowedScripts[script] = true
+	}
 	validateNoSymlinkParents := func(target string) error {
 		absTarget, err := filepath.Abs(target)
 		if err != nil {
@@ -429,6 +433,9 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 		if strings.HasPrefix(name, "maintainer/") {
 			if f.FileInfo().IsDir() {
 				continue
+			}
+			if !allowedScripts[path.Base(name)] {
+				return nil, fmt.Errorf("unexpected maintainer archive member %q", name)
 			}
 			content, e := readZipFileLimit(f, 256<<10)
 			if e != nil {
