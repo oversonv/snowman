@@ -88,9 +88,6 @@ func DefaultChannel(channel domain.Channel) domain.Channel {
 
 // LoadAPTIndex fetches, verifies, and parses an APT repository index.
 func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, error) {
-	if IsSnowpkgChannel(channel) {
-		return LoadSnowpkgIndex(ctx, channel)
-	}
 	channel = DefaultChannel(channel)
 	if channel.URL == "" || !ValidToken(channel.Distribution) || !ValidToken(channel.Component) || !ValidDebianArchitecture(channel.Architecture) {
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "APT channel has an invalid URL, distribution, component, or architecture")
