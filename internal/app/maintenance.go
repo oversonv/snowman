@@ -106,7 +106,10 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 		add(DoctorOK, dir.label, dir.path)
 	}
 
-	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
+	// Read-only report: structural closure check only. Content integrity
+	// of stored packages is still verified exhaustively by the
+	// VerifyStoredPackage loop below, so corruption is still reported.
+	if err := store.EnsureProfileClosureLight(paths, &db, settings); err != nil {
 		add(DoctorFail, "active profile closure: "+err.Error(), "")
 	} else {
 		add(DoctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")

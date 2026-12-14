@@ -177,10 +177,27 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 			}
 			if lockExists {
 				filename = locked
-			} else if profiles, listErr := ListProfileFilenames(paths); listErr == nil && len(profiles) > 0 {
-				filename = newestProfile(paths, profiles)
-			} else if listErr != nil && !os.IsNotExist(listErr) {
-				return domain.Settings{}, listErr
+			} else if profiles, listErr := ListProfileFilenames(paths); listErr != nil {
+				if !os.IsNotExist(listErr) {
+					return domain.Settings{}, listErr
+				}
+				// Fresh install with no profiles directory yet: filename stays
+				// empty and default.toml is synthesized below (as before).
+			} else if len(profiles) > 0 {
+				// Deterministic fallback: default.toml only (applied below
+				// when filename stays empty), never the newest profile. If
+				// other profiles exist but default.toml does not, surface a
+				// clear profile_not_found instead of silently picking one.
+				hasDefault := false
+				for _, profile := range profiles {
+					if profile == "default.toml" {
+						hasDefault = true
+						break
+					}
+				}
+				if !hasDefault {
+					return domain.Settings{}, apperrors.New("profile_not_found", "default")
+				}
 			}
 		}
 	}

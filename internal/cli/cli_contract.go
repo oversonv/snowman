@@ -45,6 +45,7 @@ type cliCommandDefinition struct {
 	Profile     bool
 	Keyring     bool
 	ChannelName bool
+	GC          bool
 }
 
 var cliCommandDefinitions = []cliCommandDefinition{
@@ -76,8 +77,9 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "profiles use", Group: "profiles", Action: "use", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true},
 	{Name: "profiles switch", Group: "profiles", Action: "switch", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true},
 	{Name: "profiles generations", Group: "profiles", Action: "generations", Args: "<name>", MinArgs: 1, MaxArgs: 1, JSON: true},
+	{Name: "profiles show", Group: "profiles", Action: "show", Args: "<name> [generation-number|id]", MinArgs: 1, MaxArgs: 2, JSON: true},
 	{Name: "profiles rollback", Group: "profiles", Action: "rollback", Args: "<name> [generation-number|id]", MinArgs: 1, MaxArgs: 2, Mutating: true, Yes: true},
-	{Name: "profiles prune", Group: "profiles", Action: "prune", Args: "<name> [keep-count>=1]", MinArgs: 1, MaxArgs: 2, Mutating: true, Yes: true},
+	{Name: "profiles prune", Group: "profiles", Action: "prune", Args: "<name> [keep-count>=1] [--gc]", MinArgs: 1, MaxArgs: 2, Mutating: true, DryRun: true, Yes: true, GC: true},
 	{Name: "profiles update", Group: "profiles", Action: "update", Args: "[name]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true},
 
 	{Name: "store gc", Group: "store", Action: "gc", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true},

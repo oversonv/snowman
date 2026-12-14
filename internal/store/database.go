@@ -236,10 +236,26 @@ func PackagesForProfile(db domain.Database, profile string) map[string]domain.In
 }
 
 func EnsureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings) error {
-	return EnsureProfileClosureWithMissingArtifacts(paths, db, settings, false)
+	return ensureProfileClosure(paths, db, settings, false, true)
+}
+
+// EnsureProfileClosureLight performs every structural check of
+// EnsureProfileClosure (generation cross-checks, artifact references,
+// enabled roots, frozen state and dependency reachability) but verifies
+// only that each artifact directory exists (os.Lstat), without hashing
+// file contents. A missing artifact directory yields the same
+// store_corrupt error the strict path produces for a missing artifact.
+// Suitable only for read-only/inspect callers; mutating paths must use
+// the strict EnsureProfileClosure.
+func EnsureProfileClosureLight(paths platform.AppPaths, db *domain.Database, settings domain.Settings) error {
+	return ensureProfileClosure(paths, db, settings, false, false)
 }
 
 func EnsureProfileClosureWithMissingArtifacts(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool) error {
+	return ensureProfileClosure(paths, db, settings, allowMissing, true)
+}
+
+func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verifyContent bool) error {
 	if db == nil || settings.ProfileName == "" {
 		return apperrors.New("invalid_database", "profile identity is missing while validating its package closure")
 	}
@@ -276,6 +292,17 @@ func EnsureProfileClosureWithMissingArtifacts(paths platform.AppPaths, db *domai
 		pkg, found := db.Artifacts[artifactID]
 		if !found || artifactID != pkg.Dir || key == "" || key != versionpkg.NormalizePackageName(pkg.Name) {
 			return apperrors.New("invalid_database", fmt.Sprintf("profile %s has an invalid artifact reference for %s", settings.ProfileName, name))
+		}
+		if !verifyContent {
+			// Light path: existence only, no content hashing. A missing
+			// artifact fails with the same store_corrupt wrapping the
+			// strict path applies when VerifyStoredPackage cannot
+			// Lstat the artifact directory.
+			if _, statErr := os.Lstat(filepath.Join(paths.Store, pkg.Dir)); statErr != nil {
+				return apperrors.Wrap("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, statErr)
+			}
+			packages[key] = pkg
+			continue
 		}
 		if allowMissing {
 			_, statErr := os.Lstat(filepath.Join(paths.Store, pkg.Dir))

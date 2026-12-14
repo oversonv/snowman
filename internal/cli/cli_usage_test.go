@@ -104,6 +104,7 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"  env search [--installed] [query...]",
 		"  env info <repo>#<package>#<version>",
 		"  profiles use <name>",
+		"  profiles show <name> [generation-number|id]",
 		"  store gc",
 		"Aliases:",
 		"  install <repo>#<package>#<version>...",

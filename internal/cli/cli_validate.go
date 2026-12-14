@@ -107,7 +107,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 		if arg != "" && !strings.EqualFold(arg, "all") && !settingsformat.ValidChannelName(arg) {
 			return reportError(ctx, appError("invalid_args", "invalid channel name"))
 		}
-	case "profiles install", "profiles remove", "profiles update", "profiles use", "profiles switch", "profiles default", "profiles prune", "profiles generations", "profiles rollback":
+	case "profiles install", "profiles remove", "profiles update", "profiles use", "profiles switch", "profiles default", "profiles prune", "profiles generations", "profiles show", "profiles rollback":
 		if len(args) > 0 && strings.TrimSpace(arg) == "" {
 			return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 		}
@@ -116,7 +116,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 				return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 			}
 		}
-		if command == "profiles rollback" && len(args) > 1 && !profilefiles.ValidID(args[1]) {
+		if (command == "profiles rollback" || command == "profiles show") && len(args) > 1 && !profilefiles.ValidID(args[1]) {
 			return reportError(ctx, appError("invalid_args", "generation must be a number or generation ID"))
 		}
 		if command == "profiles prune" && len(args) > 1 {

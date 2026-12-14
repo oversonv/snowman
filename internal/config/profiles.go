@@ -456,14 +456,15 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 	if defaultProfile == filename {
 		newDefault = ""
 		if len(remaining) > 0 {
-			newDefault = newestProfile(paths, remaining)
+			// remaining preserves ListProfileFilenames' sorted order.
+			newDefault = remaining[0]
 		}
 	}
 	newCurrent := currentProfile
 	if currentProfile == filename {
 		newCurrent = newDefault
 		if newCurrent == "" && len(remaining) > 0 {
-			newCurrent = newestProfile(paths, remaining)
+			newCurrent = remaining[0]
 		}
 	}
 

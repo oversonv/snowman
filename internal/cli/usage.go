@@ -92,6 +92,7 @@ func formatUsage(colored bool) string {
 		{name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
 		{name: "--name name", desc: "set custom channel name (channel install)"},
 		{name: "--installed", desc: "filter search results to installed packages"},
+		{name: "--gc", desc: "run store garbage collection after profiles prune"},
 		{name: "--json", desc: "emit JSON for supported queries"},
 		{name: "--version", desc: "show version and exit"},
 		{name: "--debug", desc: "write diagnostic details to ~/snow/logs/debug.log"},

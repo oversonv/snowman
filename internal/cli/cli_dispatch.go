@@ -8,6 +8,7 @@ import (
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"os"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -94,7 +95,7 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 	return 0
 }
 
-func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, execOpts app.ExecutionOptions, readOnly bool) int {
+func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, db Database, execOpts app.ExecutionOptions, readOnly bool, gc bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
@@ -128,6 +129,22 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			}
 			keep = parsedKeep
 		}
+		if execOpts.DryRun {
+			generations, current, err := config.ListProfileGenerations(paths, arg)
+			if err != nil {
+				return reportError(ctx, err)
+			}
+			wouldRemove := countPrunableGenerations(generations, current, keep)
+			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvAccent("Would prune"), wouldRemove, len(generations)-wouldRemove)
+			if gc {
+				gcReport, err := app.CollectStoreGC(paths, db, true)
+				if err != nil {
+					return reportError(ctx, err)
+				}
+				renderStoreGCReport(gcReport)
+			}
+			return 0
+		}
 		removed, err := config.PruneProfileGenerations(paths, arg, keep)
 		if err != nil {
 			return reportError(ctx, err)
@@ -136,7 +153,30 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		if err != nil {
 			return reportError(ctx, err)
 		}
-		fmt.Printf("%s %d profile generations; %d remain with current retained. Run %s to reclaim unreferenced Store files.\n", uvAccent("Pruned"), removed, len(remaining), uvAccent("snowman store gc"))
+		if gc {
+			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvAccent("Pruned"), removed, len(remaining))
+			gcReport, err := app.CollectStoreGC(paths, db, execOpts.DryRun)
+			if err != nil {
+				return reportError(ctx, err)
+			}
+			renderStoreGCReport(gcReport)
+		} else {
+			fmt.Printf("%s %d profile generations; %d remain with current retained. Run %s to reclaim unreferenced Store files.\n", uvAccent("Pruned"), removed, len(remaining), uvAccent("snowman store gc"))
+		}
+	case "profiles show":
+		selector := ""
+		if len(args) > 1 {
+			selector = args[1]
+		}
+		generation, err := resolveProfileGenerationForShow(paths, arg, selector)
+		if err != nil {
+			return reportError(ctx, err)
+		}
+		_, current, err := config.ListProfileGenerations(paths, arg)
+		if err != nil {
+			return reportError(ctx, err)
+		}
+		renderProfileGeneration(generation, generation.ID == current)
 	case "profiles generations":
 		if err := renderProfileGenerations(paths, arg); err != nil {
 			return reportError(ctx, err)
@@ -272,6 +312,96 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 	return 0
 }
 
+// resolveProfileGenerationSelector resolves a `profiles show` selector
+// against the chronological generation list: empty means the current
+// generation, a canonical positive number is a 1-based chronological
+// index, and anything else must be an exact generation ID. This duplicates
+// the minimal logic of the unexported config.resolveGenerationSelector
+// (whose empty selector instead means "previous generation" for rollback),
+// because that helper is not exported to this package.
+func resolveProfileGenerationSelector(generations []ProfileGeneration, current, selector string) (ProfileGeneration, error) {
+	if selector == "" {
+		for _, generation := range generations {
+			if generation.ID == current && current != "" {
+				return generation, nil
+			}
+		}
+		return ProfileGeneration{}, appError("invalid_database", "current profile generation is missing")
+	}
+	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector {
+		if number > len(generations) {
+			return ProfileGeneration{}, appError("profile_not_found", "generation "+selector)
+		}
+		return generations[number-1], nil
+	}
+	for _, generation := range generations {
+		if generation.ID == selector {
+			return generation, nil
+		}
+	}
+	return ProfileGeneration{}, appError("profile_not_found", "generation "+selector)
+}
+
+func resolveProfileGenerationForShow(paths AppPaths, name, selector string) (ProfileGeneration, error) {
+	generations, current, err := config.ListProfileGenerations(paths, name)
+	if err != nil {
+		return ProfileGeneration{}, err
+	}
+	return resolveProfileGenerationSelector(generations, current, selector)
+}
+
+// countPrunableGenerations mirrors the retention rule in
+// config.PruneProfileGenerations (current always retained, then newest
+// first up to keep) so a dry-run prune can report without mutating.
+func countPrunableGenerations(generations []ProfileGeneration, current string, keep int) int {
+	retain := map[string]bool{current: true}
+	for i := len(generations) - 1; i >= 0 && len(retain) < keep; i-- {
+		retain[generations[i].ID] = true
+	}
+	count := 0
+	for _, generation := range generations {
+		if !retain[generation.ID] {
+			count++
+		}
+	}
+	return count
+}
+
+func renderProfileGeneration(generation ProfileGeneration, current bool) {
+	marker := ""
+	if current {
+		marker = " (current)"
+	}
+	fmt.Printf("%s %s%s\n", uvAccent("Generation:"), uvBold(generation.ID), uvAccent(marker))
+	fmt.Printf("%s %s\n", uvDim("Created:"), uvText(generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST")))
+	fmt.Printf("%s\n", uvDim("Enabled:"))
+	if len(generation.Enabled) == 0 {
+		fmt.Printf("  %s\n", uvDim("(none)"))
+	}
+	for _, name := range generation.Enabled {
+		fmt.Printf("  %s\n", uvText(name))
+	}
+	fmt.Printf("%s\n", uvDim("Closure:"))
+	printSortedGenerationMap(generation.Closure)
+	fmt.Printf("%s\n", uvDim("Frozen:"))
+	printSortedGenerationMap(generation.Frozen)
+}
+
+func printSortedGenerationMap(values map[string]string) {
+	if len(values) == 0 {
+		fmt.Printf("  %s\n", uvDim("(none)"))
+		return
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Printf("  %s -> %s\n", uvText(name), uvText(values[name]))
+	}
+}
+
 func dispatchGroupCommand(ctx context.Context, group, command, arg string, args []string, paths AppPaths, db Database, settings Settings, options cliOptions, execOpts app.ExecutionOptions, readOnly bool) int {
 	switch group {
 	case "channel":
@@ -323,7 +453,21 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			}
 			return 0
 		}
-		return dispatchProfileCommand(ctx, command, args, paths, execOpts, readOnly)
+		if command == "profiles show" && options.jsonOutput {
+			selector := ""
+			if len(args) > 1 {
+				selector = args[1]
+			}
+			generation, err := resolveProfileGenerationForShow(paths, arg, selector)
+			if err != nil {
+				return reportError(ctx, err)
+			}
+			if err := renderJSONOutput(generation); err != nil {
+				return reportError(ctx, err)
+			}
+			return 0
+		}
+		return dispatchProfileCommand(ctx, command, args, paths, db, execOpts, readOnly, options.gc)
 	case "store", "system":
 		if command == "system self-update" {
 			if arg != "" && arg != "--check" {
