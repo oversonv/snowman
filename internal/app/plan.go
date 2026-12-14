@@ -305,6 +305,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			}
 			if entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(entry.Architecture), resolved.Manifest.Architecture) {
 				delete(plan.Resolving, key)
+				removeArtifactRawPath(resolved)
 				return apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
 			}
 			artifact = &resolved
@@ -316,6 +317,11 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	for _, dependency := range dependencies {
 		if dependencyErr := resolveDependencyGroup(paths, settings, db, plan, dependency, repo, allowDowngrade); dependencyErr != nil {
 			delete(plan.Resolving, key)
+			if artifact != nil {
+				// This freshly downloaded artifact never enters the plan
+				// on failure, so its temp file is owned here.
+				removeArtifactRawPath(*artifact)
+			}
 			return apperrors.Wrap("dependency_not_found", name+" requires "+dependency, dependencyErr)
 		}
 	}
@@ -445,6 +451,11 @@ func downloadPendingPackages(plan *PackagePlan) error {
 				if downloadErr == nil && item.Entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(item.Entry.Architecture), resolved.Manifest.Architecture) {
 					downloadErr = apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
 				}
+				if downloadErr != nil {
+					// A discarded download (e.g. architecture mismatch)
+					// never enters the plan; remove its temp file here.
+					removeArtifactRawPath(resolved)
+				}
 				mu.Lock()
 				if downloadErr != nil {
 					if firstErr == nil {
@@ -468,6 +479,9 @@ func downloadPendingPackages(plan *PackagePlan) error {
 	}
 	wg.Wait()
 	if firstErr != nil {
+		// Callers abort without committing on download failure, so
+		// artifacts downloaded before the failure are cleaned up here.
+		cleanupPlanArtifactTemps(plan)
 		return firstErr
 	}
 	plan.PendingDownloads = map[string]pendingPackageDownload{}
@@ -567,6 +581,11 @@ func ensureInstalledDependencies(paths platform.AppPaths, settings domain.Settin
 }
 
 func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *PackagePlan, oldSettings, newSettings, oldActive, newActive domain.Settings, switchLoaded bool) error {
+	// Plan artifacts own their RawPath temp files. Remove them on every
+	// exit: skipped extraction, extraction/validation failures, and
+	// success. Artifacts already removed by the extraction closure make
+	// this a no-op (os.Remove errors are ignored).
+	defer cleanupPlanArtifactTemps(plan)
 	if err := plan.Opts.context().Err(); err != nil {
 		return err
 	}
@@ -911,6 +930,25 @@ func SystemPackageVersion(name string) (string, bool) {
 		return "", false
 	}
 	return v, true
+}
+
+// removeArtifactRawPath deletes a file-backed artifact's temp file, if any.
+func removeArtifactRawPath(artifact domain.PackageArtifact) {
+	if artifact.RawPath != "" {
+		_ = os.Remove(artifact.RawPath)
+	}
+}
+
+// cleanupPlanArtifactTemps removes the RawPath temp file of every artifact
+// in the plan. It is idempotent: artifacts already removed during
+// extraction make the second remove a no-op.
+func cleanupPlanArtifactTemps(plan *PackagePlan) {
+	if plan == nil {
+		return
+	}
+	for _, artifact := range plan.Artifacts {
+		removeArtifactRawPath(artifact)
+	}
 }
 
 func artifactTotalSize(artifact domain.PackageArtifact) int64 {
