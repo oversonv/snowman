@@ -46,7 +46,6 @@ var defaultFallbackDNSServers = []string{
 }
 
 var repositoryHTTPClient = &http.Client{
-	Timeout:   60 * time.Second,
 	Transport: newRepositoryHTTPTransport(),
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -76,6 +75,8 @@ func newRepositoryHTTPTransport() *http.Transport {
 		Resolver:  newRepositoryDNSResolver(),
 	}
 	transport.DialContext = dialer.DialContext
+	transport.TLSHandshakeTimeout = 30 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
 	return transport
 }
 

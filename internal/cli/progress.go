@@ -382,13 +382,19 @@ func (p *operationProgress) drawLocked() {
 }
 
 func (p *operationProgress) clearDrawnLocked() string {
-	if p.drawnLines <= 1 {
-		p.drawnLines = 0
-		return "\r\033[2K"
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "\033[%dA", p.drawnLines-1)
-	b.WriteString("\r\033[2K")
+	if p.drawnLines > 1 {
+		fmt.Fprintf(&b, "\033[%dA", p.drawnLines-1)
+	}
+	for i := 0; i < p.drawnLines; i++ {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString("\r\033[2K")
+	}
+	if p.drawnLines > 1 {
+		fmt.Fprintf(&b, "\033[%dA", p.drawnLines-1)
+	}
 	p.drawnLines = 0
 	return b.String()
 }
