@@ -121,7 +121,7 @@ func packagePayloadSize(raw []byte) (int64, error) {
 }
 
 func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, error) {
-		if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
 			return "", "", err
