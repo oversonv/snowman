@@ -1,6 +1,6 @@
 # Release assets
 
-`v1.3.2` publishes these binaries:
+`v1.3.3` publishes these binaries:
 
 | Asset | Target |
 |---|---|

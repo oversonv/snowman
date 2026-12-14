@@ -17,7 +17,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/oversonv/snowman/internal/domain"
@@ -85,19 +84,28 @@ func newRepositoryDNSResolver() *net.Resolver {
 }
 
 func newDNSResolverWithConfig(systemResolvConf string, candidateResolvConfs []string, goos string) *net.Resolver {
-	var dialer net.Dialer
-	var counter uint64
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			target := address
+			candidates := []string{address}
 			if !isReadableFile(systemResolvConf) {
-				if servers := resolveFallbackDNSServers(candidateResolvConfs, goos); len(servers) > 0 {
-					idx := atomic.AddUint64(&counter, 1) - 1
-					target = servers[int(idx%uint64(len(servers)))]
-				}
+				candidates = append(candidates, resolveFallbackDNSServers(candidateResolvConfs, goos)...)
 			}
-			return dialer.DialContext(ctx, network, target)
+			seen := map[string]bool{}
+			var lastErr error
+			for _, target := range candidates {
+				if target == "" || seen[target] {
+					continue
+				}
+				seen[target] = true
+				dialer := net.Dialer{Timeout: 3 * time.Second}
+				conn, err := dialer.DialContext(ctx, network, target)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
 		},
 	}
 }
