@@ -134,6 +134,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 		isLink bool
 		target string
 		sha    string
+		size   int64
 	}
 	collectMeta := func() (map[string]payloadMeta, []string, map[string]string, int64, error) {
 		stream, err := decompressStream(ctx, dataArchive, dataName)
@@ -201,7 +202,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 				if _, exists := metas[stored]; exists {
 					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
 				}
-				metas[stored] = payloadMeta{mode: mode, sha: hex.EncodeToString(hasher.Sum(nil))}
+				metas[stored] = payloadMeta{mode: mode, sha: hex.EncodeToString(hasher.Sum(nil)), size: header.Size}
 				order = append(order, stored)
 			case tar.TypeSymlink:
 				target, targetErr := normalizeDebSymlinkTarget(stored, name, header.Linkname)
@@ -235,7 +236,14 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			if !ok || target.isDir || target.isLink {
 				return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file", targetName)
 			}
-			metas[linkName] = payloadMeta{mode: metas[linkName].mode, sha: target.sha}
+			// Each hardlink is materialized as a full copy in the third
+			// pass, so charge the target size against the payload budget
+			// here, before any zip output is written.
+			if target.size > maxDebPayloadSize-total {
+				return nil, nil, nil, 0, fmt.Errorf("Debian payload exceeds size limit")
+			}
+			total += target.size
+			metas[linkName] = payloadMeta{mode: metas[linkName].mode, sha: target.sha, size: target.size}
 		}
 		return metas, order, hardlinks, total, nil
 	}

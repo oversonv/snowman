@@ -2,11 +2,13 @@ package deb
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -161,6 +163,77 @@ func TestDebArRejectsInvalidMemberBounds(t *testing.T) {
 	raw.WriteString("2.0")
 	if _, err := ReadDebAr(raw.Bytes()); err == nil {
 		t.Fatal("ar member larger than archive was accepted")
+	}
+}
+func TestDebHardlinkPayloadExceedsSizeLimit(t *testing.T) {
+	control := "Package: hardlinker\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
+	// One 8 MiB regular file plus 65 hardlinks to it: regular bytes alone
+	// are far under the 512 MiB cap, but materializing every hardlink as a
+	// full copy produces 66*8 MiB = 528 MiB of payload, over the cap.
+	const fileSize = 8 << 20
+	const numLinks = 65
+	entries := []debFixtureEntry{{Name: "./usr/bin/big", Data: bytes.Repeat([]byte{0}, fileSize), Mode: 0o755}}
+	for i := 0; i < numLinks; i++ {
+		entries = append(entries, debFixtureEntry{
+			Name:     fmt.Sprintf("./usr/bin/link%d", i),
+			Linkname: "./usr/bin/big",
+			Mode:     0o755,
+			Type:     tar.TypeLink,
+		})
+	}
+	deb := makeDebFixture(t, control, entries, "")
+	var out bytes.Buffer
+	err := ToZipToWriter(context.Background(), deb, &out)
+	if err == nil {
+		// Reproduction evidence: report the inflated logical payload size.
+		var logical int64
+		if zr, zerr := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len())); zerr == nil {
+			for _, f := range zr.File {
+				if strings.HasPrefix(f.Name, "payload/") {
+					logical += int64(f.UncompressedSize64)
+				}
+			}
+		}
+		t.Fatalf("hardlink-inflated payload of %d bytes (regular file only %d) accepted over %d byte limit; logical payload=%d output=%d", int64(numLinks+1)*fileSize, int64(fileSize), int64(maxDebPayloadSize), logical, out.Len())
+	}
+	if !strings.Contains(err.Error(), "Debian payload exceeds size limit") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("conversion wrote %d bytes before rejecting over-limit hardlink payload", out.Len())
+	}
+
+	// Hardlinks within the budget still materialize as full copies.
+	small := []debFixtureEntry{
+		{Name: "./usr/bin/small", Data: []byte("hello-hardlink"), Mode: 0o755},
+		{Name: "./usr/bin/small-link", Linkname: "./usr/bin/small", Mode: 0o755, Type: tar.TypeLink},
+	}
+	smallDeb := makeDebFixture(t, control, small, "")
+	got, err := ToZip(context.Background(), smallDeb)
+	if err != nil {
+		t.Fatalf("in-budget hardlink rejected: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(got), int64(len(got)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "payload/") {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if _, err := buf.ReadFrom(rc); err != nil {
+				t.Fatal(err)
+			}
+			rc.Close()
+			found[f.Name] = buf.String()
+		}
+	}
+	if found["payload/bin/small"] != "hello-hardlink" || found["payload/bin/small-link"] != "hello-hardlink" {
+		t.Fatalf("unexpected materialized contents: %v", found)
 	}
 }
 func TestDebCompressionReaderLimit(t *testing.T) {
