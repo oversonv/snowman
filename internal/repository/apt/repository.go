@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -62,6 +63,30 @@ var repositoryHTTPClient = &http.Client{
 	},
 }
 
+var repositoryHTTP1Client = &http.Client{
+	Transport: newRepositoryHTTP1Transport(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		previous := via[len(via)-1].URL
+		if !strings.EqualFold(previous.Host, req.URL.Host) {
+			return fmt.Errorf("cross-origin repository redirect was rejected")
+		}
+		if previous.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("HTTPS downgrade redirect was rejected")
+		}
+		return nil
+	},
+}
+
+func newRepositoryHTTP1Transport() *http.Transport {
+	transport := newRepositoryHTTPTransport()
+	transport.ForceAttemptHTTP2 = false
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	return transport
+}
+
 func newRepositoryHTTPTransport() *http.Transport {
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
@@ -100,7 +125,7 @@ func newDNSResolverWithConfig(systemResolvConf string, candidateResolvConfs []st
 				}
 				seen[target] = true
 				dialer := net.Dialer{Timeout: 3 * time.Second}
-				conn, err := dialer.DialContext(ctx, network, target)
+				conn, err := dialer.DialContext(ctx, "tcp", target)
 				if err == nil {
 					return conn, nil
 				}
@@ -183,7 +208,10 @@ func FetchBytesLimited(ctx context.Context, rawURL string, maxBytes int64) ([]by
 }
 
 // FetchBytesLimitedWithProgress fetches rawURL with ctx, enforcing maxBytes on the response body
-// and invoking onProgress as bytes are received.
+// and invoking onProgress as bytes are received. Transport-level failures
+// (reset connections, HTTP/2 stream errors, TLS handshake timeouts) are
+// retried with backoff; after the first failures the retry uses HTTP/1.1,
+// which avoids peers that mishandle long HTTP/2 downloads.
 func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes int64, onProgress func(done, total int64)) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -195,17 +223,69 @@ func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes 
 	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
 		return nil, apperrors.New("request_error", "invalid HTTP(S) URL")
 	}
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			if onProgress != nil {
+				onProgress(0, 0)
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+		client := repositoryHTTPClient
+		if attempt >= 2 {
+			client = repositoryHTTP1Client
+		}
+		data, fetchErr := fetchOnce(ctx, client, rawURL, maxBytes, onProgress)
+		if fetchErr == nil {
+			return data, nil
+		}
+		lastErr = fetchErr
+		if !isRetryableFetchError(fetchErr) {
+			return nil, fetchErr
+		}
+	}
+	if errors.Is(lastErr, context.Canceled) {
+		return nil, context.Canceled
+	}
+	return nil, apperrors.New("request_error", lastErr.Error())
+}
+
+type retryableFetchError struct{ err error }
+
+func (e *retryableFetchError) Error() string { return e.err.Error() }
+func (e *retryableFetchError) Unwrap() error { return e.err }
+
+func isRetryableFetchError(err error) bool {
+	var retryable *retryableFetchError
+	if errors.As(err, &retryable) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	return false
+}
+
+func fetchOnce(ctx context.Context, client *http.Client, rawURL string, maxBytes int64, onProgress func(done, total int64)) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, apperrors.New("request_error", err.Error())
 	}
 	req.Header.Set("User-Agent", "Snowman/0.2 (+Debian APT repository client)")
-	resp, err := repositoryHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil, context.Canceled
 		}
-		return nil, apperrors.New("request_error", err.Error())
+		return nil, &retryableFetchError{err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
@@ -244,7 +324,7 @@ func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes 
 			if errors.Is(readErr, context.Canceled) {
 				return nil, context.Canceled
 			}
-			return nil, apperrors.New("request_error", readErr.Error())
+			return nil, &retryableFetchError{err: readErr}
 		}
 	}
 	return buf.Bytes(), nil
