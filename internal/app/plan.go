@@ -651,21 +651,36 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 				moves = append(moves, transaction.Move{Kind: "remove", Source: final, Destination: backup})
 			}
 			stage := filepath.Join(stageRoot, "new", dir)
-			rawBytes := a.Raw
-			if a.RawPath != "" {
-				loaded, loadErr := os.ReadFile(a.RawPath)
-				if loadErr != nil {
-					return apperrors.New("io_error", loadErr.Error())
+			extractErr := func() error {
+				if a.RawPath != "" {
+					// File-backed artifact: stream extraction from disk.
+					// Never ReadFile the whole archive into memory here.
+					f, openErr := os.Open(a.RawPath)
+					if openErr != nil {
+						return openErr
+					}
+					defer f.Close()
+					defer os.Remove(a.RawPath)
+					info, statErr := f.Stat()
+					if statErr != nil {
+						return statErr
+					}
+					if err := store.ExtractMaintainerScriptsAt(plan.Opts.context(), f, info.Size(), stage); err != nil {
+						return err
+					}
+					runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
+					_, err := store.ExtractPackageArchiveAt(plan.Opts.context(), f, info.Size(), stage, a.Manifest)
+					return err
 				}
-				rawBytes = loaded
-				defer os.Remove(a.RawPath)
-			}
-			if err := store.ExtractMaintainerScripts(plan.Opts.context(), rawBytes, stage); err != nil {
-				return apperrors.New("invalid_package", err.Error())
-			}
-			runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
-			if _, err := store.ExtractPackageArchive(plan.Opts.context(), rawBytes, stage, a.Manifest); err != nil {
-				return apperrors.New("invalid_package", err.Error())
+				if err := store.ExtractMaintainerScripts(plan.Opts.context(), a.Raw, stage); err != nil {
+					return err
+				}
+				runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
+				_, err := store.ExtractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest)
+				return err
+			}()
+			if extractErr != nil {
+				return apperrors.New("invalid_package", extractErr.Error())
 			}
 			runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "postinst", "configure")
 			moves = append(moves, transaction.Move{Kind: "install", Source: stage, Destination: final})

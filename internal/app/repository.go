@@ -64,13 +64,67 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if hex.EncodeToString(sum[:]) != expected {
 		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
 	}
-	storeRaw := raw
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		storeRaw, err = deb.ToZip(ctx, raw)
+		// Stream the conversion straight to a temp file: neither the
+		// converted zip nor the decompressed tar ever sits in memory.
+		tmpFile, err := os.CreateTemp("", "snowman-artifact-*.zip")
 		if err != nil {
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		cleanup := func() { tmpFile.Close(); os.Remove(tmpFile.Name()) }
+		if err := deb.ToZipToWriter(ctx, raw, tmpFile); err != nil {
+			cleanup()
 			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 		}
+		info, err := tmpFile.Stat()
+		if err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		zr, err := zip.NewReader(tmpFile, info.Size())
+		if err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+		}
+		manifest, files, err := store.InspectPackageArchiveAt(ctx, tmpFile, info.Size())
+		if err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+		}
+		identityMatches := gversion.Equal(manifest.Version, version)
+		if entry.Debian {
+			if cmp, compareErr := gversion.CompareDebian(manifest.Version, version); compareErr == nil {
+				identityMatches = cmp == 0
+			} else {
+				identityMatches = false
+			}
+		}
+		if gversion.NormalizePackageName(manifest.Name) != gversion.NormalizePackageName(packageName) || !identityMatches {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", "archive identity does not match repository index")
+		}
+		manifestHash, checksumsHash, err := packageMetadataHashesFromZip(zr)
+		if err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, err
+		}
+		modes, err := store.PackageFileModesFromZip(zr, manifest)
+		if err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+		}
+		installedSize, err := packagePayloadSizeFromZip(zr)
+		if err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+		}
+		if err := tmpFile.Close(); err != nil {
+			os.Remove(tmpFile.Name())
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 	}
+	storeRaw := raw
 	manifest, files, err := store.InspectPackageArchive(ctx, storeRaw)
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
@@ -124,6 +178,10 @@ func packagePayloadSize(raw []byte) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return packagePayloadSizeFromZip(reader)
+}
+
+func packagePayloadSizeFromZip(reader *zip.Reader) (int64, error) {
 	var size int64
 	for _, file := range reader.File {
 		if strings.HasPrefix(file.Name, "payload/") && !file.FileInfo().IsDir() {
@@ -151,6 +209,11 @@ func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, err
 	if err != nil {
 		return "", "", err
 	}
+	return packageMetadataHashesFromZip(reader)
+}
+
+func packageMetadataHashesFromZip(reader *zip.Reader) (string, string, error) {
+	var err error
 	var manifest, checksums []byte
 	for _, file := range reader.File {
 		switch filepath.ToSlash(file.Name) {

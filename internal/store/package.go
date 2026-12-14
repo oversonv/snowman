@@ -171,6 +171,21 @@ func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManif
 	if err != nil {
 		return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
 	}
+	return inspectPackageZip(ctx, reader)
+}
+
+// InspectPackageArchiveAt is InspectPackageArchive for a file-backed zip:
+// the archive is read via ReaderAt and never loaded into memory whole.
+func InspectPackageArchiveAt(ctx context.Context, r io.ReaderAt, size int64) (domain.PackageManifest, []string, error) {
+	reader, err := zip.NewReader(r, size)
+	if err != nil {
+		return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
+	}
+	return inspectPackageZip(ctx, reader)
+}
+
+func inspectPackageZip(ctx context.Context, reader *zip.Reader) (domain.PackageManifest, []string, error) {
+	var err error
 	files := map[string]*zip.File{}
 	var packageTOML, checksums []byte
 	var payloadSize int64
@@ -321,6 +336,19 @@ func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination strin
 	if err != nil {
 		return err
 	}
+	return extractMaintainerScriptsZip(reader, destination)
+}
+
+// ExtractMaintainerScriptsAt is ExtractMaintainerScripts for a file-backed zip.
+func ExtractMaintainerScriptsAt(ctx context.Context, r io.ReaderAt, size int64, destination string) error {
+	reader, err := zip.NewReader(r, size)
+	if err != nil {
+		return err
+	}
+	return extractMaintainerScriptsZip(reader, destination)
+}
+
+func extractMaintainerScriptsZip(reader *zip.Reader, destination string) error {
 	for _, f := range reader.File {
 		name := filepath.ToSlash(f.Name)
 		if !strings.HasPrefix(name, "maintainer/") || f.FileInfo().IsDir() {
@@ -353,6 +381,19 @@ func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, 
 	if err != nil {
 		return nil, err
 	}
+	return extractPackageZip(reader, destination, manifest)
+}
+
+// ExtractPackageArchiveAt is ExtractPackageArchive for a file-backed zip.
+func ExtractPackageArchiveAt(ctx context.Context, r io.ReaderAt, size int64, destination string, manifest domain.PackageManifest) ([]string, error) {
+	reader, err := zip.NewReader(r, size)
+	if err != nil {
+		return nil, err
+	}
+	return extractPackageZip(reader, destination, manifest)
+}
+
+func extractPackageZip(reader *zip.Reader, destination string, manifest domain.PackageManifest) ([]string, error) {
 	if err := os.MkdirAll(destination, 0o755); err != nil {
 		return nil, err
 	}
@@ -451,6 +492,19 @@ func PackageFileModes(raw []byte, manifest domain.PackageManifest) (map[string]u
 	if err != nil {
 		return nil, err
 	}
+	return PackageFileModesFromZip(reader, manifest)
+}
+
+// PackageFileModesAt is PackageFileModes for a file-backed zip.
+func PackageFileModesAt(r io.ReaderAt, size int64, manifest domain.PackageManifest) (map[string]uint32, error) {
+	reader, err := zip.NewReader(r, size)
+	if err != nil {
+		return nil, err
+	}
+	return PackageFileModesFromZip(reader, manifest)
+}
+
+func PackageFileModesFromZip(reader *zip.Reader, manifest domain.PackageManifest) (map[string]uint32, error) {
 	entrypoints := make(map[string]bool, len(manifest.Entrypoints))
 	for _, entry := range manifest.Entrypoints {
 		entrypoints[filepath.ToSlash(entry)] = true

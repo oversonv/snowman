@@ -50,9 +50,20 @@ type osFileMode uint32
 // ToZip reads the Debian ar container and its control/data tar archives
 // directly. dpkg-deb is deliberately not a runtime dependency.
 func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := ToZipToWriter(ctx, raw, &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ToZipToWriter converts a .deb to the internal zip layout streaming to out.
+// Nothing proportional to the payload size is held in memory: the data tar
+// is decompressed and consumed entry by entry, twice.
+func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 	members, err := ReadDebAr(raw)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var controlArchive, dataArchive []byte
 	var controlName, dataName string
@@ -63,52 +74,52 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 		switch {
 		case member.Name == "debian-binary":
 			if binaryVersionFound {
-				return nil, fmt.Errorf("Debian archive contains duplicate debian-binary members")
+				return fmt.Errorf("Debian archive contains duplicate debian-binary members")
 			}
 			binaryVersionFound = true
 			if strings.TrimSpace(string(member.Data)) != "2.0" {
-				return nil, fmt.Errorf("unsupported Debian binary package version %q", strings.TrimSpace(string(member.Data)))
+				return fmt.Errorf("unsupported Debian binary package version %q", strings.TrimSpace(string(member.Data)))
 			}
 		case strings.HasPrefix(member.Name, "control.tar"):
 			if controlFound {
-				return nil, fmt.Errorf("Debian archive contains duplicate control.tar members")
+				return fmt.Errorf("Debian archive contains duplicate control.tar members")
 			}
 			controlFound = true
 			controlArchive, controlName = member.Data, member.Name
 		case strings.HasPrefix(member.Name, "data.tar"):
 			if dataFound {
-				return nil, fmt.Errorf("Debian archive contains duplicate data.tar members")
+				return fmt.Errorf("Debian archive contains duplicate data.tar members")
 			}
 			dataFound = true
 			dataArchive, dataName = member.Data, member.Name
 		}
 	}
 	if !binaryVersionFound || !controlFound || !dataFound || len(controlArchive) == 0 || len(dataArchive) == 0 {
-		return nil, fmt.Errorf("Debian archive must contain one debian-binary, one control.tar and one data.tar member")
+		return fmt.Errorf("Debian archive must contain one debian-binary, one control.tar and one data.tar member")
 	}
 
 	controlRaw, err := DecompressDebTar(ctx, controlArchive, controlName, maxDebControlSize)
 	if err != nil {
-		return nil, fmt.Errorf("cannot decompress %s: %w", controlName, err)
+		return fmt.Errorf("cannot decompress %s: %w", controlName, err)
 	}
 	control, maintainerContents, maintainerScripts, err := ReadDebControlTarMetadata(controlRaw)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	fields, err := ParseControlFieldsStrict(string(control))
 	if err != nil {
-		return nil, fmt.Errorf("invalid Debian control file: %w", err)
+		return fmt.Errorf("invalid Debian control file: %w", err)
 	}
 	name, ver, arch := fields["package"], fields["version"], fields["architecture"]
 	if !version.IsValidPackageName(name) || !version.ParseDebian(ver).Valid {
-		return nil, fmt.Errorf(".deb contains an invalid Package or Debian Version field: %q %q", name, ver)
+		return fmt.Errorf(".deb contains an invalid Package or Debian Version field: %q %q", name, ver)
 	}
 	if !debArchitectureMatches(arch) {
-		return nil, fmt.Errorf(".deb architecture %q is incompatible with %s/%s (expected %s or all)", arch, platform.GOOS, platform.GOARCH, platform.DebianArchitecture())
+		return fmt.Errorf(".deb architecture %q is incompatible with %s/%s (expected %s or all)", arch, platform.GOOS, platform.GOARCH, platform.DebianArchitecture())
 	}
 	deps, err := ParseDependencies(fields["pre-depends"], fields["depends"])
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// The ar member slices reference the original .deb buffer. Drop all
 	// references except dataArchive before expanding the payload.
@@ -117,28 +128,131 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 	controlRaw = nil
 	control = nil
 	raw = nil
-	payloadRaw, err := DecompressDebTar(ctx, dataArchive, dataName, maxDebPayloadSize)
-	dataArchive = nil
+	type payloadMeta struct {
+		mode   uint32
+		isDir  bool
+		isLink bool
+		target string
+		sha    string
+	}
+	collectMeta := func() (map[string]payloadMeta, []string, map[string]string, int64, error) {
+		stream, err := decompressStream(ctx, dataArchive, dataName)
+		if err != nil {
+			return nil, nil, nil, 0, err
+		}
+		defer stream.Close()
+		tr := tar.NewReader(stream)
+		metas := map[string]payloadMeta{}
+		var order []string
+		hardlinks := map[string]string{}
+		var total int64
+		for {
+			header, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, nil, nil, 0, fmt.Errorf("invalid data.tar archive: %w", err)
+			}
+			name, err := normalizeDebPayloadPath(header.Name)
+			if err != nil {
+				return nil, nil, nil, 0, err
+			}
+			if name == "" {
+				continue
+			}
+			stored, err := mapDebPayloadPath(name)
+			if err != nil && header.Typeflag == tar.TypeDir {
+				if directoryPath, ok := mapDebPayloadDirectoryPath(name); ok {
+					stored = directoryPath
+					err = nil
+				}
+			}
+			if err != nil {
+				return nil, nil, nil, 0, err
+			}
+			mode := uint32(header.Mode) & 0o777
+			if mode == 0 {
+				mode = 0o644
+			}
+			switch header.Typeflag {
+			case tar.TypeDir:
+				if _, exists := metas[stored]; exists {
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+				}
+				metas[stored] = payloadMeta{mode: mode, isDir: true}
+				order = append(order, stored)
+			case tar.TypeReg, tar.TypeRegA:
+				if header.Size < 0 || header.Size > maxDebPayloadSize {
+					return nil, nil, nil, 0, fmt.Errorf("invalid data.tar member size for %q", name)
+				}
+				total += header.Size
+				if total > maxDebPayloadSize {
+					return nil, nil, nil, 0, fmt.Errorf("Debian payload exceeds size limit")
+				}
+				hasher := sha256.New()
+				written, err := io.Copy(hasher, io.LimitReader(tr, header.Size+1))
+				if err != nil {
+					return nil, nil, nil, 0, err
+				}
+				if written != header.Size {
+					return nil, nil, nil, 0, fmt.Errorf("invalid data.tar member contents for %q", name)
+				}
+				if _, exists := metas[stored]; exists {
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+				}
+				metas[stored] = payloadMeta{mode: mode, sha: hex.EncodeToString(hasher.Sum(nil))}
+				order = append(order, stored)
+			case tar.TypeSymlink:
+				target, targetErr := normalizeDebSymlinkTarget(stored, name, header.Linkname)
+				if targetErr != nil || !platform.SafeSymlinkTarget(stored, target) {
+					return nil, nil, nil, 0, fmt.Errorf("unsafe Debian symlink %q -> %q", stored, header.Linkname)
+				}
+				if _, exists := metas[stored]; exists {
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+				}
+				metas[stored] = payloadMeta{mode: 0o120000, isLink: true, target: target}
+				order = append(order, stored)
+			case tar.TypeLink:
+				target, targetErr := normalizeDebPayloadPath(header.Linkname)
+				if targetErr != nil {
+					return nil, nil, nil, 0, targetErr
+				}
+				mappedTarget, targetErr := mapDebPayloadPath(target)
+				if targetErr != nil {
+					return nil, nil, nil, 0, targetErr
+				}
+				hardlinks[stored] = mappedTarget
+				order = append(order, stored)
+				metas[stored] = payloadMeta{mode: mode}
+			default:
+				return nil, nil, nil, 0, fmt.Errorf("unsupported special Debian payload entry %q (type %d)", name, header.Typeflag)
+			}
+		}
+		for linkName, targetName := range hardlinks {
+			target, ok := metas[targetName]
+			if !ok || target.isDir || target.isLink {
+				return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file", targetName)
+			}
+			metas[linkName] = payloadMeta{mode: metas[linkName].mode, sha: target.sha}
+		}
+		return metas, order, hardlinks, total, nil
+	}
+	metas, _, hardlinks, _, err := collectMeta()
 	if err != nil {
-		return nil, fmt.Errorf("cannot decompress %s: %w", dataName, err)
+		return err
 	}
-	files, err := readDebDataTar(payloadRaw)
-	payloadRaw = nil
-	if err != nil {
-		return nil, err
+	if len(metas) == 0 {
+		return fmt.Errorf(".deb contains no supported payload files")
 	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf(".deb contains no supported payload files")
-	}
-
-	paths := make([]string, 0, len(files))
-	for name := range files {
+	paths := make([]string, 0, len(metas))
+	for name := range metas {
 		paths = append(paths, name)
 	}
 	sort.Strings(paths)
 	entrypoints := []string{}
 	for _, name := range paths {
-		if strings.HasPrefix(name, "payload/bin/") && !files[name].isDir {
+		if strings.HasPrefix(name, "payload/bin/") && !metas[name].isDir {
 			entrypoints = append(entrypoints, name)
 		}
 	}
@@ -159,19 +273,16 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 		fmt.Fprintf(&manifest, "maintainer_scripts = %s\n", toml.QuoteArray(maintainerScripts))
 	}
 	manifestRaw := []byte(manifest.String())
-
 	checksums := strings.Builder{}
-	for _, name := range paths {
-		if files[name].isDir {
+	for _, entryName := range paths {
+		if metas[entryName].isDir || metas[entryName].isLink {
 			continue
 		}
-		sum := sha256.Sum256(files[name].data)
-		fmt.Fprintf(&checksums, "%s  %s\n", hex.EncodeToString(sum[:]), name)
+		fmt.Fprintf(&checksums, "%s  %s\n", metas[entryName].sha, entryName)
 	}
-	var output bytes.Buffer
-	zw := zip.NewWriter(&output)
-	write := func(name string, content []byte, mode uint32) error {
-		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+	zw := zip.NewWriter(out)
+	write := func(entryName string, content []byte, mode uint32) error {
+		header := &zip.FileHeader{Name: entryName, Method: zip.Deflate}
 		header.SetMode(fileModeForZip(mode))
 		w, err := zw.CreateHeader(header)
 		if err != nil {
@@ -181,40 +292,178 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 		return err
 	}
 	if err := write("package.toml", manifestRaw, 0o644); err != nil {
-		return nil, err
+		return err
 	}
 	if err := write("checksums.sha256", []byte(checksums.String()), 0o644); err != nil {
-		return nil, err
+		return err
 	}
-	for _, name := range paths {
-		entry := files[name]
-		delete(files, name)
-		mode := uint32(entry.mode)
-		if entry.isDir {
-			header := &zip.FileHeader{Name: strings.TrimSuffix(name, "/") + "/", Method: zip.Store}
-			header.SetMode(os.ModeDir | os.FileMode(mode))
-			if _, err := zw.CreateHeader(header); err != nil {
-				return nil, err
+	stream, err := decompressStream(ctx, dataArchive, dataName)
+	if err != nil {
+		return err
+	}
+	defer stream.Close()
+	tr := tar.NewReader(stream)
+	for {
+		header, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("invalid data.tar archive: %w", err)
+		}
+		name, err := normalizeDebPayloadPath(header.Name)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			continue
+		}
+		stored, err := mapDebPayloadPath(name)
+		if err != nil && header.Typeflag == tar.TypeDir {
+			if directoryPath, ok := mapDebPayloadDirectoryPath(name); ok {
+				stored = directoryPath
+				err = nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+		meta, known := metas[stored]
+		if !known {
+			return fmt.Errorf("unexpected payload entry %q in second pass", stored)
+		}
+		mode := meta.mode
+		if header.Typeflag == tar.TypeDir {
+			zipHeader := &zip.FileHeader{Name: strings.TrimSuffix(stored, "/") + "/", Method: zip.Store}
+			zipHeader.SetMode(os.ModeDir | os.FileMode(mode))
+			if _, err := zw.CreateHeader(zipHeader); err != nil {
+				return err
 			}
 			continue
 		}
-		if strings.HasPrefix(name, "payload/bin/") && mode&0o111 == 0 {
+		if header.Typeflag == tar.TypeLink {
+			// Hardlink contents are materialized in a third pass below.
+			continue
+		}
+		zipHeader := &zip.FileHeader{Name: stored, Method: zip.Deflate}
+		if strings.HasPrefix(stored, "payload/bin/") && mode&0o111 == 0 {
 			mode |= 0o111
 		}
-		if err := write(name, entry.data, mode); err != nil {
-			return nil, err
+		if meta.isLink {
+			zipHeader.SetMode(fileModeForZip(0o120000))
+			w, err := zw.CreateHeader(zipHeader)
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write([]byte(meta.target)); err != nil {
+				return err
+			}
+			continue
+		}
+		zipHeader.SetMode(fileModeForZip(mode))
+		w, err := zw.CreateHeader(zipHeader)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(w, tr); err != nil {
+			return err
+		}
+	}
+	// Third pass: materialize hardlinks as copies of their targets.
+	for linkName, targetName := range hardlinks {
+		linkStream, err := decompressStream(ctx, dataArchive, dataName)
+		if err != nil {
+			return err
+		}
+		linkTar := tar.NewReader(linkStream)
+		found := false
+		for {
+			header, err := linkTar.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				linkStream.Close()
+				return fmt.Errorf("invalid data.tar archive: %w", err)
+			}
+			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+				continue
+			}
+			entryName, err := normalizeDebPayloadPath(header.Name)
+			if err != nil {
+				linkStream.Close()
+				return err
+			}
+			storedName, err := mapDebPayloadPath(entryName)
+			if err != nil || storedName != targetName {
+				continue
+			}
+			zipHeader := &zip.FileHeader{Name: linkName, Method: zip.Deflate}
+			zipHeader.SetMode(fileModeForZip(metas[linkName].mode))
+			w, err := zw.CreateHeader(zipHeader)
+			if err != nil {
+				linkStream.Close()
+				return err
+			}
+			if _, err := io.Copy(w, linkTar); err != nil {
+				linkStream.Close()
+				return err
+			}
+			found = true
+			break
+		}
+		linkStream.Close()
+		if !found {
+			return fmt.Errorf("Debian hardlink target %q not found in payload", targetName)
 		}
 	}
 	for _, scriptName := range maintainerScripts {
 		if err := write("maintainer/"+scriptName, maintainerContents[scriptName], 0o755); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	files = nil
-	if err := zw.Close(); err != nil {
-		return nil, err
+	return zw.Close()
+}
+
+func decompressStream(ctx context.Context, raw []byte, memberName string) (io.ReadCloser, error) {
+	switch {
+	case strings.HasSuffix(memberName, ".gz"):
+		return gzip.NewReader(bytes.NewReader(raw))
+	case strings.HasSuffix(memberName, ".bz2"):
+		return io.NopCloser(bzip2.NewReader(bytes.NewReader(raw))), nil
+	case strings.HasSuffix(memberName, ".xz"):
+		tool, err := exec.LookPath("xz")
+		if err != nil {
+			return nil, fmt.Errorf("xz is required to read xz-compressed Debian archives")
+		}
+		pipeCtx, cancel := context.WithCancel(ctx)
+		cmd := exec.CommandContext(pipeCtx, tool, "-dc", "--")
+		cmd.Stdin = bytes.NewReader(raw)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("xz decompression failed: %w", err)
+		}
+		if err := cmd.Start(); err != nil {
+			cancel()
+			return nil, fmt.Errorf("xz decompression failed: %w", err)
+		}
+		return &xzStream{reader: stdout, cmd: cmd, cancel: cancel}, nil
+	default:
+		return io.NopCloser(bytes.NewReader(raw)), nil
 	}
-	return output.Bytes(), nil
+}
+
+type xzStream struct {
+	reader io.Reader
+	cmd    *exec.Cmd
+	cancel context.CancelFunc
+}
+
+func (s *xzStream) Read(p []byte) (int, error) { return s.reader.Read(p) }
+func (s *xzStream) Close() error {
+	s.cancel()
+	return s.cmd.Wait()
 }
 
 // ReadDebAr parses an ar archive from raw .deb bytes.
