@@ -211,7 +211,8 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 				if _, exists := metas[stored]; exists {
 					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
 				}
-				metas[stored] = payloadMeta{mode: 0o120000, isLink: true, target: target}
+				targetSum := sha256.Sum256([]byte(target))
+				metas[stored] = payloadMeta{mode: 0o120000, isLink: true, target: target, sha: hex.EncodeToString(targetSum[:])}
 				order = append(order, stored)
 			case tar.TypeLink:
 				target, targetErr := normalizeDebPayloadPath(header.Linkname)
@@ -275,7 +276,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 	manifestRaw := []byte(manifest.String())
 	checksums := strings.Builder{}
 	for _, entryName := range paths {
-		if metas[entryName].isDir || metas[entryName].isLink {
+		if metas[entryName].isDir {
 			continue
 		}
 		fmt.Fprintf(&checksums, "%s  %s\n", metas[entryName].sha, entryName)
