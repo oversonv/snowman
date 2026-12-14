@@ -26,6 +26,10 @@ const (
 	colorUsageBlueBold   = "1;38;5;75"
 	colorUsageWhiteBold  = "1"
 	colorUsageLightGray  = "2"
+	colorUsageHeading    = "34"
+	colorUsageCyan       = "96"
+	colorUsageBright     = "97"
+	colorUsageGray       = "37"
 	colorTrackMuted      = "30;2"
 	colorResetFg         = "\033[39m"
 	progressTickInterval = 40 * time.Millisecond
@@ -341,7 +345,7 @@ func reportError(ctx context.Context, err error) int {
 		appErr = &apperrors.AppError{Code: "internal_error"}
 	}
 	if terminalColorsEnabled(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "\033[38;5;203merror\033[0m: %s\n", appErr.UserMessage())
+		fmt.Fprintf(os.Stderr, "\033[%smerror:%s \033[%sm%s%s\n", colorUsageHeading, resetColor, colorUsageGray, appErr.UserMessage(), resetColor)
 	} else {
 		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.UserMessage())
 	}
@@ -358,7 +362,7 @@ func reportError(ctx context.Context, err error) int {
 			hint = "hint: expected format: package#version"
 		}
 		if terminalColorsEnabled(os.Stderr) {
-			fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageLightGray, hint, resetColor)
+			fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageGray, hint, resetColor)
 		} else {
 			fmt.Fprintln(os.Stderr, hint)
 		}

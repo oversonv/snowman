@@ -93,7 +93,7 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		t.Fatalf("plain usage should not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Usage: snowman [-h] [-n] [-y] [--refresh] [--json] [--version] [--debug] [--profile NAME] <command> [argument]",
+		"Usage: snowman [options] [-h] [-n] [-y] [--refresh] [--json] [--version] [--debug] [--profile NAME] <command> [argument]",
 		"Commands:",
 		"  help",
 		"  version",
@@ -119,10 +119,10 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 
 	colored := formatUsage(true)
 	for _, ansi := range []string{
-		"\033[" + colorUsageBlueBold + "m",
-		"\033[" + colorUsageBlue + "m",
-		"\033[" + colorUsageWhiteBold + "m",
-		"\033[" + colorUsageLightGray + "m",
+		"\033[" + colorUsageHeading + "m",
+		"\033[" + colorUsageCyan + "m",
+		"\033[" + colorUsageBright + "m",
+		"\033[" + colorUsageGray + "m",
 		resetColor,
 	} {
 		if !strings.Contains(colored, ansi) {

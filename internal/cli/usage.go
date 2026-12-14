@@ -22,11 +22,11 @@ func styleUsage(value, color string, colored bool) string {
 func formatUsageLine(name, args, desc string, padWidth int, colored bool) string {
 	var b strings.Builder
 	b.WriteString("  ")
-	b.WriteString(styleUsage(name, colorUsageWhiteBold, colored))
+	b.WriteString(styleUsage(name, colorUsageCyan, colored))
 	plainLen := len(name)
 	if args != "" {
 		b.WriteByte(' ')
-		b.WriteString(styleUsage(args, colorUsageBlue, colored))
+		b.WriteString(styleUsage(args, colorUsageGray, colored))
 		plainLen += 1 + len(args)
 	}
 	if desc != "" {
@@ -35,7 +35,7 @@ func formatUsageLine(name, args, desc string, padWidth int, colored bool) string
 			gap = padWidth - plainLen
 		}
 		b.WriteString(strings.Repeat(" ", gap))
-		b.WriteString(styleUsage(desc, colorUsageLightGray, colored))
+		b.WriteString(styleUsage(desc, colorUsageGray, colored))
 	}
 	b.WriteByte('\n')
 	return b.String()
@@ -43,13 +43,17 @@ func formatUsageLine(name, args, desc string, padWidth int, colored bool) string
 
 func formatUsage(colored bool) string {
 	var b strings.Builder
-	b.WriteString(styleUsage("Usage:", colorUsageBlueBold, colored))
+	b.WriteString(styleUsage("Environment and channel package manager.", colorUsageBright, colored))
+	b.WriteString("\n\n")
+	b.WriteString(styleUsage("Usage:", colorUsageHeading, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("snowman", colorUsageWhiteBold, colored))
+	b.WriteString(styleUsage("snowman", colorUsageBright, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("[-h] [-n] [-y] [--refresh] [--json] [--version] [--debug] [--profile NAME]", colorUsageLightGray, colored))
+	b.WriteString(styleUsage("[options]", colorUsageCyan, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("<command> [argument]", colorUsageBlue, colored))
+	b.WriteString(styleUsage("[-h] [-n] [-y] [--refresh] [--json] [--version] [--debug] [--profile NAME]", colorUsageCyan, colored))
+	b.WriteByte(' ')
+	b.WriteString(styleUsage("<command> [argument]", colorUsageGray, colored))
 	b.WriteString("\n\n")
 
 	commands := []usageEntry{
@@ -59,7 +63,7 @@ func formatUsage(colored bool) string {
 	for _, definition := range cliCommandDefinitions {
 		commands = append(commands, usageEntry{name: definition.Name, args: definition.Args})
 	}
-	b.WriteString(styleUsage("Commands:", colorUsageBlueBold, colored))
+	b.WriteString(styleUsage("Commands:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, entry := range commands {
 		b.WriteString(formatUsageLine(entry.name, entry.args, "", 0, colored))
@@ -67,14 +71,14 @@ func formatUsage(colored bool) string {
 	b.WriteByte('\n')
 
 	aliases := cliAliasUsageEntries()
-	b.WriteString(styleUsage("Aliases:", colorUsageBlueBold, colored))
+	b.WriteString(styleUsage("Aliases:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, entry := range aliases {
 		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 34, colored))
 	}
 	b.WriteByte('\n')
 
-	b.WriteString(styleUsage("Options:", colorUsageBlueBold, colored))
+	b.WriteString(styleUsage("Options:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	b.WriteString(formatUsageLine("--profile", "NAME", "target an environment profile (supported env commands)", 16, colored))
 	b.WriteByte('\n')
@@ -90,11 +94,13 @@ func formatUsage(colored bool) string {
 		{name: "--version", desc: "show version and exit"},
 		{name: "--debug", desc: "write diagnostic details to ~/snow/logs/debug.log"},
 	}
-	b.WriteString(styleUsage("Flags:", colorUsageBlueBold, colored))
+	b.WriteString(styleUsage("Flags:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, entry := range flags {
 		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 16, colored))
 	}
+	b.WriteString("\n")
+	b.WriteString(styleUsage("Use 'snowman help' for more details.", colorUsageGray, colored))
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
@@ -113,14 +119,26 @@ func formatGroupUsage(topic string, colored bool) string {
 	if group != "env" && group != "channel" && group != "profiles" && group != "store" && group != "system" {
 		return formatUsage(colored)
 	}
+	groupDesc := map[string]string{
+		"env":      "Manage environment packages",
+		"channel":  "Manage channel sources",
+		"profiles": "Manage environment profiles",
+		"store":    "Inspect and maintain the local package store",
+		"system":   "System diagnostics and cleanup",
+	}[group]
 	var b strings.Builder
-	b.WriteString(styleUsage("Usage:", colorUsageBlueBold, colored))
+	if groupDesc != "" {
+		b.WriteString(styleUsage(groupDesc+".", colorUsageBright, colored))
+		b.WriteString("\n\n")
+	}
+	b.WriteString(styleUsage("Usage:", colorUsageHeading, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("snowman", colorUsageWhiteBold, colored))
+	b.WriteString(styleUsage("snowman", colorUsageBright, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage(group+" <action> [argument]", colorUsageBlue, colored))
+	b.WriteString(styleUsage(group, colorUsageCyan, colored))
+	b.WriteString(styleUsage(" <action> [argument]", colorUsageGray, colored))
 	b.WriteString("\n\n")
-	b.WriteString(styleUsage("Commands:", colorUsageBlueBold, colored))
+	b.WriteString(styleUsage("Commands:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, definition := range cliGroupDefinitions(group) {
 		b.WriteString(formatUsageLine(definition.Name, definition.Args, "", 0, colored))
