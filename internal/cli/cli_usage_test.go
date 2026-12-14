@@ -99,6 +99,8 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"  version",
 		"  doctor",
 		"  clean",
+		"  self-update [--check]",
+		"  shellenv <bash|zsh|fish>",
 		"  env search [--installed] [query...]",
 		"  env info <repo>#<package>#<version>",
 		"  profiles use <name>",

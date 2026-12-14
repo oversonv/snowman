@@ -163,7 +163,7 @@ func cliCompletionActions(group string) []string {
 }
 
 func cliTopLevelCompletionWords() []string {
-	words := []string{"help", "version", "doctor", "clean", "completion", "shellenv", "env", "channel", "profiles", "store", "system"}
+	words := []string{"help", "version", "doctor", "clean", "self-update", "completion", "shellenv", "env", "channel", "profiles", "store", "system"}
 	for _, alias := range cliAliasDefinitions {
 		words = append(words, alias.Words...)
 	}

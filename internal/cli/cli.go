@@ -295,6 +295,8 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		positional = []string{"system", "clean"}
 	} else if len(positional) >= 1 && positional[0] == "self-update" {
 		positional = append([]string{"system"}, positional...)
+	} else if len(positional) >= 1 && positional[0] == "shellenv" {
+		positional = append([]string{"env"}, positional...)
 	} else if action, isShortcut := topLevelEnvShortcuts[positional[0]]; isShortcut {
 		expanded := make([]string, 0, len(positional)+1)
 		expanded = append(expanded, "env", action)

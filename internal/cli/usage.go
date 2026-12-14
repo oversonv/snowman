@@ -58,6 +58,8 @@ func formatUsage(colored bool) string {
 
 	commands := []usageEntry{
 		{name: "help"}, {name: "version"}, {name: "doctor"}, {name: "clean"},
+		{name: "self-update", args: "[--check]"},
+		{name: "shellenv", args: "<bash|zsh|fish>"},
 		{name: "completion", args: "<bash|zsh|fish>"},
 	}
 	for _, definition := range cliCommandDefinitions {
