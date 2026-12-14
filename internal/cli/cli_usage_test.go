@@ -104,7 +104,7 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"  profiles use <name>",
 		"  store gc",
 		"Aliases:",
-		"  install, i <repo>#<package>#<version>...",
+		"  install <repo>#<package>#<version>...",
 		"alias for env install",
 		"Options:",
 		"  --profile NAME  target an environment profile",

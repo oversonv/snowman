@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.3.9-7c3aed?style=for-the-badge" alt="Snowman 1.3.9">
+  <img src="https://img.shields.io/badge/Snowman-1.3.10-7c3aed?style=for-the-badge" alt="Snowman 1.3.10">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.3.9">Release v1.3.1</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.3.10">Release v1.3.10</a>
 </p>
 
 ---
@@ -34,7 +34,7 @@ Snowman works alongside the host package manager. It does not install, remove, o
 
 ### Install
 
-The `v1.3.9` release provides:
+The `v1.3.10` release provides:
 
 | Binary | Platform |
 |---|---|
@@ -48,7 +48,7 @@ Install with:
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-The installer requires `curl` or `wget`. **It does not currently verify the downloaded binary against `SHA256SUMS`.** For manual verification, download the matching checksum file and run `sha256sum -c SHA256SUMS` in the directory containing all listed release binaries.
+The installer requires `curl` or `wget` and verifies the downloaded binary against the release `SHA256SUMS` before installing it.
 
 APT signature verification requires `gpgv`; XZ-compressed indexes or package archives require `xz`. On Bionic:
 
@@ -113,7 +113,18 @@ Packages run with the permissions of the user who launches them. The Store and p
 
 ### Commands and links
 
-Run `snowman --help` or `snowman help GROUP` for the full command list. Main groups: `env`, `channel`, `profiles`, and `store`. Shell completions are available with `snowman completion bash|zsh|fish`. Supported read-only queries also accept `--json`.
+Run `snowman --help` or `snowman help GROUP` for the full command list.
+
+- `env` — `install`, `remove`, `list`, `search`, `shellenv`, `info`, `show`, `files`, `owns`, `why`, `rdepends`, `freeze`, `unfreeze`, `frozen`, `update`
+- `channel` — `install`, `remove`, `list`, `fetch`
+- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `rollback`, `prune`, `update`
+- `store gc`, `system doctor|clean|self-update`, top-level `help`, `version`, `doctor`, `clean`, `completion`
+
+Full-word top-level shortcuts for `env` actions are accepted too (e.g. `snowman install termux#neofetch#latest` is the same as `snowman env install ...`). Since v1.3.10 there are **no one/two-letter aliases** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` were removed) — only full action words work.
+
+Shell completions are available with `snowman completion bash|zsh|fish`. Supported read-only queries also accept `--json`.
+
+**What's new in v1.3.10:** help output restyled (blue headings, cyan commands, white program name, gray descriptions); large-package installs stream to disk instead of holding the whole archive in RAM (fixes the silent app kill on packages like `golang`); short aliases removed (see above).
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Releases](https://github.com/oversonv/snowman/releases)
@@ -139,7 +150,7 @@ Snowman работает рядом с системным пакетным ме�
 
 ### Установка
 
-В релизе `v1.3.9` доступны бинарники:
+В релизе `v1.3.10` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
@@ -153,7 +164,7 @@ Snowman работает рядом с системным пакетным ме�
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-Установщику нужен `curl` или `wget`. **Сейчас он не сверяет скачанный бинарник с `SHA256SUMS`.** Для ручной проверки скачайте файл контрольных сумм и выполните `sha256sum -c SHA256SUMS` в каталоге со всеми перечисленными бинарниками релиза.
+Установщику нужен `curl` или `wget`; он сверяет скачанный бинарник с `SHA256SUMS` релиза перед установкой.
 
 Для проверки подписей APT нужен `gpgv`; для XZ-сжатых индексов и архивов пакетов — `xz`. В Bionic:
 
@@ -218,7 +229,18 @@ Snowman — **не полноценная замена `dpkg`**. Он подде
 
 ### Команды и ссылки
 
-Полный список команд: `snowman --help` или `snowman help GROUP`. Основные группы: `env`, `channel`, `profiles` и `store`. Генерация автодополнения: `snowman completion bash|zsh|fish`. Поддерживаемые read-only запросы также принимают `--json`.
+Полный список команд: `snowman --help` или `snowman help GROUP`.
+
+- `env` — `install`, `remove`, `list`, `search`, `shellenv`, `info`, `show`, `files`, `owns`, `why`, `rdepends`, `freeze`, `unfreeze`, `frozen`, `update`
+- `channel` — `install`, `remove`, `list`, `fetch`
+- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `rollback`, `prune`, `update`
+- `store gc`, `system doctor|clean|self-update`, верхний уровень: `help`, `version`, `doctor`, `clean`, `completion`
+
+Работают и полнословные сокращения верхнего уровня для действий `env` (например, `snowman install termux#neofetch#latest` — то же, что `snowman env install ...`). С версии 1.3.10 **одно- и двухбуквенных алиасов нет** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` удалены) — принимаются только полные слова действий.
+
+Генерация автодополнения: `snowman completion bash|zsh|fish`. Поддерживаемые read-only запросы также принимают `--json`.
+
+**Что нового в 1.3.10:** переоформлен help (синие заголовки, циановые команды, белое имя программы, серые описания); установка крупных пакетов идёт потоком на диск без загрузки архива целиком в память (исправлен молчаливый kill приложения на пакетах вроде `golang`); удалены короткие алиасы (см. выше).
 
 - [Архитектура](docs/ARCHITECTURE.md)
 - [Релизы](https://github.com/oversonv/snowman/releases)

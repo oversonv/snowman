@@ -491,24 +491,9 @@ func isKnownCLIGroup(group string) bool {
 }
 
 func canonicalEnvAction(action string) string {
-	switch action {
-	case "i":
-		return "install"
-	case "r":
-		return "remove"
-	case "u":
-		return "update"
-	case "l":
-		return "list"
-	case "f":
-		return "freeze"
-	case "uf":
-		return "unfreeze"
-	case "lf":
-		return "frozen"
-	default:
-		return action
-	}
+	// Short one/two-letter env aliases (i, r, u, l, s, f, uf, lf) were
+	// removed: only full action words are accepted.
+	return action
 }
 
 func profileDisplayName(name string) string {

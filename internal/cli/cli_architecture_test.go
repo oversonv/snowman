@@ -43,10 +43,10 @@ func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 		argv       []string
 		wantStderr string
 	}{
-		{"single letter alias argument", []string{"env", "i", "f"}, "error: Package must be specified as <repo>#<package>#<version>. (f)\nhint: expected format: repo#package#version\n"},
-		{"repo only", []string{"env", "i", "termux"}, "error: Package must be specified as <repo>#<package>#<version>. (termux)\nhint: expected format: repo#package#version\n"},
-		{"repo and version only", []string{"env", "i", "termux#latest"}, "error: Package must be specified as <repo>#<package>#<version>. (termux#latest)\nhint: expected format: repo#package#version\n"},
-		{"package and version only", []string{"env", "i", "package#latest"}, "error: Package must be specified as <repo>#<package>#<version>. (package#latest)\nhint: expected format: repo#package#version\n"},
+		{"single letter action argument", []string{"env", "install", "f"}, "error: Package must be specified as <repo>#<package>#<version>. (f)\nhint: expected format: repo#package#version\n"},
+		{"repo only", []string{"env", "install", "termux"}, "error: Package must be specified as <repo>#<package>#<version>. (termux)\nhint: expected format: repo#package#version\n"},
+		{"repo and version only", []string{"env", "install", "termux#latest"}, "error: Package must be specified as <repo>#<package>#<version>. (termux#latest)\nhint: expected format: repo#package#version\n"},
+		{"package and version only", []string{"env", "install", "package#latest"}, "error: Package must be specified as <repo>#<package>#<version>. (package#latest)\nhint: expected format: repo#package#version\n"},
 		{"empty install spec", []string{"env", "install", ""}, "error: Package must be specified as <repo>#<package>#<version>.\nhint: expected format: repo#package#version\n"},
 		{"empty update spec", []string{"env", "update", ""}, "error: Updates must be specified as <repo>#<package|all>#latest.\nhint: expected format: repo#package#latest\n"},
 		{"too many info arguments", []string{"env", "info", "main#package#latest", "extra"}, "error: Package must be specified as <repo>#<package>#<version>. (extra)\nhint: expected format: repo#package#version\n"},

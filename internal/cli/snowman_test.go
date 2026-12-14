@@ -408,14 +408,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.3.9" || metadata.Status != "release" || metadata.Data != "2026-12-15" {
+	if metadata.Name != "snowman" || metadata.Version != "1.3.10" || metadata.Status != "release" || metadata.Data != "2026-12-15" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.3.9\nstatus: release\ndata: 2026-12-15\n"
+	want := "name: snowman\nversion: 1.3.10\nstatus: release\ndata: 2026-12-15\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
@@ -957,10 +957,12 @@ func TestEnvUpdateAliasIsRegistered(t *testing.T) {
 	if err != nil || options.handled || options.debug || options.profile != "work" || !store.SameStrings(options.positional, []string{"env", "update", "termux#all#latest"}) {
 		t.Fatalf("profile selector was not parsed independently from the env command: args=%#v profile=%q handled=%v err=%v", options.positional, options.profile, options.handled, err)
 	}
-	aliases := map[string]string{"i": "install", "r": "remove", "u": "update", "l": "list", "f": "freeze", "uf": "unfreeze", "lf": "frozen"}
-	for short, full := range aliases {
-		if got := canonicalEnvAction(short); got != full {
-			t.Errorf("env alias %q resolved to %q, want %q", short, got, full)
+	for _, short := range []string{"i", "r", "u", "l", "s", "f", "uf", "lf"} {
+		if got := canonicalEnvAction(short); got != short {
+			t.Errorf("short env alias %q must not resolve, got %q", short, got)
+		}
+		if _, ok := topLevelEnvShortcuts[short]; ok {
+			t.Errorf("short env alias %q must not be registered as a top-level shortcut", short)
 		}
 	}
 }
