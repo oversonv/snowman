@@ -1,6 +1,12 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/oversonv/snowman/internal/domain"
@@ -27,4 +33,99 @@ func TestCollectStoreGCDryRunOnFreshInstall(t *testing.T) {
 	if report.RemovedItems != 0 {
 		t.Fatalf("unexpected report: %+v", report)
 	}
+}
+
+// writeDoctorFixture writes a store artifact that passes VerifyStoredPackage,
+// mirroring internal/store's closure-light fixture.
+func writeDoctorFixture(t *testing.T, paths platform.AppPaths, name string) domain.InstalledPackage {
+	t.Helper()
+	version := "1.0.0"
+	dir := "fixture-" + name + "-" + version
+	root := filepath.Join(paths.Store, dir)
+	if err := os.MkdirAll(filepath.Join(root, "payload", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(fmt.Sprintf("[package]\nname = %q\nversion = %q\nplatform = \"all\"\narchitecture = \"all\"\ndependencies = []\nentrypoints = [%q]\n", name, version, "payload/bin/"+name))
+	payload := []byte("#!/bin/sh\nexit 0\n")
+	digest := sha256.Sum256(payload)
+	checksums := []byte(hex.EncodeToString(digest[:]) + "  payload/bin/" + name + "\n")
+	for path, data := range map[string][]byte{
+		filepath.Join(root, "package.toml"):         manifest,
+		filepath.Join(root, "checksums.sha256"):     checksums,
+		filepath.Join(root, "payload", "bin", name): payload,
+	} {
+		mode := os.FileMode(0o644)
+		if filepath.Base(path) == name {
+			mode = 0o755
+		}
+		if err := platform.AtomicWriteFile(path, data, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return domain.InstalledPackage{
+		Name: name, Version: version, Dir: dir, Source: "fixture",
+		Dependencies: []string{}, Entrypoints: []string{"payload/bin/" + name},
+		Files: []string{"package.toml", "checksums.sha256", "payload/bin/" + name},
+		Modes: map[string]uint32{"package.toml": 0o644, "checksums.sha256": 0o644, "payload/bin/" + name: 0o755},
+	}
+}
+
+// BUG-03: on a current-format install Packages is empty; packages live in
+// Artifacts + ProfileClosures. Doctor must verify the active profile's
+// packages and flag a corrupted artifact.
+func TestCollectDoctorReportVerifiesProfileClosureNotRawPackages(t *testing.T) {
+	setup := func(t *testing.T) (platform.AppPaths, domain.Database, domain.Settings, domain.InstalledPackage) {
+		t.Helper()
+		paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+		if err := os.MkdirAll(paths.Store, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pkg := writeDoctorFixture(t, paths, "demo")
+		settings := domain.Settings{ProfileName: "default.toml", Enabled: []string{"demo#1.0.0"}}
+		db := store.EmptyDatabase()
+		// Current-format install shape: Artifacts + closure only, no raw Packages.
+		db.Artifacts[pkg.Dir] = pkg
+		db.ProfileClosures[settings.ProfileName] = map[string]string{"demo": pkg.Dir}
+		if err := store.VerifyStoredPackage(paths, pkg); err != nil {
+			t.Fatalf("fixture must verify clean before doctor: %v", err)
+		}
+		return paths, db, settings, pkg
+	}
+	integrityLabel := func(report DoctorReport) string {
+		for _, item := range report.Items {
+			if strings.Contains(item.Label, "store integrity") {
+				return item.Label
+			}
+		}
+		return ""
+	}
+
+	t.Run("intact profile package counted", func(t *testing.T) {
+		paths, db, settings, _ := setup(t)
+		label := integrityLabel(CollectDoctorReport(paths, db, settings))
+		if label != "store integrity (1 packages verified)" {
+			t.Fatalf("doctor integrity line = %q, want 1 package verified (raw Packages=%d)", label, len(db.Packages))
+		}
+	})
+
+	t.Run("corrupted profile artifact flagged", func(t *testing.T) {
+		paths, db, settings, pkg := setup(t)
+		payloadPath := filepath.Join(paths.Store, pkg.Dir, "payload", "bin", "demo")
+		if err := os.WriteFile(payloadPath, []byte("#!/bin/sh\nexit 42\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		report := CollectDoctorReport(paths, db, settings)
+		found := false
+		for _, item := range report.Items {
+			if item.Status == DoctorFail && strings.Contains(item.Label, "store package demo") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("doctor missed corrupted profile artifact; items=%+v", report.Items)
+		}
+		if integrityLabel(report) != "" {
+			t.Fatalf("doctor must not report clean integrity when a package failed; items=%+v", report.Items)
+		}
+	})
 }

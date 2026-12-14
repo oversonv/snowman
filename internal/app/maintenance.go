@@ -115,15 +115,19 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 		add(DoctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")
 	}
 
+	// Verify the active profile's packages, not the raw Packages map:
+	// on current-format installs Packages is empty/legacy-only and the
+	// installed set lives in Artifacts + ProfileClosures.
+	profilePackages := store.PackagesForProfile(db, settings.ProfileName)
 	corrupt := 0
-	for _, pkg := range db.Packages {
+	for _, pkg := range profilePackages {
 		if err := store.VerifyStoredPackage(paths, pkg); err != nil {
 			add(DoctorFail, fmt.Sprintf("store package %s==%s: %v", pkg.Name, pkg.Version, err), "")
 			corrupt++
 		}
 	}
 	if corrupt == 0 {
-		add(DoctorOK, fmt.Sprintf("store integrity (%d packages verified)", len(db.Packages)), "")
+		add(DoctorOK, fmt.Sprintf("store integrity (%d packages verified)", len(profilePackages)), "")
 	}
 
 	if paths.Bin != "" {
