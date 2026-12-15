@@ -3,8 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"github.com/oversonv/snowman/internal/store"
-	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"os/signal"
 	"strings"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	"github.com/oversonv/snowman/internal/app"
-	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -437,58 +434,19 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			}
 		},
 	}
-	var unlock func()
-	if readOnly {
-		// Read-only commands neither create locks nor recover/migrate pending
-		// transactions. Their database/configuration readers are non-mutating.
-		if options.dryRun {
-			if _, statErr := os.Lstat(paths.Transaction); statErr == nil {
-				return reportError(ctx, appError("transaction_failed", "a pending transaction must be recovered before a dry-run; rerun without --dry-run"))
-			} else if !os.IsNotExist(statErr) {
-				return reportError(ctx, appError("io_error", statErr.Error()))
-			}
-		}
-	} else {
-		unlock, err = platform.AcquirePathsLockContext(ctx, paths)
-		if err != nil {
-			return reportError(ctx, appError("io_error", err.Error()))
-		}
-		if err := transaction.Recover(paths, config.JournalHooks()); err != nil {
-			unlock()
-			return reportError(ctx, appError("transaction_failed", err.Error()))
-		}
-	}
-	if unlock != nil {
-		defer unlock()
-	}
-	db, err := store.LoadDatabaseWithOptions(paths.Database, readOnly)
-	if err != nil {
-		return reportError(ctx, err)
-	}
-	settings, err := config.LoadSettingsWithOptions(paths, readOnly)
-	if err != nil {
-		return reportError(ctx, err)
-	}
-	if paths.SystemRoot && !readOnly {
-		if err := app.MigrateLegacyCommandLinks(paths, db, settings); err != nil {
-			return reportError(ctx, err)
-		}
-	}
 	isMutatingEnv := command == "env remove" || command == "env update" || command == "env freeze" || command == "env unfreeze"
-	if isMutatingEnv && profile == "" && !readOnly {
-		// No strict EnsureProfileClosure here: the dispatched app
-		// handlers for these commands (remove/update/freeze) each run
-		// strict closure verification themselves, under the same paths
-		// lock held since dispatch, so a dispatch-level pass would only
-		// re-hash the whole profile. Launcher/link repair still runs
-		// here because it operates on the already-loaded snapshot.
-		if err := app.EnsureProfileLaunchers(paths, db, settings); err != nil {
-			return reportError(ctx, err)
-		}
-		if err := app.MigrateLegacyCommandLinks(paths, db, settings); err != nil {
-			return reportError(ctx, err)
-		}
+	boot, err := app.Bootstrap(cliCtx, paths, app.BootstrapOptions{
+		ReadOnly:      readOnly,
+		DryRun:        options.dryRun,
+		CommandRepair: isMutatingEnv && profile == "" && !readOnly,
+	})
+	if err != nil {
+		return reportError(ctx, err)
 	}
+	if boot.Unlock != nil {
+		defer boot.Unlock()
+	}
+	paths, db, settings := boot.Paths, boot.DB, boot.Settings
 	if group == "env" {
 		return dispatchEnvCommand(command, arg, action, args, paths, db, settings, profile, readOnly, options, execOpts, cacheOpts, cliCtx, &stopActiveProgress)
 	}

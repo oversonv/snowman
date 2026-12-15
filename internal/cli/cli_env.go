@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"runtime"
 	"strings"
@@ -17,7 +16,7 @@ import (
 
 // installedPackageJSON re-exposes the frozen flag in JSON output.
 // Frozen state is per-profile and canonical in Database.ProfileFrozen;
-// callers compute it via store.IsPackageFrozen.
+// callers compute it via app.IsLoadedPackageFrozen.
 type installedPackageJSON struct {
 	InstalledPackage
 	Frozen bool `json:"frozen"`
@@ -30,7 +29,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		// access. Configured-channel lookup is a separate semantic check.
 		for _, spec := range args {
 			repoName, _, _, _ := versionpkg.ParseInstallSpec(spec)
-			if _, exists := apt.RepositoryChannel(settings, repoName); !exists {
+			if _, exists := app.ChannelByName(settings, repoName); !exists {
 				return reportError(cliCtx, appError("channel_not_found", repoName))
 			}
 		}
@@ -138,7 +137,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		resolvedArgs := append([]string(nil), args...)
 		name, version, _ := versionpkg.ParseRemoveSpec(arg)
 		if targetProfile, profileErr := config.LoadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
-			profilePkgs := store.PackagesForProfile(db, targetProfile.ProfileName)
+			profilePkgs := app.PackagesForLoadedProfile(db, targetProfile.ProfileName)
 			for idx, spec := range resolvedArgs {
 				rName, rVer, rErr := versionpkg.ParseRemoveSpec(spec)
 				if rErr == nil && strings.EqualFold(rVer, "latest") {
@@ -215,17 +214,17 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
-			pkgs := store.PackagesForProfile(db, targetProfile.ProfileName)
+			pkgs := app.PackagesForLoadedProfile(db, targetProfile.ProfileName)
 			items := make([]installedPackageJSON, 0, len(pkgs))
 			for _, pkg := range pkgs {
-				items = append(items, installedPackageJSON{InstalledPackage: pkg, Frozen: store.IsPackageFrozen(db, targetProfile.ProfileName, pkg.Name, pkg.Version)})
+				items = append(items, installedPackageJSON{InstalledPackage: pkg, Frozen: app.IsLoadedPackageFrozen(db, targetProfile.ProfileName, pkg.Name, pkg.Version)})
 			}
 			if err := renderJSONOutput(items); err != nil {
 				return reportError(cliCtx, err)
 			}
 			break
 		}
-		lines := store.ListInstalled(db, targetProfile.ProfileName)
+		lines := app.InstalledPackageLines(db, targetProfile.ProfileName)
 		if len(lines) == 0 {
 			fmt.Printf("%s\n", uvDim("No packages are installed in profile "+strings.TrimSuffix(targetProfile.ProfileName, ".toml")+"."))
 		}
@@ -238,8 +237,8 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		if version == "" {
 			if targetProfile, err := config.LoadEnvironmentSettings(paths, profile); err == nil {
-				if curDB, err := store.LoadDatabase(paths.Database); err == nil {
-					if pkg, ok := store.PackagesForProfile(curDB, targetProfile.ProfileName)[versionpkg.NormalizePackageName(name)]; ok {
+				if curDB, err := app.LoadDatabase(paths); err == nil {
+					if pkg, ok := app.ResolveInstalledVersion(curDB, targetProfile.ProfileName, name); ok {
 						version = pkg.Version
 					}
 				}
@@ -255,7 +254,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		lines := store.FrozenPackages(db, targetProfile.ProfileName)
+		lines := app.FrozenPackageLines(db, targetProfile.ProfileName)
 		if options.jsonOutput {
 			if err := renderJSONOutput(lines); err != nil {
 				return reportError(cliCtx, err)
@@ -272,7 +271,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if parseErr != nil {
 			return reportError(cliCtx, parseErr)
 		}
-		if _, exists := apt.RepositoryChannel(settings, repoName); !exists {
+		if _, exists := app.ChannelByName(settings, repoName); !exists {
 			return reportError(cliCtx, appError("channel_not_found", repoName))
 		}
 		updatePlan := app.EnvUpdatePlan{}
@@ -347,7 +346,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		state, err := store.LoadDatabaseWithOptions(paths.Database, readOnly)
+		state, err := app.LoadDatabaseState(paths, readOnly)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -392,7 +391,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		if _, exists := apt.RepositoryChannel(targetProfile, repoName); !exists {
+		if _, exists := app.ChannelByName(targetProfile, repoName); !exists {
 			return reportError(cliCtx, appError("channel_not_found", repoName))
 		}
 		var progress *operationProgress
