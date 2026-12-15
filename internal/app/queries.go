@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/oversonv/snowman/internal/domain"
-	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/store"
 	gversion "github.com/oversonv/snowman/internal/version"
@@ -41,17 +40,6 @@ func FrozenPackageLines(db domain.Database, profile string) []string {
 // IsLoadedPackageFrozen reports whether a package is frozen in a profile.
 func IsLoadedPackageFrozen(db domain.Database, profile, name, version string) bool {
 	return store.IsPackageFrozen(db, profile, name, version)
-}
-
-// LoadDatabaseState loads the database at paths with the given read-only
-// mode, for dispatchers that must reload after an action.
-func LoadDatabaseState(paths platform.AppPaths, readOnly bool) (domain.Database, error) {
-	return store.LoadDatabaseWithOptions(paths.Database, readOnly)
-}
-
-// LoadDatabase loads the database at paths (migrating mode).
-func LoadDatabase(paths platform.AppPaths) (domain.Database, error) {
-	return store.LoadDatabase(paths.Database)
 }
 
 // ResolveInstalledVersion returns the installed version of name in the

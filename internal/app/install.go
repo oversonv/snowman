@@ -41,24 +41,24 @@ type packageInstallRequest struct {
 	ResolvedRepo    string
 }
 
-func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, specs []string, profile string, opts ExecutionOptions, onStart func(), onPlan func(PackageInstallPlan)) error {
+func parseInstallRequests(specs []string) ([]packageInstallRequest, error) {
 	if len(specs) == 0 {
-		return apperrors.New("invalid_env_install_format", "at least one package spec is required")
+		return nil, apperrors.New("invalid_env_install_format", "at least one package spec is required")
 	}
 	requests := make([]packageInstallRequest, 0, len(specs))
 	requestByName := map[string]packageInstallRequest{}
 	for _, spec := range specs {
 		repo, name, version, err := gversion.ParseInstallSpec(spec)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if version == "" {
-			return apperrors.New("invalid_env_install_format", spec+"; version is required")
+			return nil, apperrors.New("invalid_env_install_format", spec+"; version is required")
 		}
 		key := gversion.NormalizePackageName(name)
 		if previous, exists := requestByName[key]; exists {
 			if previous.Repo != repo || !sameRequestedVersion(previous.Version, version) {
-				return apperrors.New("dependency_conflict", name+" was requested more than once with different source or version")
+				return nil, apperrors.New("dependency_conflict", name+" was requested more than once with different source or version")
 			}
 			continue
 		}
@@ -66,10 +66,17 @@ func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, sp
 		requestByName[key] = request
 		requests = append(requests, request)
 	}
-	settings, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
-	if err != nil {
-		return err
-	}
+	return requests, nil
+}
+
+// checkInstallRequestChannels is the per-request channel_not_found
+// check. At base it ran after the target-settings load and BEFORE the
+// active-settings and DB loads; the wrapper preserves that position
+// exactly so direct callers keep the base error precedence and no
+// writable active/DB migration runs on the channel-error path. The
+// Loaded variant rechecks (harmless) for CLI callers whose state was
+// already loaded by Bootstrap.
+func checkInstallRequestChannels(requests []packageInstallRequest, settings domain.Settings) error {
 	for _, request := range requests {
 		if request.Repo != "" {
 			if _, exists := apt.RepositoryChannel(settings, request.Repo); !exists {
@@ -77,15 +84,50 @@ func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, sp
 			}
 		}
 	}
+	return nil
+}
+
+func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, specs []string, profile string, opts ExecutionOptions, onStart func(), onPlan func(PackageInstallPlan)) error {
+	// Parse before loading, preserving the original error precedence.
+	requests, err := parseInstallRequests(specs)
+	if err != nil {
+		return err
+	}
+	settings, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
+	if err != nil {
+		return err
+	}
+	if err := checkInstallRequestChannels(requests, settings); err != nil {
+		return err
+	}
 	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
 	if err != nil {
 		return err
 	}
-	newSettings := config.CloneSettings(settings)
 	db, err := store.LoadDatabaseWithOptions(paths.Database, opts.DryRun)
 	if err != nil {
 		return err
 	}
+	return EnvInstallManyLoaded(paths, specs, opts, onStart, onPlan, settings, active, db)
+}
+
+// EnvInstallManyLoaded is EnvInstallManyForProfileWithProgressWithOptions
+// with caller-loaded state (PERF-11): settings is the target profile's
+// settings (the profile argument of the loading variant), active is the
+// currently-loaded profile's settings, and db is the database snapshot.
+// The CLI dispatcher passes its Bootstrap snapshot (loading the target
+// profile settings itself only when a non-active profile was named), so
+// one invocation loads each input once. Callers must load with the same
+// dry-run mode as opts.DryRun.
+func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts ExecutionOptions, onStart func(), onPlan func(PackageInstallPlan), settings, active domain.Settings, db domain.Database) error {
+	requests, err := parseInstallRequests(specs)
+	if err != nil {
+		return err
+	}
+	if err := checkInstallRequestChannels(requests, settings); err != nil {
+		return err
+	}
+	newSettings := config.CloneSettings(settings)
 	verified := map[string]error{}
 	if err := store.EnsureProfileClosureWithMissingArtifactsWithCache(paths, &db, settings, true, verified); err != nil {
 		return err

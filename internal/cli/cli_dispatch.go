@@ -94,7 +94,7 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 	return 0
 }
 
-func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, db Database, execOpts app.ExecutionOptions, readOnly bool, gc bool) int {
+func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, db Database, settings Settings, execOpts app.ExecutionOptions, readOnly bool, gc bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
@@ -264,7 +264,21 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 				progress.updateInstall(done, total)
 			}
 		}
-		updateErr := app.UpdateProfileWithPlanWithOptions(paths, arg, true, execOpts, func(resolved app.PackageUpdatePlan) {
+		// PERF-11: load the target profile settings once here and pass
+		// them with the Bootstrap active settings + DB snapshot. The
+		// target is the default profile when arg is empty (not
+		// necessarily the active one), so it cannot reuse settings.
+		var targetSettings Settings
+		var targetErr error
+		if arg == "" {
+			targetSettings, targetErr = config.LoadDefaultSettingsWithOptions(paths, execOpts.DryRun)
+		} else {
+			targetSettings, targetErr = config.LoadNamedSettingsWithOptions(paths, arg, execOpts.DryRun)
+		}
+		if targetErr != nil {
+			return reportError(ctx, targetErr)
+		}
+		updateErr := app.UpdateProfileLoaded(paths, true, execOpts, func(resolved app.PackageUpdatePlan) {
 			updatePlan = resolved
 			resolutionElapsed = time.Since(operationStarted)
 			resolvedAt = time.Now()
@@ -273,13 +287,16 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 				renderResolvedTo(&buf, resolved.ResolvedCount, resolutionElapsed)
 				progress.addLog(strings.TrimSuffix(buf.String(), "\n"))
 			}
-		})
+		}, targetSettings, settings, db)
 		if updateErr != nil {
 			if progress != nil {
 				progress.abort()
 			}
 			return reportError(ctx, updateErr)
 		}
+		// Intentionally reload target settings AFTER the update: this
+		// reads post-mutation Enabled state to report whether the
+		// profile has enabled packages (PERF-11 census: legitimate).
 		var updatedSettings Settings
 		var err error
 		if arg == "" {
@@ -421,7 +438,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			}
 			return 0
 		}
-		return dispatchProfileCommand(ctx, command, args, paths, db, execOpts, readOnly, options.gc)
+		return dispatchProfileCommand(ctx, command, args, paths, db, settings, execOpts, readOnly, options.gc)
 	case "store", "system":
 		if command == "system self-update" {
 			if arg != "" && arg != "--check" {
