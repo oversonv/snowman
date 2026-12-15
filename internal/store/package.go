@@ -447,6 +447,17 @@ func ExtractPackageArchiveAt(ctx context.Context, r io.ReaderAt, size int64, des
 	return extractPackageZip(reader, destination, manifest)
 }
 
+// sanitizePayloadMode clamps an archive-supplied mode for on-disk use
+// (SEC-08): Perm() drops the setuid/setgid/sticky and file-type bits
+// os.FileMode carries outside the low 9 permission bits, and we
+// additionally strip other-write (0o002) so a world-writable payload
+// file/dir in a shared or root-owned store cannot be tampered with by
+// another local user and then executed through a published launcher.
+// Owner/group semantics (including exec) are preserved.
+func sanitizePayloadMode(mode os.FileMode) os.FileMode {
+	return mode.Perm() &^ 0o002
+}
+
 func extractPackageZip(reader *zip.Reader, destination string, manifest domain.PackageManifest) ([]string, error) {
 	if err := os.MkdirAll(destination, 0o755); err != nil {
 		return nil, err
@@ -518,11 +529,26 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 			if err := validateNoSymlinkParents(target); err != nil {
 				return nil, err
 			}
-			permissions := f.Mode().Perm()
+			permissions := sanitizePayloadMode(f.Mode())
 			if permissions == 0 {
 				permissions = 0o755
 			}
 			if err := os.MkdirAll(target, permissions); err != nil {
+				return nil, err
+			}
+			// MkdirAll is subject to umask and is a no-op for an
+			// existing dir (e.g. auto-created as a file's parent),
+			// so enforce the sanitized mode exactly, as regular
+			// files below are chmodded. Lstat first: never chmod
+			// through a symlink planted at the final component.
+			info, err := os.Lstat(target)
+			if err != nil {
+				return nil, err
+			}
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return nil, fmt.Errorf("archive directory %q is not a directory", name)
+			}
+			if err := os.Chmod(target, permissions); err != nil {
 				return nil, err
 			}
 			continue
@@ -552,7 +578,7 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 				return nil, err
 			}
 		} else {
-			permissions := mode.Perm()
+			permissions := sanitizePayloadMode(mode)
 			if permissions == 0 {
 				permissions = 0o644
 			}
@@ -605,7 +631,10 @@ func PackageFileModesFromZip(reader *zip.Reader, manifest domain.PackageManifest
 			modes[name] = uint32(os.ModeSymlink)
 			continue
 		}
-		permissions := mode.Perm()
+		// Mirror extraction exactly (incl. the SEC-08 clamp and the
+		// entrypoint exec augmentation below) so VerifyStoredPackage
+		// compares on-disk modes against what extraction wrote.
+		permissions := sanitizePayloadMode(mode)
 		if permissions == 0 {
 			permissions = 0o644
 		}
@@ -645,7 +674,7 @@ func extractZipFileStreaming(f *zip.File, target string, permissions os.FileMode
 	if written > limit {
 		return 0, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
 	}
-	if err := tmp.Chmod(permissions); err != nil {
+	if err := tmp.Chmod(sanitizePayloadMode(permissions)); err != nil {
 		return 0, err
 	}
 	if err := tmp.Close(); err != nil {
