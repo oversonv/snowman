@@ -13,15 +13,127 @@ import (
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-func InspectInstalledPackageFiles(paths platform.AppPaths, settings domain.Settings, db domain.Database, spec string) (domain.PackageFilesReport, error) {
+// parseInspectSpec parses a files/why spec: the canonical
+// <name>#<version> form, plus a bare <name> (or <name>#latest) which
+// leaves the version empty to mean "highest store version". The CLI
+// validator still requires the canonical form, so this only widens
+// the app-level API.
+func parseInspectSpec(spec string) (string, string, error) {
 	name, version, err := gversion.ParseFreezeSpec(spec)
+	if err == nil {
+		return name, version, nil
+	}
+	bare, ver, found := strings.Cut(spec, "#")
+	if !found {
+		if gversion.IsValidPackageName(spec) {
+			return spec, "", nil
+		}
+		return "", "", err
+	}
+	if gversion.IsValidPackageName(bare) && strings.EqualFold(ver, "latest") {
+		return bare, "", nil
+	}
+	return "", "", err
+}
+
+// findStoreWidePackage finds a physically installed package by
+// normalized name across the whole store. A non-empty version must
+// match (gversion.Equal); an empty version selects the highest
+// version (gversion.Compare, falling back to string order when a
+// version cannot be compared).
+func findStoreWidePackage(db domain.Database, key, version string) (domain.InstalledPackage, bool) {
+	var best domain.InstalledPackage
+	found := false
+	for _, pkg := range store.AllInstalledPackages(db) {
+		if gversion.NormalizePackageName(pkg.Name) != key {
+			continue
+		}
+		if version != "" {
+			if gversion.Equal(pkg.Version, version) {
+				return pkg, true
+			}
+			continue
+		}
+		if !found {
+			best, found = pkg, true
+			continue
+		}
+		cmp, err := gversion.Compare(pkg.Version, best.Version)
+		if err != nil {
+			cmp = strings.Compare(pkg.Version, best.Version)
+		}
+		if cmp > 0 {
+			best = pkg
+		}
+	}
+	return best, found
+}
+
+// storeWideUnionPackages returns the profile's packages keyed by
+// normalized name, plus any store-only packages as additional entries
+// keyed by normalized name#version (profile entries win on a
+// name#version clash). Keying store-only entries by name#version lets
+// several versions of one name coexist while the profile entry (which
+// has a single version per name) keeps the plain-name key.
+func storeWideUnionPackages(db domain.Database, settings domain.Settings) map[string]domain.InstalledPackage {
+	union := map[string]domain.InstalledPackage{}
+	for key, pkg := range store.PackagesForProfile(db, settings.ProfileName) {
+		union[key] = pkg
+	}
+	for _, pkg := range store.AllInstalledPackages(db) {
+		key := gversion.NormalizePackageName(pkg.Name)
+		if existing, ok := union[key]; ok && gversion.Equal(existing.Version, pkg.Version) {
+			continue
+		}
+		storeKey := gversion.FormatPackageVersion(key, pkg.Version)
+		if _, exists := union[storeKey]; exists {
+			continue
+		}
+		// First store version of a name not in the profile claims the
+		// plain-name key for compatibility with name-keyed callers;
+		// further versions use name#version keys.
+		if _, plainExists := union[key]; !plainExists {
+			union[key] = pkg
+			continue
+		}
+		union[storeKey] = pkg
+	}
+	return union
+}
+
+// referencingProfile returns a profile name whose current closure
+// references dir (lexicographically first for determinism), or "".
+func referencingProfile(db domain.Database, dir string) string {
+	names := make([]string, 0, len(db.ProfileClosures))
+	for profile, closure := range db.ProfileClosures {
+		for _, referenced := range closure {
+			if referenced == dir {
+				names = append(names, strings.TrimSuffix(profile, ".toml"))
+				break
+			}
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
+}
+
+func InspectInstalledPackageFiles(paths platform.AppPaths, settings domain.Settings, db domain.Database, spec string) (domain.PackageFilesReport, error) {
+	name, version, err := parseInspectSpec(spec)
 	if err != nil {
 		return domain.PackageFilesReport{}, err
 	}
 	key := gversion.NormalizePackageName(name)
 	pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[key]
 	if !ok || (version != "" && !gversion.Equal(pkg.Version, version)) {
-		return domain.PackageFilesReport{}, apperrors.New("package_not_installed", spec)
+		// Store-wide fallback: `env files` answers about physically
+		// installed packages even outside the active profile closure.
+		pkg, ok = findStoreWidePackage(db, key, version)
+		if !ok {
+			return domain.PackageFilesReport{}, apperrors.New("package_not_installed", spec)
+		}
 	}
 	files := append([]string(nil), pkg.Files...)
 	sort.Strings(files)
@@ -42,20 +154,50 @@ func FindPackageOwningCommand(paths platform.AppPaths, settings domain.Settings,
 		return nil, apperrors.New("missing_args", "command or file path is required")
 	}
 	profileName := strings.TrimSuffix(settings.ProfileName, ".toml")
-	packages := store.PackagesForProfile(db, settings.ProfileName)
-	keys := make([]string, 0, len(packages))
-	for key := range packages {
+	// Store-wide ownership: profile packages first (sorted keys,
+	// existing behaviour), then store-only packages deduplicated by
+	// name#version with the profile entry winning. A store-only
+	// match reports a referencing profile (if any closure references
+	// its Dir), otherwise an empty Profile.
+	type ownerCandidate struct {
+		pkg     domain.InstalledPackage
+		profile string
+	}
+	profilePackages := store.PackagesForProfile(db, settings.ProfileName)
+	keys := make([]string, 0, len(profilePackages))
+	for key := range profilePackages {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	candidates := make([]ownerCandidate, 0, len(keys))
+	seen := make([]domain.InstalledPackage, 0, len(keys))
+	for _, key := range keys {
+		candidates = append(candidates, ownerCandidate{pkg: profilePackages[key], profile: profileName})
+		seen = append(seen, profilePackages[key])
+	}
+	for _, pkg := range store.AllInstalledPackages(db) {
+		duplicate := false
+		for _, seenPkg := range seen {
+			if gversion.NormalizePackageName(seenPkg.Name) == gversion.NormalizePackageName(pkg.Name) && gversion.Equal(seenPkg.Version, pkg.Version) {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		seen = append(seen, pkg)
+		candidates = append(candidates, ownerCandidate{pkg: pkg, profile: referencingProfile(db, pkg.Dir)})
+	}
 	pathQuery := strings.ContainsAny(query, `/\`) || filepath.IsAbs(query) || strings.HasPrefix(query, "payload/")
 	cleanQuery := filepath.ToSlash(filepath.Clean(filepath.FromSlash(query)))
 	if filepath.IsAbs(query) {
 		cleanQuery = filepath.ToSlash(filepath.Clean(query))
 	}
 	matches := []domain.PackageOwnerMatch{}
-	for _, key := range keys {
-		pkg := packages[key]
+	for _, candidate := range candidates {
+		pkg := candidate.pkg
+		matchProfile := candidate.profile
 		for _, ep := range pkg.Entrypoints {
 			command := filepath.Base(ep)
 			launcher := filepath.Join(paths.Bin, command)
@@ -79,7 +221,7 @@ func FindPackageOwningCommand(paths platform.AppPaths, settings domain.Settings,
 				}
 			}
 			if matched {
-				matches = append(matches, domain.PackageOwnerMatch{Query: query, Package: pkg.Name, Version: pkg.Version, Entrypoint: command, MatchedFile: filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(ep)), Launcher: launcher, ProfileLauncher: profileLauncher, Profile: profileName})
+				matches = append(matches, domain.PackageOwnerMatch{Query: query, Package: pkg.Name, Version: pkg.Version, Entrypoint: command, MatchedFile: filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(ep)), Launcher: launcher, ProfileLauncher: profileLauncher, Profile: matchProfile})
 				break
 			}
 		}
@@ -94,7 +236,7 @@ func FindPackageOwningCommand(paths platform.AppPaths, settings domain.Settings,
 				matched = cleanQuery == clean || cleanQuery == strings.TrimPrefix(clean, "payload/") || filepath.IsAbs(query) && filepath.Clean(query) == filepath.Clean(storePath)
 			}
 			if matched {
-				matches = append(matches, domain.PackageOwnerMatch{Query: query, Package: pkg.Name, Version: pkg.Version, MatchedFile: filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean)), Profile: profileName})
+				matches = append(matches, domain.PackageOwnerMatch{Query: query, Package: pkg.Name, Version: pkg.Version, MatchedFile: filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean)), Profile: matchProfile})
 				break
 			}
 		}
@@ -106,16 +248,29 @@ func FindPackageOwningCommand(paths platform.AppPaths, settings domain.Settings,
 }
 
 func InspectPackageReverseDependencies(settings domain.Settings, db domain.Database, spec string) (domain.PackageWhyReport, error) {
-	name, version, err := gversion.ParseFreezeSpec(spec)
+	name, version, err := parseInspectSpec(spec)
 	if err != nil {
 		return domain.PackageWhyReport{}, err
 	}
 	targetKey := gversion.NormalizePackageName(name)
-	packages := store.PackagesForProfile(db, settings.ProfileName)
-	pkg, ok := packages[targetKey]
+	profilePackages := store.PackagesForProfile(db, settings.ProfileName)
+	pkg, ok := profilePackages[targetKey]
 	if !ok || (version != "" && !gversion.Equal(pkg.Version, version)) {
-		return domain.PackageWhyReport{}, apperrors.New("package_not_installed", spec)
+		// Store-wide fallback (highest version when unspecified):
+		// `env why` answers about physically installed packages even
+		// outside the active profile closure. Explicit stays false
+		// unless the target is in this profile's Enabled set (it
+		// cannot be, for a genuine store-only fallback), and
+		// ProfileName below keeps the settings profile as the query
+		// context rather than naming a referencing profile.
+		pkg, ok = findStoreWidePackage(db, targetKey, version)
+		if !ok {
+			return domain.PackageWhyReport{}, apperrors.New("package_not_installed", spec)
+		}
 	}
+	// DeclaredBy is computed over the union of profile packages and
+	// store-only packages (deduplicated by name#version, profile wins).
+	packages := storeWideUnionPackages(db, settings)
 
 	explicit := false
 	for _, enabledSpec := range settings.Enabled {
@@ -127,8 +282,10 @@ func InspectPackageReverseDependencies(settings domain.Settings, db domain.Datab
 	}
 
 	requiredBy := []string{}
-	for k, candidate := range packages {
-		if k == targetKey {
+	for _, candidate := range packages {
+		// Skip only the target name#version itself; another version
+		// of the same name in the store may still declare it.
+		if gversion.NormalizePackageName(candidate.Name) == targetKey && gversion.Equal(candidate.Version, pkg.Version) {
 			continue
 		}
 		for _, depGroup := range candidate.Dependencies {

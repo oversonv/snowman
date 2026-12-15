@@ -1,6 +1,10 @@
 package app
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/oversonv/snowman/internal/config"
@@ -98,7 +102,104 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 	if active.ProfilePath == settings.ProfilePath {
 		newActive = newSettings
 	}
-	return commitPackagePlan(paths, db, plan, settings, newSettings, active, newActive, false)
+	if err := commitPackagePlan(paths, db, plan, settings, newSettings, active, newActive, false); err != nil {
+		return err
+	}
+	if opts.DryRun {
+		return nil
+	}
+	// Physical deletion: `env remove` answers about the store, not merely
+	// the active profile (mirroring store-wide `env list`). Targets still
+	// referenced by any profile closure are left untouched.
+	removed := make([]domain.InstalledPackage, 0, len(targets))
+	for _, installed := range targets {
+		removed = append(removed, installed)
+	}
+	return deleteUnreferencedRemovedArtifacts(paths, removed)
+}
+
+// deleteUnreferencedRemovedArtifacts physically deletes the store
+// artifacts of packages removed from a profile when no current profile
+// closure (or legacy Packages record) still references them.
+//
+// The reference set is the union of the post-commit database's
+// ProfileClosures values plus db.Packages[].Dir legacy references.
+// Generations deliberately do NOT pin: a rollback to a generation that
+// references a deleted artifact surfaces the normal missing-artifact
+// closure error/repair path instead of silently retaining the artifact.
+//
+// commitPackagePlan may already have deleted some of these artifacts
+// (when no retained generation referenced them either); this pass is
+// idempotent for those and additionally removes generation-pinned ones.
+func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domain.InstalledPackage) error {
+	if len(removed) == 0 {
+		return nil
+	}
+	db, err := store.LoadDatabaseWithOptions(paths.Database, false)
+	if err != nil {
+		return apperrors.Wrap("io_error", "reload database after env remove", err)
+	}
+	referenced := map[string]bool{}
+	for _, closure := range db.ProfileClosures {
+		for _, dir := range closure {
+			referenced[dir] = true
+		}
+	}
+	for _, pkg := range db.Packages {
+		if pkg.Dir != "" {
+			referenced[pkg.Dir] = true
+		}
+	}
+	targets := append([]domain.InstalledPackage(nil), removed...)
+	sort.Slice(targets, func(i, j int) bool {
+		if targets[i].Dir != targets[j].Dir {
+			return targets[i].Dir < targets[j].Dir
+		}
+		return targets[i].Name < targets[j].Name
+	})
+	changed := false
+	for _, installed := range targets {
+		dir := installed.Dir
+		if referenced[dir] {
+			continue
+		}
+		if filepath.Base(dir) != dir {
+			return apperrors.New("io_error", fmt.Sprintf("refusing to physically remove package %s with unsafe store dir %q", gversion.FormatPackageVersion(installed.Name, installed.Version), dir))
+		}
+		_, recordInArtifacts := db.Artifacts[dir]
+		recordInPackages := false
+		for _, pkg := range db.Packages {
+			if pkg.Dir == dir {
+				recordInPackages = true
+				break
+			}
+		}
+		_, statErr := os.Lstat(filepath.Join(paths.Store, dir))
+		dirExisted := statErr == nil
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return apperrors.Wrap("io_error", fmt.Sprintf("inspect store artifact for package %s", gversion.FormatPackageVersion(installed.Name, installed.Version)), statErr)
+		}
+		if err := os.RemoveAll(filepath.Join(paths.Store, dir)); err != nil {
+			return apperrors.Wrap("io_error", fmt.Sprintf("physically remove package %s from store", gversion.FormatPackageVersion(installed.Name, installed.Version)), err)
+		}
+		if recordInArtifacts {
+			delete(db.Artifacts, dir)
+		}
+		for key, pkg := range db.Packages {
+			if pkg.Dir == dir {
+				delete(db.Packages, key)
+			}
+		}
+		if dirExisted || recordInArtifacts || recordInPackages {
+			changed = true
+		}
+	}
+	if changed {
+		if err := store.SaveDatabase(paths.Database, db); err != nil {
+			return apperrors.Wrap("io_error", "save database after physically removing packages from store", err)
+		}
+	}
+	return nil
 }
 
 func closureFromEnabled(paths platform.AppPaths, settings domain.Settings, available map[string]domain.InstalledPackage) (map[string]domain.InstalledPackage, error) {

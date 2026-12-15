@@ -464,8 +464,13 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	if err := app.EnvRemoveManyForProfileWithProgressWithOptions(paths, []string{"shared#1.0.0"}, "work", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
-		t.Fatalf("Store artifact was removed while retained generations still reference it: %v", err)
+	// env remove is store-wide: once no current profile closure
+	// references the artifact it is physically deleted, even though
+	// retained generations still mention it (generations do not pin;
+	// rollback to such a generation surfaces the normal
+	// missing-artifact repair path).
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); !os.IsNotExist(err) {
+		t.Fatalf("Store artifact must be physically removed once no current closure references it, stat err=%v", err)
 	}
 	for _, profile := range []string{"default", "work"} {
 		if _, err := app.PruneProfileGenerations(paths, profile, 1); err != nil {
