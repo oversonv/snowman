@@ -32,6 +32,7 @@ const (
 	colorErrorPrefix     = "38;2;154;165;177"
 	colorUsageHeading    = "34"
 	colorUsageCyan       = "96"
+	colorUsageCyanPlain  = "36"
 	colorUsageBright     = "97"
 	colorUsageGray       = "37"
 	colorTrackMuted      = "30;2"
@@ -372,19 +373,41 @@ func renderSearchResults(results []SearchResult) {
 		fmt.Println(styleUsage("No matching packages found.", colorUsageLightGray, colored))
 		return
 	}
+	// Grouped listing in help colors: blue "<Channel> channel:"
+	// headings, then one bright `name#version` line per package
+	// (name cyan like help commands, [installed] gray).
+	order := []string{}
+	byChannel := map[string][]SearchResult{}
 	for _, item := range results {
-		header := fmt.Sprintf("%s#%s",
-			styleUsage(item.Channel, colorUsageBlue, colored),
-			uvPackageRef(item.Name, item.Version),
-		)
-		if item.Installed {
-			header += " " + styleUsage("[installed]", colorUsageBlueBold, colored)
+		if _, seen := byChannel[item.Channel]; !seen {
+			order = append(order, item.Channel)
 		}
-		fmt.Println(header)
-		if item.Description != "" {
-			fmt.Printf("  %s\n", styleUsage(item.Description, colorUsageLightGray, colored))
+		byChannel[item.Channel] = append(byChannel[item.Channel], item)
+	}
+	for _, channel := range order {
+		fmt.Println(styleUsage(channelHeading(channel), colorUsageHeading, colored))
+		for _, item := range byChannel[channel] {
+			// Regular-weight cyan/white (no bright/bold codes).
+			line := "  " + styleUsage(item.Name, colorUsageCyanPlain, colored) + styleUsage("#"+item.Version, colorUsageGray, colored)
+			if item.Installed {
+				line += " " + styleUsage("[installed]", colorUsageGray, colored)
+			}
+			fmt.Println(line)
 		}
 	}
+}
+
+// channelHeading renders a search group heading: first letter
+// capitalized, e.g. "termux" -> "Termux channel:".
+func channelHeading(channel string) string {
+	if channel == "" {
+		return "Channel:"
+	}
+	first, rest := channel[:1], channel[1:]
+	if first >= "a" && first <= "z" {
+		first = strings.ToUpper(first)
+	}
+	return first + rest + " channel:"
 }
 
 func renderPackageInfo(info PackageInfo) {
