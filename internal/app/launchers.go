@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -205,7 +206,7 @@ func EnsureProfileLaunchers(paths platform.AppPaths, db domain.Database, setting
 }
 
 func ReconcileCommandLinks(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {
-	desired, err := transaction.PackageLinkMap(paths, db, settings)
+	desired, err := config.PackageLinkMap(paths, db, settings)
 	if err != nil {
 		return err
 	}
@@ -241,7 +242,7 @@ func ReconcileCommandLinks(paths platform.AppPaths, db domain.Database, settings
 		if linkErr != nil {
 			return linkErr
 		}
-		if !filepath.IsAbs(current) || !transaction.ManagedCommandTargetWithLegacy(paths, "", current) {
+		if !filepath.IsAbs(current) || !config.ManagedCommandTargetWithLegacy(paths, "", current) {
 			if wanted != "" {
 				return apperrors.New("binary_conflict", entry.Name())
 			}

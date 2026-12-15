@@ -64,11 +64,11 @@ func InstallProfile(paths platform.AppPaths, name string) error {
 	if err != nil {
 		return err
 	}
-	manifestChange, err := transaction.GenerationManifestChange(paths, generation)
+	manifestChange, err := GenerationManifestChange(paths, generation)
 	if err != nil {
 		return err
 	}
-	pointerChange, err := transaction.GenerationPointerChange(paths, filename, generation.ID)
+	pointerChange, err := GenerationPointerChange(paths, filename, generation.ID)
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func InstallProfile(paths platform.AppPaths, name string) error {
 		return apperrors.Wrap("io_error", "save profile creation recovery data", err)
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: []transaction.FileChange{profileChange, manifestChange, pointerChange}}
-	if err := transaction.Apply(paths, journal, newDB); err != nil {
+	if err := transaction.Apply(paths, journal, newDB, JournalHooks()); err != nil {
 		return apperrors.Wrap("transaction_failed", "create profile", err)
 	}
 	return nil
@@ -532,7 +532,7 @@ func PruneProfileGenerations(paths platform.AppPaths, name string, keep int) (in
 		return 0, err
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: existed, DatabaseBackup: backup, Files: changes}
-	if err := transaction.Apply(paths, journal, db); err != nil {
+	if err := transaction.Apply(paths, journal, db, JournalHooks()); err != nil {
 		return 0, apperrors.Wrap("transaction_failed", "prune profile history", err)
 	}
 	if err := removeEmptyDirectories(launcherGenDirs, launchersDir); err != nil {
@@ -700,7 +700,7 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 	newDB := store.CloneDatabase(db)
 	delete(newDB.ProfileClosures, filename)
 	delete(newDB.ProfileFrozen, filename)
-	links, err := transaction.BuildLinkChanges(paths, db, newDB, active, next)
+	links, err := BuildLinkChanges(paths, db, newDB, active, next)
 	if err != nil {
 		return err
 	}
@@ -798,7 +798,7 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 		return apperrors.Wrap("io_error", "save profile removal recovery data", err)
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Links: links, Files: files}
-	if err := transaction.Apply(paths, journal, newDB); err != nil {
+	if err := transaction.Apply(paths, journal, newDB, JournalHooks()); err != nil {
 		return apperrors.Wrap("transaction_failed", "remove profile", err)
 	}
 	// Propagate directory-cleanup failures instead of silently orphaning

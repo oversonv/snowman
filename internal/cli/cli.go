@@ -453,7 +453,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if err != nil {
 			return reportError(ctx, appError("io_error", err.Error()))
 		}
-		if err := transaction.Recover(paths); err != nil {
+		if err := transaction.Recover(paths, config.JournalHooks()); err != nil {
 			unlock()
 			return reportError(ctx, appError("transaction_failed", err.Error()))
 		}

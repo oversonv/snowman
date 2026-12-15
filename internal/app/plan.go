@@ -813,7 +813,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = plan.ActivateGeneration
 		}
-		pointerChange, changeErr := transaction.GenerationPointerChange(paths, newSettings.ProfileName, plan.ActivateGeneration)
+		pointerChange, changeErr := config.GenerationPointerChange(paths, newSettings.ProfileName, plan.ActivateGeneration)
 		if changeErr != nil {
 			return changeErr
 		}
@@ -827,11 +827,11 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = generation.ID
 		}
-		manifestChange, changeErr := transaction.GenerationManifestChange(paths, generation)
+		manifestChange, changeErr := config.GenerationManifestChange(paths, generation)
 		if changeErr != nil {
 			return changeErr
 		}
-		pointerChange, changeErr := transaction.GenerationPointerChange(paths, newSettings.ProfileName, generation.ID)
+		pointerChange, changeErr := config.GenerationPointerChange(paths, newSettings.ProfileName, generation.ID)
 		if changeErr != nil {
 			return changeErr
 		}
@@ -842,7 +842,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		return launcherErr
 	}
 	fileChanges = append(fileChanges, launcherChanges...)
-	links, err := transaction.BuildLinkChanges(paths, oldDB, newDB, oldActive, newActive)
+	links, err := config.BuildLinkChanges(paths, oldDB, newDB, oldActive, newActive)
 	if err != nil {
 		return err
 	}
@@ -879,7 +879,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		return err
 	}
 	cleanupStage = false
-	if err := transaction.ApplyContext(plan.Opts.context(), paths, journal, newDB); err != nil {
+	if err := transaction.ApplyContext(plan.Opts.context(), paths, journal, newDB, config.JournalHooks()); err != nil {
 		// Preserve cancellation chain (see extraction wrap above);
 		// ApplyContext only returns it before its committed-journal
 		// point of no return, after which it returns nil.

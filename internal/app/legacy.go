@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -13,7 +14,7 @@ import (
 // Legacy command-link migration, isolated here; removal only at a major version.
 
 func MigrateLegacyCommandLinks(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {
-	desired, err := transaction.PackageLinkMap(paths, db, settings)
+	desired, err := config.PackageLinkMap(paths, db, settings)
 	if err != nil {
 		return err
 	}
@@ -60,7 +61,7 @@ func MigrateLegacyCommandLinks(paths platform.AppPaths, db domain.Database, sett
 			if linkErr != nil {
 				return linkErr
 			}
-			if !filepath.IsAbs(oldTarget) || !transaction.ManagedCommandTargetWithLegacy(paths, "", oldTarget) {
+			if !filepath.IsAbs(oldTarget) || !config.ManagedCommandTargetWithLegacy(paths, "", oldTarget) {
 				continue
 			}
 			if target := desired[entry.Name()]; target != "" {
@@ -71,7 +72,7 @@ func MigrateLegacyCommandLinks(paths platform.AppPaths, db domain.Database, sett
 				if readErr != nil {
 					return readErr
 				}
-				if current != "" && current != target && !transaction.ManagedCommandTargetWithLegacy(paths, "", current) {
+				if current != "" && current != target && !config.ManagedCommandTargetWithLegacy(paths, "", current) {
 					return apperrors.New("binary_conflict", entry.Name())
 				}
 				if current != target {

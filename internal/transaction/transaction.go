@@ -12,11 +12,38 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
-	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/settingsformat"
-	"github.com/oversonv/snowman/internal/store"
-	pkgversion "github.com/oversonv/snowman/internal/version"
 )
+
+// Hooks carries caller-supplied format knowledge into the generic journal
+// engine (ARCH-04). Transaction itself knows only path safety and journal
+// mechanics; the owner of the profile/store/settings formats (config)
+// supplies these funcs via config.JournalHooks(). A zero Hooks means
+// generic-only validation. Hooks are passed as a trailing variadic so
+// existing call sites keep compiling unchanged.
+type Hooks struct {
+	// ValidateFileChange performs format-specific content validation for a
+	// non-delete (and, for path-kind classification, any) FileChange, after
+	// transaction's generic path-safety checks have passed.
+	ValidateFileChange func(paths platform.AppPaths, change FileChange) error
+	// ValidateLinkTarget reports whether target is a managed command target
+	// for command ("" = any managed target).
+	ValidateLinkTarget func(paths platform.AppPaths, command, target string) bool
+	// ValidateJournal performs format-specific whole-journal checks
+	// (e.g. generation-pointer/manifest coherence, singleton contents).
+	ValidateJournal func(paths platform.AppPaths, journal Journal) error
+	// SaveDatabase persists db to path. Nil = generic JSON write.
+	SaveDatabase func(path string, db domain.Database) error
+	// ResolveProfilePath resolves a profile filename inside profilesDir.
+	// Nil = generic join confined to profilesDir.
+	ResolveProfilePath func(profilesDir, filename string) (string, error)
+}
+
+func hooksFrom(opts []Hooks) Hooks {
+	if len(opts) == 0 {
+		return Hooks{}
+	}
+	return opts[0]
+}
 
 type Move struct {
 	Kind        string `json:"kind"`
@@ -80,7 +107,14 @@ func CaptureFileChange(path string, content []byte, mode os.FileMode, remove boo
 	return change, nil
 }
 
+// validateFileChange is the generic (format-free) half of file-change
+// validation; kept with its original signature for in-package tests. Format
+// content checks live in Hooks.ValidateFileChange (config).
 func validateFileChange(paths platform.AppPaths, change FileChange) error {
+	return validateFileChangeHooks(paths, change, Hooks{})
+}
+
+func validateFileChangeHooks(paths platform.AppPaths, change FileChange, hooks Hooks) error {
 	if !filepath.IsAbs(change.Path) || filepath.Clean(change.Path) != change.Path || (change.Mode != 0o600 && change.Mode != 0o644 && change.Mode != 0o755) {
 		return fmt.Errorf("invalid transaction metadata file path or mode")
 	}
@@ -93,111 +127,45 @@ func validateFileChange(paths platform.AppPaths, change FileChange) error {
 	if change.Delete && change.Mode == 0 {
 		return fmt.Errorf("transaction metadata delete has no restore mode")
 	}
-
-	profile, id, kind, err := profileMetadataPath(paths, change.Path)
-	if err != nil {
-		return err
+	if !platform.PathWithin(paths.Profiles, change.Path) {
+		return fmt.Errorf("transaction metadata path is outside profiles")
 	}
 	if err := platform.ValidateNoSymlinkParents(paths.Profiles, change.Path); err != nil {
 		return fmt.Errorf("unsafe transaction metadata path: %w", err)
 	}
-	if change.Mode == 0o755 && kind != "launcher" {
-		return fmt.Errorf("executable mode is allowed only for profile launchers")
-	}
-	if !change.Delete {
-		switch kind {
-		case "profile":
-			if _, err := settingsformat.ParseProfileTOML(string(change.Content)); err != nil {
-				return fmt.Errorf("invalid profile content in transaction: %w", err)
-			}
-		case "profile-lock":
-			filename := strings.TrimSpace(string(change.Content))
-			path, err := profilefiles.ProfilePath(paths.Profiles, filename)
-			if err != nil {
-				return fmt.Errorf("invalid default profile in transaction: %w", err)
-			}
-			if info, statErr := os.Lstat(path); statErr != nil || !info.Mode().IsRegular() {
-				return fmt.Errorf("default profile in transaction does not exist")
-			}
-		case "current-profile":
-			filename := strings.TrimSpace(string(change.Content))
-			path, err := profilefiles.ProfilePath(paths.Profiles, filename)
-			if err != nil {
-				return fmt.Errorf("invalid current profile in transaction: %w", err)
-			}
-			if info, statErr := os.Lstat(path); statErr != nil || !info.Mode().IsRegular() {
-				return fmt.Errorf("current profile in transaction does not exist")
-			}
-		case "generation-pointer":
-			if !profilefiles.ValidID(strings.TrimSpace(string(change.Content))) {
-				return fmt.Errorf("invalid generation pointer in transaction")
-			}
-		case "generation-manifest":
-			if err := profilefiles.ValidatePayload(change.Content, profile, id); err != nil {
-				return err
-			}
-		case "launcher":
-			if !strings.HasPrefix(string(change.Content), "#!/") || !strings.Contains(string(change.Content), "\nexec '") {
-				return fmt.Errorf("invalid profile launcher content")
-			}
-		}
+	if hooks.ValidateFileChange != nil {
+		return hooks.ValidateFileChange(paths, change)
 	}
 	return nil
 }
 
-func profileMetadataPath(paths platform.AppPaths, path string) (profile, id, kind string, err error) {
-	switch path {
-	case paths.ProfilesLock:
-		return "", "", "profile-lock", nil
-	case paths.CurrentProfile:
-		return "", "", "current-profile", nil
-	}
-	rel, err := filepath.Rel(paths.Profiles, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", "", "", fmt.Errorf("transaction metadata path is outside profiles")
-	}
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) == 1 {
-		filename, validateErr := profilefiles.Filename(strings.TrimSuffix(parts[0], ".toml"))
-		if validateErr != nil || filename != parts[0] {
-			return "", "", "", fmt.Errorf("invalid profile metadata path")
-		}
-		return filename, "", "profile", nil
-	}
-	profile, err = profilefiles.Filename(parts[0])
-	if err != nil {
-		return "", "", "", fmt.Errorf("invalid profile metadata path: %w", err)
-	}
-	if len(parts) == 2 && parts[1] == ".generation" {
-		expected, pathErr := profilefiles.PointerPath(paths.Profiles, profile)
-		if pathErr != nil || expected != path {
-			return "", "", "", fmt.Errorf("invalid generation pointer path")
-		}
-		return profile, "", "generation-pointer", nil
-	}
-	if len(parts) == 3 && parts[1] == "generations" && strings.HasSuffix(parts[2], ".json") {
-		id = strings.TrimSuffix(parts[2], ".json")
-		expected, pathErr := profilefiles.ManifestPath(paths.Profiles, profile, id)
-		if pathErr != nil || expected != path {
-			return "", "", "", fmt.Errorf("invalid generation manifest path")
-		}
-		return profile, id, "generation-manifest", nil
-	}
-	if len(parts) == 4 && parts[1] == "launchers" {
-		id = parts[2]
-		if _, pathErr := profilefiles.LauncherPath(paths.Profiles, profile, id, parts[3]); pathErr != nil {
-			return "", "", "", fmt.Errorf("invalid profile launcher path")
-		}
-		return profile, id, "launcher", nil
-	}
-	return "", "", "", fmt.Errorf("unsupported transaction profile metadata path")
+// validSingleSegmentName is the generic single-segment path-name check
+// (identical predicate to the former store package name check, kept
+// local so transaction does not import store; ARCH-04).
+func validSingleSegmentName(name string) bool {
+	return name != "" && name != "." && name != ".." && !filepath.IsAbs(name) && filepath.Base(name) == name && !strings.Contains(name, "\\")
 }
 
-func Recover(paths platform.AppPaths) error {
-	return RecoverWithSync(paths, platform.SyncDirectory)
+// resolveProfilePath resolves the ProfileChanged singleton path. With a
+// hook it delegates to the format owner; generically it confines the join
+// to the profiles directory.
+func resolveProfilePath(paths platform.AppPaths, filename string, hooks Hooks) (string, error) {
+	if hooks.ResolveProfilePath != nil {
+		return hooks.ResolveProfilePath(paths.Profiles, filename)
+	}
+	path := filepath.Join(paths.Profiles, filename)
+	if !platform.PathWithin(paths.Profiles, path) {
+		return "", fmt.Errorf("invalid profile in transaction")
+	}
+	return path, nil
 }
 
-func RecoverWithSync(paths platform.AppPaths, syncDir func(string) error) error {
+func Recover(paths platform.AppPaths, hooks ...Hooks) error {
+	return RecoverWithSync(paths, platform.SyncDirectory, hooks...)
+}
+
+func RecoverWithSync(paths platform.AppPaths, syncDir func(string) error, hooks ...Hooks) error {
+	hooksVal := hooksFrom(hooks)
 	raw, err := os.ReadFile(paths.Transaction)
 	if os.IsNotExist(err) {
 		return nil
@@ -209,7 +177,7 @@ func RecoverWithSync(paths platform.AppPaths, syncDir func(string) error) error 
 	if err := json.Unmarshal(raw, &journal); err != nil {
 		return fmt.Errorf("invalid transaction journal: %w", err)
 	}
-	if err := ValidateJournal(paths, journal); err != nil {
+	if err := ValidateJournal(paths, journal, hooksVal); err != nil {
 		return fmt.Errorf("invalid transaction journal: %w", err)
 	}
 	if journal.State == "committed" {
@@ -227,13 +195,14 @@ func RecoverWithSync(paths platform.AppPaths, syncDir func(string) error) error 
 	if journal.State != "prepared" {
 		return fmt.Errorf("unknown transaction state %q", journal.State)
 	}
-	if err := rollbackWithSync(paths, journal, syncDir); err != nil {
+	if err := rollbackWithSync(paths, journal, syncDir, hooksVal); err != nil {
 		return err
 	}
 	return nil
 }
 
-func ValidateJournal(paths platform.AppPaths, journal Journal) error {
+func ValidateJournal(paths platform.AppPaths, journal Journal, hooks ...Hooks) error {
+	hooksVal := hooksFrom(hooks)
 	stagingInfo, stagingErr := os.Lstat(paths.Staging)
 	if stagingErr != nil || !stagingInfo.IsDir() || stagingInfo.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("transaction staging directory is missing or invalid")
@@ -262,7 +231,7 @@ func ValidateJournal(paths platform.AppPaths, journal Journal) error {
 		switch move.Kind {
 		case "install":
 			newRoot := filepath.Join(journal.StageRoot, "new")
-			if !platform.PathWithin(newRoot, move.Source) || filepath.Dir(move.Source) != newRoot || !platform.PathWithin(paths.Store, move.Destination) || filepath.Dir(move.Destination) != filepath.Clean(paths.Store) || filepath.Base(move.Source) != filepath.Base(move.Destination) || !store.SafeStoreDirectoryName(filepath.Base(move.Source)) {
+			if !platform.PathWithin(newRoot, move.Source) || filepath.Dir(move.Source) != newRoot || !platform.PathWithin(paths.Store, move.Destination) || filepath.Dir(move.Destination) != filepath.Clean(paths.Store) || filepath.Base(move.Source) != filepath.Base(move.Destination) || !validSingleSegmentName(filepath.Base(move.Source)) {
 				return fmt.Errorf("invalid package installation move")
 			}
 			if err := platform.ValidateNoSymlinkParents(journal.StageRoot, move.Source); err != nil {
@@ -279,7 +248,7 @@ func ValidateJournal(paths platform.AppPaths, journal Journal) error {
 			}
 		case "remove":
 			oldRoot := filepath.Join(journal.StageRoot, "old")
-			if !platform.PathWithin(paths.Store, move.Source) || filepath.Dir(move.Source) != filepath.Clean(paths.Store) || !store.SafeStoreDirectoryName(filepath.Base(move.Source)) || !platform.PathWithin(oldRoot, move.Destination) || filepath.Dir(move.Destination) != oldRoot || filepath.Base(move.Source) != filepath.Base(move.Destination) {
+			if !platform.PathWithin(paths.Store, move.Source) || filepath.Dir(move.Source) != filepath.Clean(paths.Store) || !validSingleSegmentName(filepath.Base(move.Source)) || !platform.PathWithin(oldRoot, move.Destination) || filepath.Dir(move.Destination) != oldRoot || filepath.Base(move.Source) != filepath.Base(move.Destination) {
 				return fmt.Errorf("invalid package removal move")
 			}
 			if err := platform.ValidateNoSymlinkParents(paths.Store, move.Source); err != nil {
@@ -311,7 +280,7 @@ func ValidateJournal(paths platform.AppPaths, journal Journal) error {
 			path    string
 			command string
 		}{{link.OldTarget, ""}, {link.NewTarget, link.Name}} {
-			if target.path != "" && (!filepath.IsAbs(target.path) || !managedCommandTarget(paths, target.command, target.path)) {
+			if target.path != "" && (!filepath.IsAbs(target.path) || (hooksVal.ValidateLinkTarget != nil && !hooksVal.ValidateLinkTarget(paths, target.command, target.path))) {
 				return fmt.Errorf("invalid entrypoint target in transaction")
 			}
 			if target.path != "" {
@@ -326,7 +295,7 @@ func ValidateJournal(paths platform.AppPaths, journal Journal) error {
 		}
 	}
 	for _, change := range journal.Files {
-		if err := validateFileChange(paths, change); err != nil {
+		if err := validateFileChangeHooks(paths, change, hooksVal); err != nil {
 			return err
 		}
 	}
@@ -336,55 +305,10 @@ func ValidateJournal(paths platform.AppPaths, journal Journal) error {
 			return fmt.Errorf("transaction changes one metadata path more than once")
 		}
 		filePaths[change.Path] = true
-		profile, _, kind, _ := profileMetadataPath(paths, change.Path)
-		if kind != "generation-pointer" || change.Delete {
-			continue
-		}
-		id := strings.TrimSpace(string(change.Content))
-		manifestPath, pathErr := profilefiles.ManifestPath(paths.Profiles, profile, id)
-		if pathErr != nil {
-			return pathErr
-		}
-		manifestInTransaction := false
-		for _, candidate := range journal.Files {
-			if candidate.Path == manifestPath && !candidate.Delete {
-				manifestInTransaction = true
-				break
-			}
-		}
-		if !manifestInTransaction {
-			if _, readErr := profilefiles.ReadManifest(manifestPath, profile, id); readErr != nil {
-				return fmt.Errorf("generation pointer references an unavailable manifest: %w", readErr)
-			}
-		}
 	}
-	if journal.SettingsChanged {
-		settings, err := settingsformat.ParseSettingsTOML(string(journal.SettingsContent))
-		if err != nil {
-			return fmt.Errorf("invalid settings content in transaction: %w", err)
-		}
-		if err := settingsformat.NormalizeSettings(&settings); err != nil {
-			return fmt.Errorf("invalid settings content in transaction: %w", err)
-		}
-	}
-	if journal.ProfileChanged {
-		_, err := profilefiles.ProfilePath(paths.Profiles, journal.ProfileName)
-		if err != nil {
-			return fmt.Errorf("invalid profile in transaction: %w", err)
-		}
-		if _, err := settingsformat.ParseProfileTOML(string(journal.ProfileContent)); err != nil {
-			return fmt.Errorf("invalid profile content in transaction: %w", err)
-		}
-	}
-	if journal.CurrentProfileChanged {
-		filename := strings.TrimSpace(string(journal.CurrentProfileContent))
-		path, err := profilefiles.ProfilePath(paths.Profiles, filename)
-		if err != nil {
-			return fmt.Errorf("invalid current profile in transaction: %w", err)
-		}
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("current profile in transaction does not exist")
+	if hooksVal.ValidateJournal != nil {
+		if err := hooksVal.ValidateJournal(paths, journal); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -404,8 +328,8 @@ func validateMoveDirectory(path string) error {
 	return nil
 }
 
-func Apply(paths platform.AppPaths, journal Journal, db domain.Database) error {
-	return ApplyObserved(paths, journal, db, nil)
+func Apply(paths platform.AppPaths, journal Journal, db domain.Database, hooks ...Hooks) error {
+	return ApplyObserved(paths, journal, db, nil, hooks...)
 }
 
 // ApplyContext is Apply honoring ctx (BUG-13). Cancellation is polled
@@ -420,22 +344,22 @@ func Apply(paths platform.AppPaths, journal Journal, db domain.Database) error {
 // commit is already durable and reporting failure would misreport a
 // completed install. Returned cancellation errors wrap ctx.Err()
 // (errors.Is(err, context.Canceled|DeadlineExceeded) holds).
-func ApplyContext(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database) error {
-	return ApplyObservedContext(ctx, paths, journal, db, nil)
+func ApplyContext(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database, hooks ...Hooks) error {
+	return ApplyObservedContext(ctx, paths, journal, db, nil, hooks...)
 }
 
 // ApplyObserved allows tests to stop at durable mutation boundaries,
 // leaving the journal behind as if the process had exited at that point.
-func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error) error {
-	return applyObserved(context.Background(), paths, journal, db, afterMutation)
+func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error, hooks ...Hooks) error {
+	return applyObserved(context.Background(), paths, journal, db, afterMutation, hooksFrom(hooks))
 }
 
 // ApplyObservedContext is ApplyObserved with ctx honored as in ApplyContext.
-func ApplyObservedContext(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error) error {
-	return applyObserved(ctx, paths, journal, db, afterMutation)
+func ApplyObservedContext(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error, hooks ...Hooks) error {
+	return applyObserved(ctx, paths, journal, db, afterMutation, hooksFrom(hooks))
 }
 
-func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error) error {
+func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error, hooks Hooks) error {
 	// cancelledErr returns a wrapped ctx error iff ctx is done. The wrap
 	// preserves errors.Is(err, context.Canceled|DeadlineExceeded) via
 	// AppError.Unwrap, so reportError still maps it to exit 130.
@@ -463,7 +387,7 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 		cleanupUnprepared()
 		return err
 	}
-	if err := ValidateJournal(paths, journal); err != nil {
+	if err := ValidateJournal(paths, journal, hooks); err != nil {
 		cleanupUnprepared()
 		return apperrors.Wrap("transaction_failed", "validate transaction before commit", err)
 	}
@@ -543,7 +467,7 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 		return err
 	}
 	fail := func(cause error) error {
-		rollbackErr := Rollback(paths, journal)
+		rollbackErr := Rollback(paths, journal, hooks)
 		if rollbackErr != nil {
 			return fmt.Errorf("%w; rollback failed: %w", cause, rollbackErr)
 		}
@@ -595,7 +519,7 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 	if err := cancelledErr(); err != nil {
 		return fail(err)
 	}
-	if err := store.SaveDatabase(paths.Database, db); err != nil {
+	if err := saveDatabase(paths.Database, db, hooks); err != nil {
 		return fail(err)
 	}
 	if err := checkpoint("database"); err != nil {
@@ -617,7 +541,10 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 		if err := cancelledErr(); err != nil {
 			return fail(err)
 		}
-		path, _ := profilefiles.ProfilePath(paths.Profiles, journal.ProfileName)
+		path, pathErr := resolveProfilePath(paths, journal.ProfileName, hooks)
+		if pathErr != nil {
+			return fail(pathErr)
+		}
 		if err := platform.AtomicWriteFileDeferredDirSync(path, journal.ProfileContent, 0o644); err != nil {
 			return fail(err)
 		}
@@ -709,11 +636,11 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 	return checkpoint("transaction_cleanup")
 }
 
-func Rollback(paths platform.AppPaths, journal Journal) error {
-	return rollbackWithSync(paths, journal, platform.SyncDirectory)
+func Rollback(paths platform.AppPaths, journal Journal, hooks ...Hooks) error {
+	return rollbackWithSync(paths, journal, platform.SyncDirectory, hooksFrom(hooks))
 }
 
-func rollbackWithSync(paths platform.AppPaths, journal Journal, syncDir func(string) error) error {
+func rollbackWithSync(paths platform.AppPaths, journal Journal, syncDir func(string) error, hooks Hooks) error {
 	var first error
 	recordErr := func(err error) {
 		if err != nil && first == nil {
@@ -723,7 +650,7 @@ func rollbackWithSync(paths platform.AppPaths, journal Journal, syncDir func(str
 	recordErr(rollbackJournalFiles(journal.Files, syncDir))
 	recordErr(rollbackJournalLinks(paths, journal.Links, syncDir))
 	recordErr(rollbackJournalMoves(journal.Moves, syncDir))
-	recordErr(rollbackJournalMetadata(paths, journal, syncDir))
+	recordErr(rollbackJournalMetadata(paths, journal, syncDir, hooks))
 	if first == nil {
 		if err := os.RemoveAll(journal.StageRoot); err != nil {
 			first = err
@@ -848,7 +775,7 @@ func canSafelyRemoveInstalledMove(moves []Move, destination string) (bool, error
 	return true, nil
 }
 
-func rollbackJournalMetadata(paths platform.AppPaths, journal Journal, syncDir func(string) error) error {
+func rollbackJournalMetadata(paths platform.AppPaths, journal Journal, syncDir func(string) error, hooks Hooks) error {
 	var first error
 	recordErr := func(err error) {
 		if err != nil && first == nil {
@@ -868,7 +795,7 @@ func rollbackJournalMetadata(paths platform.AppPaths, journal Journal, syncDir f
 		}
 	}
 	if journal.ProfileChanged {
-		path, pathErr := profilefiles.ProfilePath(paths.Profiles, journal.ProfileName)
+		path, pathErr := resolveProfilePath(paths, journal.ProfileName, hooks)
 		if pathErr != nil {
 			recordErr(pathErr)
 		} else if journal.ProfileExisted {
@@ -887,6 +814,15 @@ func rollbackJournalMetadata(paths platform.AppPaths, journal Journal, syncDir f
 	return first
 }
 
+// saveDatabase persists db via the format owner's hook when supplied
+// (config passes the store package saver); generically it is a plain JSON write.
+func saveDatabase(path string, db domain.Database, hooks Hooks) error {
+	if hooks.SaveDatabase != nil {
+		return hooks.SaveDatabase(path, db)
+	}
+	return platform.AtomicWriteJSON(path, db)
+}
+
 func removeFileAndSync(path string, syncDir func(string) error) error {
 	if err := os.Remove(path); err != nil {
 		if os.IsNotExist(err) {
@@ -895,145 +831,6 @@ func removeFileAndSync(path string, syncDir func(string) error) error {
 		return err
 	}
 	return syncDir(filepath.Dir(path))
-}
-
-func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings) ([]Link, error) {
-	oldLinks, err := PackageLinkMap(paths, oldDB, oldSettings)
-	if err != nil {
-		return nil, err
-	}
-	newLinks, err := PackageLinkMap(paths, newDB, newSettings)
-	if err != nil {
-		return nil, err
-	}
-	all := map[string]bool{}
-	for name := range oldLinks {
-		all[name] = true
-	}
-	for name := range newLinks {
-		all[name] = true
-	}
-	// Include stale links created by older Snowman versions, which published
-	// every installed package regardless of settings.enabled.
-	entries, readDirErr := os.ReadDir(paths.Bin)
-	if readDirErr != nil && !os.IsNotExist(readDirErr) {
-		return nil, readDirErr
-	}
-	for _, entry := range entries {
-		path := filepath.Join(paths.Bin, entry.Name())
-		info, statErr := os.Lstat(path)
-		if statErr != nil {
-			return nil, statErr
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			continue
-		}
-		target, linkErr := os.Readlink(path)
-		if linkErr != nil {
-			return nil, linkErr
-		}
-		if filepath.IsAbs(target) && ManagedCommandTargetWithLegacy(paths, "", target) {
-			all[entry.Name()] = true
-		}
-	}
-
-	changes := make([]Link, 0, len(all))
-	for name := range all {
-		oldExpected := oldLinks[name]
-		newTarget := newLinks[name]
-		current, readErr := ReadLink(filepath.Join(paths.Bin, name))
-		if readErr != nil {
-			return nil, readErr
-		}
-		if current != "" && current != oldExpected {
-			owned := filepath.IsAbs(current) && ManagedCommandTargetWithLegacy(paths, "", current)
-			if !owned {
-				if newTarget != "" {
-					return nil, apperrors.New("binary_conflict", name)
-				}
-				continue
-			}
-		}
-		if current != newTarget {
-			changes = append(changes, Link{Name: name, OldTarget: current, NewTarget: newTarget})
-		}
-	}
-	sortLinks(changes)
-	return changes, nil
-}
-
-func sortLinks(links []Link) {
-	for i := 1; i < len(links); i++ {
-		for j := i; j > 0 && links[j].Name < links[j-1].Name; j-- {
-			links[j], links[j-1] = links[j-1], links[j]
-		}
-	}
-}
-
-func PackageLinkMap(paths platform.AppPaths, db domain.Database, settings domain.Settings) (map[string]string, error) {
-	result := map[string]string{}
-	packages := store.PackagesForProfile(db, settings.ProfileName)
-	for _, spec := range settings.Enabled {
-		name, version, err := pkgversion.ParseStoredPackageVersion(spec)
-		if err != nil {
-			return nil, apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)
-		}
-		pkg, installed := packages[pkgversion.NormalizePackageName(name)]
-		if !installed || !pkgversion.Equal(pkg.Version, version) {
-			continue
-		}
-		for _, entry := range pkg.Entrypoints {
-			clean := filepath.ToSlash(entry)
-			if !strings.HasPrefix(clean, "payload/bin/") {
-				return nil, fmt.Errorf("invalid entrypoint in database: %s", entry)
-			}
-			binaryName := filepath.Base(clean)
-			target := filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean))
-			if settings.GenerationID != "" {
-				target, err = profilefiles.LauncherPath(paths.Profiles, settings.ProfileName, settings.GenerationID, binaryName)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if previous, ok := result[binaryName]; ok && previous != target {
-				return nil, apperrors.New("binary_conflict", binaryName)
-			}
-			result[binaryName] = target
-		}
-	}
-	return result, nil
-}
-
-func managedCommandTarget(paths platform.AppPaths, command, target string) bool {
-	if command != "" && (filepath.Base(command) != command || strings.ContainsAny(command, `/\\`) || command == "." || command == "..") {
-		return false
-	}
-	if platform.PathWithin(paths.Store, target) {
-		rel, err := filepath.Rel(paths.Store, target)
-		if err != nil {
-			return false
-		}
-		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) < 4 || !store.SafeStoreDirectoryName(parts[0]) || parts[1] != "payload" || parts[2] != "bin" || (command != "" && parts[len(parts)-1] != command) || !platform.SafeArchivePath(filepath.ToSlash(filepath.Join(parts[1:]...))) {
-			return false
-		}
-		if info, statErr := os.Lstat(target); statErr == nil {
-			return !info.IsDir()
-		} else if !os.IsNotExist(statErr) {
-			return false
-		}
-		return true
-	}
-	rel, err := filepath.Rel(paths.Profiles, target)
-	if err != nil || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || rel == ".." {
-		return false
-	}
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) != 4 || parts[1] != "launchers" || (command != "" && parts[3] != command) {
-		return false
-	}
-	returnTarget, pathErr := profilefiles.LauncherPath(paths.Profiles, parts[0]+".toml", parts[2], parts[3])
-	return pathErr == nil && returnTarget == target
 }
 
 // applyFileChangeDeferred applies change without syncing its parent
@@ -1083,36 +880,4 @@ func DatabaseBackup(path string) (bool, []byte, error) {
 		return false, nil, err
 	}
 	return true, raw, nil
-}
-
-// GenerationPointerChange captures a change of the current-generation
-// pointer file for profile to generation id.
-func GenerationPointerChange(paths platform.AppPaths, profile, id string) (FileChange, error) {
-	path, err := profilefiles.PointerPath(paths.Profiles, profile)
-	if err != nil {
-		return FileChange{}, err
-	}
-	if !profilefiles.ValidID(id) {
-		return FileChange{}, apperrors.New("invalid_config", "invalid profile generation ID")
-	}
-	return CaptureFileChange(path, []byte(id+"\n"), 0o600, false)
-}
-
-// GenerationManifestChange captures creation of the manifest file for
-// generation, which must not already exist.
-func GenerationManifestChange(paths platform.AppPaths, generation domain.ProfileGeneration) (FileChange, error) {
-	path, err := profilefiles.ManifestPath(paths.Profiles, generation.Profile, generation.ID)
-	if err != nil {
-		return FileChange{}, err
-	}
-	if _, err := os.Lstat(path); err == nil {
-		return FileChange{}, apperrors.New("invalid_database", "profile generation ID already exists")
-	} else if !os.IsNotExist(err) {
-		return FileChange{}, apperrors.Wrap("io_error", "check profile generation path", err)
-	}
-	content, err := profilefiles.Encode(generation)
-	if err != nil {
-		return FileChange{}, err
-	}
-	return CaptureFileChange(path, content, 0o644, false)
 }
