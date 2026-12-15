@@ -9,8 +9,9 @@ import (
 	"github.com/oversonv/snowman/internal/config"
 )
 
-// LEG-12: superseded top-level forms stay wired but warn once per invocation
-// (stderr only) naming the canonical grouped form; canonical forms never warn.
+// Top-level forms (bare doctor/clean/self-update/shellenv, env shortcuts,
+// env show/rdepends) are ordinary commands: they work, never warn, and
+// produce byte-identical stdout to their grouped counterparts.
 
 func runCaptureBoth(t *testing.T, argv []string) (int, string, string) {
 	t.Helper()
@@ -26,19 +27,17 @@ func runCaptureBoth(t *testing.T, argv []string) (int, string, string) {
 	return code, stdout, stderr
 }
 
-func TestDeprecatedTopLevelFormsWarnOnce(t *testing.T) {
+func TestTopLevelFormsWorkWithoutWarning(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	_ = sandboxPathsForHome(t, t.TempDir())
 
 	cases := []struct {
-		name      string
-		argv      []string
-		wantForm  string
-		wantCanon string
+		name string
+		argv []string
 	}{
-		{"env shortcut list", []string{"--json", "list"}, "list", "env list"},
-		{"bare doctor", []string{"--json", "doctor"}, "doctor", "system doctor"},
-		{"top-level shellenv", []string{"shellenv", "bash"}, "shellenv", "env shellenv"},
+		{"env shortcut list", []string{"--json", "list"}},
+		{"bare doctor", []string{"--json", "doctor"}},
+		{"bare self-update check form", []string{"shellenv", "bash"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,15 +45,8 @@ func TestDeprecatedTopLevelFormsWarnOnce(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("%v exit code = %d, want 0 (stderr=%q)", tc.argv, code, stderr)
 			}
-			want := "deprecated form \"" + tc.wantForm + "\": use \"" + tc.wantCanon + "\" instead"
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("%v stderr missing %q; got %q", tc.argv, want, stderr)
-			}
-			if !strings.Contains(stderr, "removed in the next major version") {
-				t.Fatalf("%v stderr missing removal horizon; got %q", tc.argv, stderr)
-			}
-			if n := strings.Count(stderr, "deprecated form \""); n != 1 {
-				t.Fatalf("%v warned %d times, want exactly once: %q", tc.argv, n, stderr)
+			if strings.Contains(stderr, "deprecated form") {
+				t.Fatalf("%v warned about deprecation: %q", tc.argv, stderr)
 			}
 			if strings.Contains(stdout, "deprecated") {
 				t.Fatalf("%v stdout polluted by warning: %q", tc.argv, stdout)
@@ -73,7 +65,7 @@ func TestDeprecatedTopLevelFormsWarnOnce(t *testing.T) {
 		t.Fatalf("canonical env shellenv warned: %q", canonErr)
 	}
 
-	// Canonical grouped forms never warn.
+	// Grouped forms also never warn.
 	for _, argv := range [][]string{{"--json", "env", "list"}, {"--json", "system", "doctor"}} {
 		code, _, stderr := runCaptureBoth(t, argv)
 		if code != 0 {
@@ -89,9 +81,8 @@ func TestBareDoctorCleanRewriteIsArgCountConsistent(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	_ = sandboxPathsForHome(t, t.TempDir())
 
-	// LEG-12: doctor/clean previously rewrote only when alone, so an extra
-	// arg produced unknown_command. Now they rewrite like
-	// self-update/shellenv and the grouped arity check rejects the extra arg.
+	// doctor/clean rewrite at any arg count like self-update/shellenv;
+	// the grouped arity check rejects the extra arg (not unknown_command).
 	for _, argv := range [][]string{{"doctor", "extra"}, {"clean", "extra"}} {
 		code, _, stderr := runCaptureBoth(t, argv)
 		if code != 2 {
@@ -103,7 +94,7 @@ func TestBareDoctorCleanRewriteIsArgCountConsistent(t *testing.T) {
 	}
 }
 
-func TestEnvShowRdependsWarnTowardsInfoWhy(t *testing.T) {
+func TestEnvShowRdependsWorkSilently(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
 	paths := sandboxPathsForHome(t, home)
@@ -119,15 +110,13 @@ func TestEnvShowRdependsWarnTowardsInfoWhy(t *testing.T) {
 	}
 
 	cases := []struct {
-		name      string
-		argv      []string
-		wantForm  string
-		wantCanon string
+		name string
+		argv []string
 	}{
-		{"env show", []string{"--json", "env", "show", "main#hello#1.0.0"}, "env show", "env info"},
-		{"env rdepends", []string{"--json", "env", "rdepends", "hello#1.0.0"}, "env rdepends", "env why"},
-		{"top-level show synonym", []string{"--json", "show", "main#hello#1.0.0"}, "show", "env info"},
-		{"top-level rdepends synonym", []string{"--json", "rdepends", "hello#1.0.0"}, "rdepends", "env why"},
+		{"env show", []string{"--json", "env", "show", "main#hello#1.0.0"}},
+		{"env rdepends", []string{"--json", "env", "rdepends", "hello#1.0.0"}},
+		{"top-level show synonym", []string{"--json", "show", "main#hello#1.0.0"}},
+		{"top-level rdepends synonym", []string{"--json", "rdepends", "hello#1.0.0"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,12 +124,8 @@ func TestEnvShowRdependsWarnTowardsInfoWhy(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("%v exit code = %d, want 0 (stderr=%q)", tc.argv, code, stderr)
 			}
-			want := "deprecated form \"" + tc.wantForm + "\": use \"" + tc.wantCanon + "\" instead"
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("%v stderr missing %q; got %q", tc.argv, want, stderr)
-			}
-			if n := strings.Count(stderr, "deprecated form \""); n != 1 {
-				t.Fatalf("%v warned %d times, want exactly once: %q", tc.argv, n, stderr)
+			if strings.Contains(stderr, "deprecated form") {
+				t.Fatalf("%v warned about deprecation: %q", tc.argv, stderr)
 			}
 			if strings.Contains(stdout, "deprecated") {
 				t.Fatalf("%v stdout polluted by warning: %q", tc.argv, stdout)
@@ -148,7 +133,7 @@ func TestEnvShowRdependsWarnTowardsInfoWhy(t *testing.T) {
 		})
 	}
 
-	// Canonical env info/env why stay silent.
+	// env info/env why also stay silent.
 	for _, argv := range [][]string{
 		{"--json", "env", "info", "main#hello#1.0.0"},
 		{"--json", "env", "why", "hello#1.0.0"},

@@ -464,8 +464,6 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 				}
 				return 0
 			}
-			fmt.Fprintf(os.Stdout, "current: %s\n", report.Current)
-			fmt.Fprintf(os.Stdout, "latest: %s\n", report.Latest)
 			if report.InstalledPath != "" {
 				ui.PrintReady()
 			} else if report.UpdateAvail {

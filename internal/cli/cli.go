@@ -296,31 +296,24 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			return 2
 		}
 	}
-	// LEG-12 sunset: the superseded top-level forms below (env shortcuts,
-	// bare doctor/clean/self-update/shellenv) stay fully wired but are
-	// deprecated — warn once per invocation naming the canonical grouped
-	// form, removal scheduled for the next major version (mirrors
-	// LEG-01/LEG-04). doctor/clean now rewrite at any arg count like
-	// self-update/shellenv (previously len==1 only), so extra args fail
-	// against the grouped command's arity instead of unknown_command.
-	deprecatedForm, canonicalForm := "", ""
+	// Top-level forms are ordinary commands (like help/version, which
+	// have no grouped form): bare doctor/clean/self-update/shellenv and
+	// the env shortcuts rewrite to their grouped equivalents below and
+	// behave identically, with no deprecation warning. doctor/clean
+	// rewrite at any arg count like self-update/shellenv, so extra args
+	// fail against the grouped command's arity instead of
+	// unknown_command.
 	if len(positional) >= 1 && positional[0] == "doctor" {
-		deprecatedForm, canonicalForm = "doctor", "system doctor"
 		positional = append([]string{"system"}, positional...)
 	} else if len(positional) >= 1 && positional[0] == "clean" {
-		deprecatedForm, canonicalForm = "clean", "system clean"
 		positional = append([]string{"system"}, positional...)
 	} else if len(positional) >= 1 && positional[0] == "self-update" {
-		deprecatedForm, canonicalForm = "self-update", "system self-update"
 		positional = append([]string{"system"}, positional...)
 	} else if len(positional) >= 1 && positional[0] == "shellenv" {
-		deprecatedForm, canonicalForm = "shellenv", "env shellenv"
 		positional = append([]string{"env"}, positional...)
 	} else if action, isShortcut := topLevelEnvShortcuts[positional[0]]; isShortcut {
-		// Canonical action names the grouped form (top-level show/rdepends
-		// warn towards env info/env why, never the env show/rdepends
-		// duplicates below).
-		deprecatedForm, canonicalForm = positional[0], "env "+action
+		// Top-level show/rdepends map to the canonical env info/env why
+		// actions (never the env show/rdepends duplicates below).
 		expanded := make([]string, 0, len(positional)+1)
 		expanded = append(expanded, "env", action)
 		expanded = append(expanded, positional[1:]...)
@@ -401,23 +394,6 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	// Validate command arguments before touching configuration or package state.
 	if code := validateCommandSyntax(ctx, command, args, arg, options); code >= 0 {
 		return code
-	}
-	// LEG-12 sunset warning: emitted once per invocation, only after syntax
-	// validation succeeds (a malformed deprecated invocation gets the syntax
-	// error, not a deprecation nag), and only to stderr so stdout stays pure
-	// for --json output and `eval "$(snowman shellenv ...)"`. The grouped
-	// duplicates env show/env rdepends warn towards env info/env why here;
-	// their top-level synonyms were already rewritten to info/why above.
-	if deprecatedForm == "" {
-		switch command {
-		case "env show":
-			deprecatedForm, canonicalForm = "env show", "env info"
-		case "env rdepends":
-			deprecatedForm, canonicalForm = "env rdepends", "env why"
-		}
-	}
-	if deprecatedForm != "" {
-		reportWarning(fmt.Sprintf("deprecated form %q: use %q instead; the deprecated form will be removed in the next major version", deprecatedForm, canonicalForm))
 	}
 	home, err := platform.FetchHome()
 	if err != nil {

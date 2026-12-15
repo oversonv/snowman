@@ -56,22 +56,21 @@ func formatUsage(colored bool) string {
 	b.WriteString(styleUsage("<command> [argument]", colorUsageGray, colored))
 	b.WriteString("\n\n")
 
-	// LEG-12: top-level doctor/clean/self-update/shellenv are deprecated
-	// aliases for the grouped forms; kept listed (marked) until removal in
-	// the next major version.
+	// Top-level commands are ordinary commands (like help/version,
+	// which have no grouped form): bare doctor/clean/self-update/
+	// shellenv and the env shortcuts are listed inline in Commands
+	// with no Aliases block and no deprecation labelling.
 	commands := []usageEntry{
 		{name: "help"}, {name: "version"},
-		{name: "doctor", desc: "deprecated alias for system doctor"},
-		{name: "clean", desc: "deprecated alias for system clean"},
-		{name: "self-update", args: "[--check]", desc: "deprecated alias for system self-update"},
-		{name: "shellenv", args: "<bash|zsh|fish>", desc: "deprecated alias for env shellenv"},
+		{name: "doctor"},
+		{name: "clean"},
+		{name: "self-update", args: "[--check]"},
+		{name: "shellenv", args: "<bash|zsh|fish>"},
 		{name: "completion", args: "<bash|zsh|fish>"},
 	}
-	// Top-level env shortcuts (install, search, ...) are ordinary
-	// commands: list them inline in Commands, no separate Aliases block.
 	commands = append(commands, cliAliasUsageEntries()...)
 	for _, definition := range cliCommandDefinitions {
-		commands = append(commands, usageEntry{name: definition.Name, args: definition.Args, desc: deprecatedCommandNote(definition.Name)})
+		commands = append(commands, usageEntry{name: definition.Name, args: definition.Args})
 	}
 	b.WriteString(styleUsage("Commands:", colorUsageHeading, colored))
 	b.WriteByte('\n')
@@ -105,19 +104,6 @@ func formatUsage(colored bool) string {
 	b.WriteString("\n")
 	b.WriteString(styleUsage("Use 'snowman help' for more details.", colorUsageGray, colored))
 	return strings.TrimSuffix(b.String(), "\n")
-}
-
-// deprecatedCommandNote marks the LEG-12 canonical duplicates env show /
-// env rdepends in help; they stay wired until removal in the next major.
-func deprecatedCommandNote(command string) string {
-	switch command {
-	case "env show":
-		return "deprecated alias for env info"
-	case "env rdepends":
-		return "deprecated alias for env why"
-	default:
-		return ""
-	}
 }
 
 func renderUsage(file *os.File) {
@@ -157,11 +143,11 @@ func formatGroupUsage(topic string, colored bool) string {
 	b.WriteString(styleUsage("Commands:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, definition := range cliGroupDefinitions(group) {
-		b.WriteString(formatUsageLine(definition.Name, definition.Args, deprecatedCommandNote(definition.Name), 0, colored))
+		b.WriteString(formatUsageLine(definition.Name, definition.Args, "", 0, colored))
 	}
 	if group == "system" {
-		b.WriteString(formatUsageLine("doctor", "", "deprecated alias for system doctor", 0, colored))
-		b.WriteString(formatUsageLine("clean", "", "deprecated alias for system clean", 0, colored))
+		b.WriteString(formatUsageLine("doctor", "", "", 0, colored))
+		b.WriteString(formatUsageLine("clean", "", "", 0, colored))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }

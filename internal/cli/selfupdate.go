@@ -202,7 +202,7 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		return nil
 	}
 	if ui != nil {
-		if err := ui.Spinner("Checking for updates", "", check); err != nil {
+		if err := ui.Spinner("Checking your linux", "", check); err != nil {
 			return report, err
 		}
 		ui.PrintVersionLine(report.Latest)
