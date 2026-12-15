@@ -155,72 +155,121 @@ func expectedChecksum(sums []byte, asset string) (string, error) {
 }
 
 func runSelfUpdate(ctx context.Context, checkOnly bool, dryRun bool) (selfUpdateReport, error) {
+	return runSelfUpdateUI(ctx, checkOnly, dryRun, nil)
+}
+
+// runSelfUpdateUI is runSelfUpdate with the unified installer UI (see
+// installer_ui.go; same primitives/wording as install.sh). A nil ui
+// keeps the silent behavior used by tests and JSON output.
+func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *installerUI) (selfUpdateReport, error) {
 	metadata, err := loadMetadata()
 	if err != nil {
 		return selfUpdateReport{}, err
 	}
 	report := selfUpdateReport{Current: metadata.Version, CheckedOnly: checkOnly || dryRun}
-	tag, err := fetchLatestReleaseTag(ctx)
-	if err != nil {
+	var tag string
+	check := func() error {
+		var err error
+		tag, err = fetchLatestReleaseTag(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateReleaseTag(tag); err != nil {
+			return err
+		}
+		report.Latest = strings.TrimPrefix(tag, "v")
+		report.UpdateAvail = isUpdateAvailable(report.Latest, metadata.Version)
+		asset, err := selfUpdateAssetName()
+		if err != nil {
+			return err
+		}
+		report.Asset = asset
+		return nil
+	}
+	if ui != nil {
+		if err := ui.Spinner("Checking for updates", "", check); err != nil {
+			return report, err
+		}
+		ui.PrintVersionLine(report.Latest)
+	} else if err := check(); err != nil {
 		return report, err
 	}
-	if err := validateReleaseTag(tag); err != nil {
-		return report, err
-	}
-	report.Latest = strings.TrimPrefix(tag, "v")
-	report.UpdateAvail = isUpdateAvailable(report.Latest, metadata.Version)
-	asset, err := selfUpdateAssetName()
-	if err != nil {
-		return report, err
-	}
-	report.Asset = asset
+	asset := report.Asset
 	if checkOnly || dryRun || !report.UpdateAvail {
 		return report, nil
 	}
 	base := "https://github.com/" + snowmanRepo + "/releases/download/" + url.PathEscape(tag) + "/"
-	binary, err := downloadBytes(ctx, base+asset, 64<<20)
-	if err != nil {
-		return report, err
+	var binary, sums []byte
+	var installedPath string
+	download := func() error {
+		var err error
+		binary, err = downloadBytes(ctx, base+asset, 64<<20)
+		if err != nil {
+			return err
+		}
+		sums, err = downloadBytes(ctx, base+"SHA256SUMS", 1<<20)
+		return err
 	}
-	sums, err := downloadBytes(ctx, base+"SHA256SUMS", 1<<20)
-	if err != nil {
-		return report, err
+	install := func() error {
+		want, err := expectedChecksum(sums, asset)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(binary)
+		if hex.EncodeToString(sum[:]) != want {
+			return appError("io_error", "snowman checksum mismatch")
+		}
+		installedPath, err = writeUpdatedBinary(binary)
+		return err
 	}
-	want, err := expectedChecksum(sums, asset)
-	if err != nil {
-		return report, err
+	if ui != nil {
+		if err := ui.Spinner("Downloading Snowman", "", download); err != nil {
+			return report, err
+		}
+		if err := ui.Shimmer("Installing ", "Snowman", install); err != nil {
+			return report, err
+		}
+	} else {
+		if err := download(); err != nil {
+			return report, err
+		}
+		if err := install(); err != nil {
+			return report, err
+		}
 	}
-	sum := sha256.Sum256(binary)
-	if hex.EncodeToString(sum[:]) != want {
-		return report, appError("io_error", "snowman checksum mismatch")
-	}
+	report.InstalledPath = installedPath
+	return report, nil
+}
+
+// writeUpdatedBinary atomically replaces the running executable with
+// the downloaded binary (temp file in the same directory + rename).
+func writeUpdatedBinary(binary []byte) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return report, appError("io_error", err.Error())
+		return "", appError("io_error", err.Error())
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(exe), ".snowman-update-*")
 	if err != nil {
-		return report, appError("io_error", err.Error())
+		return "", appError("io_error", err.Error())
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := tmp.Write(binary); err != nil {
 		tmp.Close()
-		return report, appError("io_error", err.Error())
+		return "", appError("io_error", err.Error())
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		tmp.Close()
-		return report, appError("io_error", err.Error())
+		return "", appError("io_error", err.Error())
 	}
 	if err := tmp.Close(); err != nil {
-		return report, appError("io_error", err.Error())
+		return "", appError("io_error", err.Error())
 	}
 	if err := os.Rename(tmpName, exe); err != nil {
-		return report, appError("io_error", "cannot replace "+exe+": "+err.Error())
+		return "", appError("io_error", "cannot replace "+exe+": "+err.Error())
 	}
-	report.InstalledPath = exe
-	return report, nil
+	return exe, nil
 }

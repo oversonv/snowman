@@ -444,7 +444,17 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			if arg != "" && arg != "--check" {
 				return reportError(ctx, appError("invalid_args", "self-update accepts only --check"))
 			}
-			report, err := runSelfUpdate(ctx, arg == "--check" || options.checkOnly, options.dryRun)
+			// Human mode uses the unified installer UI (same
+			// primitives/wording as install.sh); JSON stays silent.
+			var ui *installerUI
+			if !options.jsonOutput {
+				ui = newInstallerUI(os.Stdout)
+				ui.Begin()
+			}
+			report, err := runSelfUpdateUI(ctx, arg == "--check" || options.checkOnly, options.dryRun, ui)
+			if ui != nil {
+				ui.End()
+			}
 			if err != nil {
 				return reportError(ctx, err)
 			}
@@ -457,7 +467,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			fmt.Fprintf(os.Stdout, "current: %s\n", report.Current)
 			fmt.Fprintf(os.Stdout, "latest: %s\n", report.Latest)
 			if report.InstalledPath != "" {
-				fmt.Fprintf(os.Stdout, "updated: %s -> %s\n", report.Current, report.Latest)
+				ui.PrintReady()
 			} else if report.UpdateAvail {
 				fmt.Fprintf(os.Stdout, "update available: %s (run without --check to install)\n", report.Latest)
 			} else {

@@ -4,11 +4,154 @@ set -eu
 REPOSITORY=${SNOWMAN_REPOSITORY:-oversonv/snowman}
 HOME_DIR=${HOME:-/root}
 
+# --- Installer UI (ported from the demo installer prototype main.py) ---
+# Unified with `snowman self-update` (internal/cli/installer_ui.go):
+# same truecolor palette, braille spinner, shimmer sweep and step
+# wording. Unlike the demo's fixed sleeps, the animator here runs in
+# the background while the real phase runs in the foreground (shell
+# globals preserved); the demo's two-cycle minimum is kept so fast
+# phases still show the full animation once. --fast (or
+# SNOWMAN_INSTALL_FAST=1) shortens the frame pause, as in the demo.
+UI_WHITE='255,255,255'
+UI_BLUE='138,178,204'
+UI_GRAY='154,165,177'
+UI_PAUSE=0.07
+for _arg in "$@"; do
+	[ "$_arg" = "--fast" ] && UI_PAUSE=0.02
+done
+[ -n "${SNOWMAN_INSTALL_FAST:-}" ] && UI_PAUSE=0.02
+unset _arg
+COLOR=false
+if [ -t 1 ] && [ -z "${NO_COLOR+x}" ]; then
+	COLOR=true
+fi
+ANIM_PID=""
+ANIM_STOP=""
+TMP_DIR=""
+SHIMMER_LABEL=""
+SHIMMER_WORD=""
+
+paint() { # TEXT COLORSPEC (demo order)
+	if [ "$COLOR" = true ]; then
+		printf '\033[38;2;%sm%s\033[0m' "$2" "$1"
+	else
+		printf '%s' "$1"
+	fi
+}
+draw() { printf '\r\033[K%s\033[0m' "$1"; }
+finish() { printf '\r\033[K%s\033[0m\n' "$1"; }
+show_cursor() {
+	if [ "$COLOR" = true ]; then
+		printf '\033[?25h'
+	fi
+}
+hide_cursor() {
+	if [ "$COLOR" = true ]; then
+		printf '\033[?25l'
+	fi
+}
+
+animator_stop() {
+	if [ -n "$ANIM_PID" ]; then
+		if [ -n "$ANIM_STOP" ]; then
+			: >"$ANIM_STOP" 2>/dev/null
+		fi
+		wait "$ANIM_PID" 2>/dev/null
+		ANIM_PID=""
+		if [ -n "$ANIM_STOP" ]; then
+			rm -f "$ANIM_STOP"
+		fi
+		ANIM_STOP=""
+	fi
+}
+ui_abort() {
+	animator_stop
+	if [ "$COLOR" = true ]; then
+		printf '\r\033[K'
+	fi
+	show_cursor
+}
+cleanup() {
+	ui_abort
+	if [ -n "$TMP_DIR" ]; then
+		rm -rf "$TMP_DIR"
+	fi
+}
+cancelled() {
+	ui_abort
+	printf '\r\033[K%s\n' "$(paint 'Cancelled.' "$UI_GRAY")"
+	exit 130
+}
+trap cleanup EXIT
+trap cancelled INT
+trap 'exit 143' TERM
+hide_cursor
+
+step_begin() { # LABEL
+	[ "$COLOR" = true ] || return 0
+	ANIM_STOP=$(mktemp "${TMPDIR:-/tmp}/snowman-anim.XXXXXX") || return 1
+	rm -f "$ANIM_STOP"
+	(
+		_i=0
+		while :; do
+			for _f in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do
+				draw "$(paint "$1" "$UI_WHITE") $(paint "$_f" "$UI_GRAY")"
+				sleep "$UI_PAUSE"
+				_i=$((_i + 1))
+			done
+			[ "$_i" -ge 20 ] && [ -f "$ANIM_STOP" ] && break
+		done
+	) &
+	ANIM_PID=$!
+}
+step_end() { # FINISHED_TEXT (already painted)
+	if [ "$COLOR" = true ]; then
+		animator_stop
+		finish "$1"
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
+shimmer_begin() { # LABEL WORD
+	SHIMMER_LABEL=$1
+	SHIMMER_WORD=$2
+	[ "$COLOR" = true ] || return 0
+	ANIM_STOP=$(mktemp "${TMPDIR:-/tmp}/snowman-anim.XXXXXX") || return 1
+	rm -f "$ANIM_STOP"
+	(
+		while :; do
+			_pos=0
+			while [ "$_pos" -lt ${#SHIMMER_WORD} ]; do
+				_ch=$(printf '%s' "$SHIMMER_WORD" | cut -c $((_pos + 1)))
+				_before=""
+				[ "$_pos" -gt 0 ] && _before=$(printf '%s' "$SHIMMER_WORD" | cut -c "1-${_pos}")
+				_after=$(printf '%s' "$SHIMMER_WORD" | cut -c $((_pos + 2))-)
+				draw "$(paint "$SHIMMER_LABEL" "$UI_WHITE")$(paint "$_before" "$UI_BLUE")$(paint "$_ch" "$UI_WHITE")$(paint "$_after" "$UI_BLUE")"
+				sleep "$UI_PAUSE"
+				_pos=$((_pos + 1))
+			done
+			[ -f "$ANIM_STOP" ] && break
+		done
+	) &
+	ANIM_PID=$!
+}
+shimmer_end() {
+	if [ "$COLOR" = true ]; then
+		animator_stop
+		finish "$(paint "$SHIMMER_LABEL" "$UI_WHITE")$(paint "$SHIMMER_WORD" "$UI_BLUE")"
+	else
+		printf '%s%s\n' "$SHIMMER_LABEL" "$SHIMMER_WORD"
+	fi
+}
+
 fail() {
+	ui_abort
 	printf 'error: %s\n' "$*" >&2
 	exit 1
 }
 
+step_begin "Checking your linux"
 case "$(uname -s)" in
 	Linux) ;;
 	*) fail "unsupported operating system: $(uname -s) (supported: Linux; assets: snowman-linux-amd64, snowman-linux-arm64, snowman-android-arm64)" ;;
@@ -156,17 +299,22 @@ case "$VERSION" in
 	*) fail "invalid snowman version: $VERSION" ;;
 esac
 
+step_end "$(paint 'Checking your linux' "$UI_WHITE")"
+printf '%s %s\n' "$(paint 'Version:' "$UI_BLUE")" "$VERSION"
+
 mkdir -p "$INSTALL_DIR" || fail "cannot create install directory: $INSTALL_DIR"
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/snowman-install.XXXXXXXX") || fail "cannot create temporary directory"
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
-printf 'Installing snowman %s\n' "$VERSION"
+step_begin "Downloading Snowman"
 # Sequential by design (PERF-13): the binary dominates transfer time;
 # SHA256SUMS is three lines (~300B), so fetching it in parallel via
 # POSIX background jobs would save milliseconds while complicating
 # error handling (wait status per job) for no real gain.
 download "https://github.com/$REPOSITORY/releases/download/$VERSION/$TARGET" "$TMP_DIR/$TARGET" || fail "download failed: $TARGET $VERSION"
 download "https://github.com/$REPOSITORY/releases/download/$VERSION/SHA256SUMS" "$TMP_DIR/SHA256SUMS" || fail "checksum download failed"
+step_end "$(paint 'Downloading Snowman' "$UI_WHITE")"
+
+shimmer_begin "Installing " "Snowman"
 # INT-14 residual: release.yml generates SHA256SUMS via `sha256sum` on
 # ubuntu (text mode, bare names, LF), but normalize field 2 anyway so a
 # regenerated file ("hash *name", "hash  ./name", CRLF) still verifies.
@@ -183,7 +331,9 @@ download "https://github.com/$REPOSITORY/releases/download/$VERSION/SHA256SUMS" 
 ' SHA256SUMS > sum.txt && sha256sum -c sum.txt > /dev/null) || fail "checksum verification failed"
 chmod 755 "$TMP_DIR/$TARGET"
 mv -f "$TMP_DIR/$TARGET" "$INSTALL_DIR/snowman" || fail "cannot install binary to $INSTALL_DIR"
-printf 'Installed snowman %s to %s\n' "$VERSION" "$INSTALL_DIR/snowman"
+shimmer_end
+show_cursor
+printf '%s%s%s\n' "$(paint 'Snowman is ready' "$UI_WHITE")" "$(paint ' — run ' "$UI_GRAY")" "$(paint 'snowman --help' "$UI_BLUE")"
 case ":${PATH:-}:" in
 	*":$INSTALL_DIR:"*) ;;
 	*) printf 'Add %s to PATH\n' "$INSTALL_DIR" ;;
