@@ -342,9 +342,38 @@ func listProfileFilenames(profilesDir string) ([]string, error) {
 	return filenames, nil
 }
 
+// ReferencedArtifactIDs returns the set of artifact IDs referenced by the
+// closure of any retained generation under profilesDir, including
+// generations that are not currently active. It lists each profile's
+// generations exactly once, regardless of how many IDs the caller then
+// checks. Any broken or invalid generation manifest surfaces as an error,
+// matching List and the single-pass collection in CollectStoreGC.
+func ReferencedArtifactIDs(profilesDir string) (map[string]bool, error) {
+	profiles, err := listProfileFilenames(profilesDir)
+	if err != nil {
+		return nil, apperrors.Wrap("io_error", "list profiles while checking generation references", err)
+	}
+	referenced := map[string]bool{}
+	for _, profile := range profiles {
+		name := strings.TrimSuffix(profile, ".toml")
+		generations, _, err := List(profilesDir, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, generation := range generations {
+			for _, artifactID := range generation.Closure {
+				referenced[artifactID] = true
+			}
+		}
+	}
+	return referenced, nil
+}
+
 // ArtifactReferencedByGenerations reports whether any retained generation
 // under profilesDir needs artifactID, including generations that are not
-// currently active.
+// currently active. Retained for compatibility; callers checking many IDs
+// should use ReferencedArtifactIDs to avoid re-listing every generation
+// per ID.
 func ArtifactReferencedByGenerations(profilesDir, artifactID string) (bool, error) {
 	profiles, err := listProfileFilenames(profilesDir)
 	if err != nil {

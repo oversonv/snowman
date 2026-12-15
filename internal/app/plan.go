@@ -752,16 +752,26 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		}
 	}
 	removedDirs := make(map[string]domain.InstalledPackage)
+	// Build the generation-referenced set at most once, and only if a
+	// removal candidate actually passes the closure guard below. This
+	// preserves the previous behaviour of never scanning generations
+	// (and never surfacing a broken generation) when nothing is removed.
+	var generationReferenced map[string]bool
+	generationReferencedLoaded := false
 	for _, requested := range plan.RemoveArtifacts {
 		for dir, artifact := range newDB.Artifacts {
 			if dir != requested.Dir || gversion.NormalizePackageName(artifact.Name) != gversion.NormalizePackageName(requested.Name) || store.ArtifactReferencedByClosure(newDB.ProfileClosures, dir) {
 				continue
 			}
-			retainedByHistory, historyErr := profilefiles.ArtifactReferencedByGenerations(paths.Profiles, dir)
-			if historyErr != nil {
-				return historyErr
+			if !generationReferencedLoaded {
+				referenced, historyErr := profilefiles.ReferencedArtifactIDs(paths.Profiles)
+				if historyErr != nil {
+					return historyErr
+				}
+				generationReferenced = referenced
+				generationReferencedLoaded = true
 			}
-			if retainedByHistory {
+			if generationReferenced[dir] {
 				continue
 			}
 			if _, err := os.Lstat(filepath.Join(paths.Store, dir)); err == nil {

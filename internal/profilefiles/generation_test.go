@@ -2,6 +2,7 @@ package profilefiles
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -453,5 +454,86 @@ func TestArtifactReferencedByGenerations(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("ArtifactReferencedByGenerations(%q) = %v, want %v", tc.artifactID, got, tc.want)
 		}
+	}
+}
+
+// TestReferencedArtifactIDsMatchesPerArtifactAPI is the PERF-01 equivalence
+// reproduction: on a multi-profile, multi-generation fixture the single-pass
+// set must agree with calling the old per-artifact API for every probe ID,
+// including IDs referenced only by non-current generations.
+func TestReferencedArtifactIDsMatchesPerArtifactAPI(t *testing.T) {
+	profilesDir := t.TempDir()
+	writeProfileFile(t, profilesDir, "alpha")
+	writeProfileFile(t, profilesDir, "beta")
+
+	const generationsPerProfile = 30
+	want := map[string]bool{"shared-art": true}
+	for _, profile := range []string{"alpha", "beta"} {
+		for i := 0; i < generationsPerProfile; i++ {
+			id := fmt.Sprintf("g%02d", i)
+			unique := fmt.Sprintf("art-%s-%02d", profile, i)
+			want[unique] = true
+			generation := makeGeneration(t, id, profile+".toml", fixedTime.Add(time.Duration(i)*time.Minute),
+				map[string]string{"mypkg": unique, "shared": "shared-art"}, map[string]string{})
+			writeGenerationManifest(t, profilesDir, generation)
+		}
+		writeCurrentPointer(t, profilesDir, profile+".toml", fmt.Sprintf("g%02d", generationsPerProfile-1))
+	}
+
+	got, err := ReferencedArtifactIDs(profilesDir)
+	if err != nil {
+		t.Fatalf("ReferencedArtifactIDs: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ReferencedArtifactIDs returned %d ids, want %d: %v", len(got), len(want), got)
+	}
+	for id := range want {
+		if !got[id] {
+			t.Fatalf("ReferencedArtifactIDs missing %q", id)
+		}
+	}
+
+	probes := []string{"shared-art", "art-alpha-00", "art-alpha-29", "art-beta-07", "art-beta-29", "art-missing", ""}
+	for _, probe := range probes {
+		perArtifact, err := ArtifactReferencedByGenerations(profilesDir, probe)
+		if err != nil {
+			t.Fatalf("ArtifactReferencedByGenerations(%q): %v", probe, err)
+		}
+		if got[probe] != perArtifact {
+			t.Fatalf("probe %q: ReferencedArtifactIDs=%v, ArtifactReferencedByGenerations=%v", probe, got[probe], perArtifact)
+		}
+	}
+}
+
+func TestReferencedArtifactIDsSurfacesBrokenManifest(t *testing.T) {
+	profilesDir := t.TempDir()
+	writeProfileFile(t, profilesDir, "alpha")
+	writeProfileFile(t, profilesDir, "beta")
+
+	alphaGen := makeGeneration(t, "a1", "alpha.toml", fixedTime,
+		map[string]string{"mypkg": "art-alpha"}, map[string]string{})
+	writeGenerationManifest(t, profilesDir, alphaGen)
+	writeCurrentPointer(t, profilesDir, "alpha.toml", "a1")
+
+	betaGen := makeGeneration(t, "b2", "beta.toml", fixedTime,
+		map[string]string{"mypkg": "art-beta"}, map[string]string{})
+	writeGenerationManifest(t, profilesDir, betaGen)
+	writeCurrentPointer(t, profilesDir, "beta.toml", "b2")
+
+	manifestPath, err := ManifestPath(profilesDir, "beta.toml", "b2")
+	if err != nil {
+		t.Fatalf("ManifestPath: %v", err)
+	}
+	if err := os.WriteFile(manifestPath, []byte("{broken"), 0o644); err != nil {
+		t.Fatalf("corrupt manifest: %v", err)
+	}
+
+	if _, err := ReferencedArtifactIDs(profilesDir); err == nil {
+		t.Fatal("ReferencedArtifactIDs accepted a broken generation manifest")
+	}
+	// The per-artifact API likewise errors for an ID not found before the
+	// broken profile; the single-pass API must not silently skip it.
+	if _, err := ArtifactReferencedByGenerations(profilesDir, "art-missing"); err == nil {
+		t.Fatal("ArtifactReferencedByGenerations accepted a broken generation manifest")
 	}
 }

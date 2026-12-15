@@ -106,15 +106,32 @@ func cleanMissingUnreferencedArtifacts(storePath string, db *domain.Database) bo
 	missing := map[string]bool{}
 	root := filepath.Dir(storePath)
 	paths := platform.AppPaths{Root: root, Store: storePath, Profiles: filepath.Join(root, "profiles")}
+	// Only artifacts absent from every current closure and already gone
+	// from the Store can be cleaned. Collect those first so the retained
+	// generations are scanned at most once (and not at all when no
+	// candidate exists), instead of re-listing every generation manifest
+	// per artifact.
+	var candidates []string
 	for id := range db.Artifacts {
 		if ArtifactReferencedByClosure(db.ProfileClosures, id) {
 			continue
 		}
-		if referenced, err := profilefiles.ArtifactReferencedByGenerations(paths.Profiles, id); err != nil || referenced {
-			continue
-		}
 		if _, err := os.Lstat(filepath.Join(storePath, id)); os.IsNotExist(err) {
-			missing[id] = true
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) > 0 {
+		referenced, err := profilefiles.ReferencedArtifactIDs(paths.Profiles)
+		if err != nil {
+			// Preserve the previous per-artifact behaviour: a broken
+			// generation skips cleanup for every candidate rather than
+			// deleting records that might still be retained by history.
+			return false
+		}
+		for _, id := range candidates {
+			if !referenced[id] {
+				missing[id] = true
+			}
 		}
 	}
 	if len(missing) == 0 {
