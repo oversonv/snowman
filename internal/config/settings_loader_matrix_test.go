@@ -335,3 +335,185 @@ func TestLoaderMatrixStrictLoadProfileSettingsWarnsUnknownKeyAndConflicts(t *tes
 		t.Fatalf("missing conflicting-version warning on strict load: %q", warning)
 	}
 }
+
+// LEG-01 (option C): the read-only loader merges a legacy settings.toml in
+// memory but never migrates it, so a successful read-only load must warn that
+// the file is deprecated, name it, and point at the writable migration path.
+// The writable loader migrates+archives the file instead, so it must not
+// emit the deprecation warning, and a read-only load with no legacy file
+// must not warn either.
+
+func TestLoaderMatrixReadOnlyLegacyDeprecationWarnsNamingFile(t *testing.T) {
+	resetLegacySettingsDeprecationWarnings()
+	paths := matrixPaths(t, true)
+	legacy := "channels = []\nenabled = [\"demo#1.0\"]\n"
+	if err := os.WriteFile(paths.Settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var loaded domain.Settings
+	warning, err := captureStderr(t, func() error {
+		var loadErr error
+		loaded, loadErr = LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only legacy load: %v", err)
+	}
+	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "demo#1.0" {
+		t.Fatalf("legacy enabled should still merge in memory: %#v", loaded.Enabled)
+	}
+	if !strings.Contains(warning, "deprecated") || !strings.Contains(warning, paths.Settings) {
+		t.Fatalf("deprecation warning must name the legacy file %s: %q", paths.Settings, warning)
+	}
+	if !strings.Contains(warning, "next major version") {
+		t.Fatalf("deprecation warning must state the removal horizon: %q", warning)
+	}
+	// Warning only: read-only still must not migrate/write anything.
+	if _, err := os.Lstat(paths.Settings); err != nil {
+		t.Fatalf("read-only must not migrate legacy settings: %v", err)
+	}
+	assertNotExists(t, paths.Settings+".migrated")
+}
+
+func TestLoaderMatrixReadOnlyNoLegacyNoDeprecationWarning(t *testing.T) {
+	resetLegacySettingsDeprecationWarnings()
+	paths := matrixPaths(t, true)
+	warning, err := captureStderr(t, func() error {
+		_, loadErr := LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only load with no legacy file: %v", err)
+	}
+	if strings.Contains(warning, "deprecated legacy settings") {
+		t.Fatalf("no deprecation warning without a legacy file: %q", warning)
+	}
+}
+
+func TestLoaderMatrixWritableLegacyNoDeprecationWarning(t *testing.T) {
+	resetLegacySettingsDeprecationWarnings()
+	paths := matrixPaths(t, true)
+	legacy := "channels = []\nenabled = [\"demo#1.0\"]\n"
+	if err := os.WriteFile(paths.Settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	warning, err := captureStderr(t, func() error {
+		_, loadErr := LoadSettings(paths)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("writable legacy load: %v", err)
+	}
+	if strings.Contains(warning, "deprecated legacy settings") {
+		t.Fatalf("writable load migrates instead of warning: %q", warning)
+	}
+	assertNotExists(t, paths.Settings)
+	if _, err := os.Lstat(paths.Settings + ".migrated"); err != nil {
+		t.Fatalf("writable should archive legacy settings: %v", err)
+	}
+}
+
+// LEG-01 V1 (police): one CLI invocation can reload settings several times
+// (dry-run flows reload in the app layer after the cli load), so the
+// deprecation warning must fire at most once per process per legacy file,
+// while a different legacy file still warns.
+
+func TestLoaderMatrixReadOnlyLegacyDeprecationWarnsOncePerProcessPerFile(t *testing.T) {
+	resetLegacySettingsDeprecationWarnings()
+	legacy := "channels = []\nenabled = [\"demo#1.0\"]\n"
+
+	paths := matrixPaths(t, true)
+	if err := os.WriteFile(paths.Settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	otherPaths := matrixPaths(t, true)
+	if err := os.WriteFile(otherPaths.Settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	warning, err := captureStderr(t, func() error {
+		for i := 0; i < 3; i++ {
+			if _, loadErr := LoadSettingsWithOptions(paths, true); loadErr != nil {
+				return loadErr
+			}
+		}
+		_, loadErr := LoadSettingsWithOptions(otherPaths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only legacy loads: %v", err)
+	}
+	if count := strings.Count(warning, "deprecated legacy settings file"); count != 2 {
+		t.Fatalf("expected exactly 1 warning per legacy file (3 loads of the same file + 1 of another), got %d: %q", count, warning)
+	}
+	if !strings.Contains(warning, paths.Settings) || !strings.Contains(warning, otherPaths.Settings) {
+		t.Fatalf("each distinct legacy file must be named once: %q", warning)
+	}
+}
+
+// LEG-01 V2 (police): the warning must not claim a merge when the legacy
+// file contributed nothing. An explicit empty channels/enabled file merges
+// nothing, and the "enabled = true" placeholder resolves to the same
+// defaults the read-only loader synthesizes anyway when channels.json is
+// absent — neither may warn. A legacy channel that genuinely survives the
+// merge (legacy-first, no channels.json) must warn even with empty enabled.
+
+func TestLoaderMatrixReadOnlyEmptyLegacyFileNoDeprecationWarning(t *testing.T) {
+	resetLegacySettingsDeprecationWarnings()
+	paths := matrixPaths(t, true)
+	if err := os.WriteFile(paths.Settings, []byte("channels = []\nenabled = []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	warning, err := captureStderr(t, func() error {
+		_, loadErr := LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only load with empty legacy file: %v", err)
+	}
+	if strings.Contains(warning, "deprecated legacy settings file") {
+		t.Fatalf("empty legacy file contributed nothing and must not warn: %q", warning)
+	}
+}
+
+func TestLoaderMatrixReadOnlyPlaceholderLegacyNoDeprecationWarning(t *testing.T) {
+	resetLegacySettingsDeprecationWarnings()
+	paths := matrixPaths(t, true)
+	if err := os.WriteFile(paths.Settings, []byte("enabled = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	warning, err := captureStderr(t, func() error {
+		_, loadErr := LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only load with placeholder legacy file: %v", err)
+	}
+	if strings.Contains(warning, "deprecated legacy settings file") {
+		t.Fatalf("placeholder legacy file adds nothing beyond synthesized defaults and must not warn: %q", warning)
+	}
+}
+
+func TestLoaderMatrixReadOnlyLegacyChannelContributionWarns(t *testing.T) {
+	resetLegacySettingsDeprecationWarnings()
+	paths := matrixPaths(t, true)
+	legacy := "channels = [\n  { name = \"main\", url = \"https://legacy.example/repo\", distribution = \"stable\", component = \"main\", architecture = \"amd64\", keyring = \"\" },\n]\nenabled = []\n"
+	if err := os.WriteFile(paths.Settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var loaded domain.Settings
+	warning, err := captureStderr(t, func() error {
+		var loadErr error
+		loaded, loadErr = LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only load with contributing legacy channel: %v", err)
+	}
+	if len(loaded.Channels) == 0 || loaded.Channels[0].URL != "https://legacy.example/repo" {
+		t.Fatalf("legacy channel should survive legacy-first merge: %#v", loaded.Channels)
+	}
+	if !strings.Contains(warning, "deprecated legacy settings file") || !strings.Contains(warning, paths.Settings) {
+		t.Fatalf("surviving legacy channel must trigger the deprecation warning naming the file: %q", warning)
+	}
+}
