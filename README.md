@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.5.0-7c3aed?style=for-the-badge" alt="Snowman 1.5.0">
+  <img src="https://img.shields.io/badge/Snowman-1.6.0-7c3aed?style=for-the-badge" alt="Snowman 1.6.0">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.5.0">Release v1.5.0</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.6.0">Release v1.6.0</a>
 </p>
 
 ---
@@ -34,7 +34,7 @@ Snowman works alongside the host package manager. It does not install, remove, o
 
 ### Install
 
-The `v1.5.0` release provides:
+The `v1.6.0` release provides:
 
 | Binary | Platform |
 |---|---|
@@ -129,7 +129,7 @@ Full-word top-level shortcuts for `env` actions are accepted too (e.g. `snowman 
 
 Shell completions are available with `snowman completion bash|zsh|fish`. Supported read-only queries also accept `--json`.
 
-**What's new in v1.5.0:** SPKG/2 package-format support alongside .deb (streaming zstd-tar converter, signed `index.json` channels via `channel install --format spkg`), default `snowpkg` channel seeded on fresh installs and migrated into existing ones, companion Go repacker in the snowpkg repo (built and published via GitHub Actions), self-update always ensures the latest release (full demo flow), `env list` is a store-wide inventory in white `name#version` lines. Details in the v1.5.0 release notes.
+**What's new in v1.6.0:** env commands operate on the physical store — `env remove` deletes artifacts for real, `env files/owns/why` see store-wide packages, `env update` updates everywhere (all referencing profiles + store-only artifacts, old artifacts physically removed), and freeze is now a global pin (`env freeze` pins without removing from profiles; update skips frozen). Details in the v1.6.0 release notes.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Releases](https://github.com/oversonv/snowman/releases)
@@ -155,7 +155,7 @@ Snowman работает рядом с системным пакетным ме�
 
 ### Установка
 
-В релизе `v1.5.0` доступны бинарники:
+В релизе `v1.6.0` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
@@ -250,7 +250,7 @@ Snowman — **не полноценная замена `dpkg`**. Он подде
 
 Генерация автодополнения: `snowman completion bash|zsh|fish`. Поддерживаемые read-only запросы также принимают `--json`.
 
-**Что нового в 1.5.0:** поддержка формата пакетов SPKG/2 рядом с .deb (стриминговый zstd-tar конвертер, подписанные index.json каналы через `channel install --format spkg`), дефолтный канал snowpkg на свежих установках и миграция на существующих, сопутствующий Go-переупаковщик в репо snowpkg (сборка и публикация через GitHub Actions), self-update всегда ставит последнюю версию (полный демо-флоу), `env list` — инвентарь store белыми строками `name#version`. Подробности — в release notes v1.5.0.
+**Что нового в 1.6.0:** env-команды работают по физическому store — `env remove` удаляет артефакты по-настоящему, `env files/owns/why` видят пакеты всего store, `env update` обновляет везде (все профили + store-only, старые артефакты физически удаляются), а freeze стал глобальным пином (`env freeze` пинит пакет, не удаляя его из профилей; update пропускает замороженное). Подробности — в release notes v1.6.0.
 
 - [Архитектура](docs/ARCHITECTURE.md)
 - [Релизы](https://github.com/oversonv/snowman/releases)

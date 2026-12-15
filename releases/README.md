@@ -1,6 +1,6 @@
 # Release assets
 
-`v1.5.0` publishes these binaries:
+`v1.6.0` publishes these binaries:
 
 | Asset | Target |
 |---|---|
