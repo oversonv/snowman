@@ -12,9 +12,9 @@ HOME_DIR=${HOME:-/root}
 # globals preserved); the demo's two-cycle minimum is kept so fast
 # phases still show the full animation once. --fast (or
 # SNOWMAN_INSTALL_FAST=1) shortens the frame pause, as in the demo.
-UI_WHITE='255,255,255'
-UI_BLUE='138,178,204'
-UI_GRAY='154,165,177'
+UI_WHITE='255;255;255'
+UI_BLUE='138;178;204'
+UI_GRAY='154;165;177'
 UI_PAUSE=0.07
 for _arg in "$@"; do
 	[ "$_arg" = "--fast" ] && UI_PAUSE=0.02
