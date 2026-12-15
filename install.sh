@@ -48,15 +48,19 @@ fi
 
 download() {
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL "$1" -o "$2" || return 1
+		# https-only, including across redirects (SEC-05), so a redirect
+		# can never downgrade the binary/checksum download to plaintext.
+		curl --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$2" || return 1
 	else
+		# busybox/GNU wget has no portable equivalent flag; the URL is
+		# https and $VERSION is validated below. Keep this path unchanged.
 		wget -q "$1" -O "$2" || return 1
 	fi
 }
 
 VERSION=${SNOWMAN_VERSION:-}
 if [ -z "$VERSION" ]; then
-	FINAL=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest" 2>/dev/null || true)
+	FINAL=$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest" 2>/dev/null || true)
 	case "$FINAL" in
 		*/releases/tag/*) VERSION=${FINAL##*/tag/} ;;
 	esac
@@ -65,6 +69,17 @@ fi
 case "$VERSION" in
 	v*) ;;
 	*) VERSION=v$VERSION ;;
+esac
+# $VERSION becomes a URL path segment below; reject anything outside the
+# release-tag character set (no '/', '?', '%', whitespace, ...) so a crafted
+# redirect target or SNOWMAN_VERSION cannot change the fetched path (SEC-05).
+case "$VERSION" in
+	*[!0-9A-Za-z.+-]*)
+		fail "invalid snowman version: $VERSION" ;;
+esac
+case "$VERSION" in
+	v[0-9]*.[0-9]*.[0-9]*) ;;
+	*) fail "invalid snowman version: $VERSION" ;;
 esac
 
 mkdir -p "$INSTALL_DIR" || fail "cannot create install directory: $INSTALL_DIR"

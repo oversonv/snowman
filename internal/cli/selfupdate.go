@@ -8,15 +8,64 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/version"
 )
 
 const snowmanRepo = "oversonv/snowman"
+
+// releaseTagPattern matches tags published by release.yml (vX.Y.Z with an
+// optional -prerelease/+build suffix). It excludes '/', '?', '%', etc., so a
+// tag_name from the network can never alter the download path.
+var releaseTagPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$`)
+
+func validateReleaseTag(tag string) error {
+	if !releaseTagPattern.MatchString(tag) {
+		return appError("io_error", "latest release has unexpected tag format: "+tag)
+	}
+	return nil
+}
+
+// githubRedirectPolicy pins self-update redirects to https on GitHub hosts.
+// Release asset downloads legitimately redirect github.com ->
+// objects.githubusercontent.com, so an allowlist (not same-host pinning) is
+// used; scheme must stay https (no downgrade) and userinfo is rejected.
+func githubRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("self-update redirect to non-https URL was rejected")
+	}
+	if req.URL.User != nil {
+		return fmt.Errorf("self-update redirect with userinfo was rejected")
+	}
+	switch strings.ToLower(req.URL.Hostname()) {
+	case "github.com", "api.github.com", "objects.githubusercontent.com":
+		return nil
+	default:
+		return fmt.Errorf("self-update redirect to untrusted host %q was rejected", req.URL.Host)
+	}
+}
+
+func selfUpdateClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: githubRedirectPolicy}
+}
+
+// isUpdateAvailable reports whether latest is strictly newer than current.
+// INT-15 (bonus, same function): parsed comparison instead of string
+// inequality, so a locally newer binary is not "updated" (downgraded) forever.
+func isUpdateAvailable(latest, current string) bool {
+	cmp, err := version.Compare(latest, current)
+	return err == nil && cmp > 0
+}
 
 type selfUpdateReport struct {
 	Current       string `json:"current"`
@@ -46,7 +95,7 @@ func fetchLatestReleaseTag(ctx context.Context) (string, error) {
 		return "", appError("io_error", err.Error())
 	}
 	req.Header.Set("User-Agent", "snowman-self-update")
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := selfUpdateClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", appError("io_error", "latest release request failed: "+err.Error())
@@ -64,6 +113,9 @@ func fetchLatestReleaseTag(ctx context.Context) (string, error) {
 	if strings.TrimSpace(payload.TagName) == "" {
 		return "", appError("io_error", "latest release response has no tag_name")
 	}
+	if err := validateReleaseTag(payload.TagName); err != nil {
+		return "", err
+	}
 	return payload.TagName, nil
 }
 
@@ -73,7 +125,7 @@ func downloadBytes(ctx context.Context, url string, limit int64) ([]byte, error)
 		return nil, appError("io_error", err.Error())
 	}
 	req.Header.Set("User-Agent", "snowman-self-update")
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := selfUpdateClient(5 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, appError("io_error", "download failed: "+err.Error())
@@ -112,8 +164,11 @@ func runSelfUpdate(ctx context.Context, checkOnly bool, dryRun bool) (selfUpdate
 	if err != nil {
 		return report, err
 	}
+	if err := validateReleaseTag(tag); err != nil {
+		return report, err
+	}
 	report.Latest = strings.TrimPrefix(tag, "v")
-	report.UpdateAvail = report.Latest != metadata.Version
+	report.UpdateAvail = isUpdateAvailable(report.Latest, metadata.Version)
 	asset, err := selfUpdateAssetName()
 	if err != nil {
 		return report, err
@@ -122,7 +177,7 @@ func runSelfUpdate(ctx context.Context, checkOnly bool, dryRun bool) (selfUpdate
 	if checkOnly || dryRun || !report.UpdateAvail {
 		return report, nil
 	}
-	base := "https://github.com/" + snowmanRepo + "/releases/download/" + tag + "/"
+	base := "https://github.com/" + snowmanRepo + "/releases/download/" + url.PathEscape(tag) + "/"
 	binary, err := downloadBytes(ctx, base+asset, 64<<20)
 	if err != nil {
 		return report, err
