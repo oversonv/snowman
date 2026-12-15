@@ -244,7 +244,7 @@ func packagePayloadSizeFromZip(reader *zip.Reader) (int64, error) {
 	var size int64
 	for _, file := range reader.File {
 		if strings.HasPrefix(file.Name, "payload/") && !file.FileInfo().IsDir() {
-			if file.UncompressedSize64 > uint64(apt.MaxPackagePayloadSize)-uint64(size) {
+			if file.UncompressedSize64 > uint64(domain.MaxPackagePayloadSize)-uint64(size) {
 				return 0, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
 			}
 			if file.UncompressedSize64 > uint64(^uint64(0)>>1)-uint64(size) {

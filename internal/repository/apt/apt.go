@@ -20,7 +20,6 @@ import (
 	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
-	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/version"
 )
 
@@ -53,47 +52,6 @@ type IndexDigest struct {
 	Size   int64
 }
 
-// DefaultChannel fills in default APT distribution, component, and architecture.
-func DefaultChannel(channel domain.Channel) domain.Channel {
-	parsed, _ := url.Parse(channel.URL)
-	path := strings.TrimRight(parsed.Path, "/")
-	if channel.Distribution == "" || channel.Component == "" {
-		switch {
-		case strings.HasSuffix(path, "/termux-main"):
-			if channel.Distribution == "" {
-				channel.Distribution = "stable"
-			}
-			if channel.Component == "" {
-				channel.Component = "main"
-			}
-		case strings.HasSuffix(path, "/termux-root"):
-			if channel.Distribution == "" {
-				channel.Distribution = "root"
-			}
-			if channel.Component == "" {
-				channel.Component = "stable"
-			}
-		case strings.HasSuffix(path, "/termux-x11"):
-			if channel.Distribution == "" {
-				channel.Distribution = "x11"
-			}
-			if channel.Component == "" {
-				channel.Component = "main"
-			}
-		}
-	}
-	if channel.Distribution == "" {
-		channel.Distribution = "stable"
-	}
-	if channel.Component == "" {
-		channel.Component = "main"
-	}
-	if channel.Architecture == "" {
-		channel.Architecture = platform.DebianArchitecture()
-	}
-	return channel
-}
-
 // verifiedIndexMaterial carries the signed Release material and the exact
 // Packages index bytes whose SHA256/Size entries appear in that signed
 // Release. It lets the disk cache re-verify a cached index (gpgv over the
@@ -121,8 +79,8 @@ func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.Repositor
 // loadAPTIndexVerified is LoadAPTIndex plus the verification material needed
 // to re-verify the result offline from the disk cache.
 func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, *verifiedIndexMaterial, error) {
-	channel = DefaultChannel(channel)
-	if channel.URL == "" || !ValidToken(channel.Distribution) || !ValidToken(channel.Component) || !ValidDebianArchitecture(channel.Architecture) {
+	channel = domain.DefaultChannel(channel)
+	if channel.URL == "" || !domain.ValidToken(channel.Distribution) || !domain.ValidToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
 		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "APT channel has an invalid URL, distribution, component, or architecture")
 	}
 	base, err := url.Parse(strings.TrimRight(channel.URL, "/") + "/")
@@ -759,12 +717,12 @@ func ParseAPTRelease(raw string) (Release, error) {
 		return Release{}, fmt.Errorf("Release metadata must declare Architectures and Components")
 	}
 	for _, arch := range result.Architectures {
-		if !ValidDebianArchitecture(arch) {
+		if !domain.ValidDebianArchitecture(arch) {
 			return Release{}, fmt.Errorf("invalid architecture in Release metadata: %q", arch)
 		}
 	}
 	for _, component := range result.Components {
-		if !ValidToken(component) {
+		if !domain.ValidToken(component) {
 			return Release{}, fmt.Errorf("invalid component in Release metadata: %q", component)
 		}
 	}
@@ -850,7 +808,7 @@ func ParseAPTPackagesWithSkipped(raw []byte) ([]domain.RepositoryVersion, []stri
 			skipped = append(skipped, fmt.Sprintf("%q %q", name, ver))
 			continue
 		}
-		if architecture == "" || !ValidDebianArchitecture(architecture) {
+		if architecture == "" || !domain.ValidDebianArchitecture(architecture) {
 			return nil, nil, fmt.Errorf("invalid Architecture field for %s", name)
 		}
 		if !ValidRelativePath(filename) {
@@ -890,35 +848,6 @@ func combineDependencyFields(preDepends, depends string) string {
 		values = append(values, depends)
 	}
 	return strings.Join(values, ", ")
-}
-
-// ValidToken validates an APT distribution or component token.
-func ValidToken(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, ch := range value {
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("+.-_", ch)) {
-			return false
-		}
-	}
-	return true
-}
-
-// ValidDebianArchitecture validates a Debian architecture identifier.
-func ValidDebianArchitecture(value string) bool {
-	if value == "all" {
-		return true
-	}
-	if value == "" {
-		return false
-	}
-	for _, r := range value {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
-			return false
-		}
-	}
-	return true
 }
 
 // ValidRelativePath reports whether value is a safe repository-relative path.

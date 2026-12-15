@@ -8,7 +8,6 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
-	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/settingsformat"
 )
 
@@ -102,7 +101,7 @@ func ChannelInstallManyWithOptions(paths platform.AppPaths, repoURLs []string, k
 		}
 		known[name] = repoURL
 		requested[name] = true
-		toAdd = append(toAdd, apt.DefaultChannel(domain.Channel{Name: name, URL: repoURL, Keyring: strings.TrimSpace(keyring)}))
+		toAdd = append(toAdd, domain.DefaultChannel(domain.Channel{Name: name, URL: repoURL, Keyring: strings.TrimSpace(keyring)}))
 	}
 	settings.Channels = append(settings.Channels, toAdd...)
 	if err := settingsformat.NormalizeSettings(&settings); err != nil {

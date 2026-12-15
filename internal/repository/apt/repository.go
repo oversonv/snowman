@@ -29,7 +29,6 @@ import (
 
 const (
 	MaxRepositoryPackageSize = int64(256 << 20)
-	MaxPackagePayloadSize    = int64(512 << 20)
 	RepositoryCacheTTL       = 15 * time.Minute
 )
 
@@ -782,8 +781,8 @@ func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (
 // bytes. cached.Packages is deliberately ignored (and, PERF-05, never
 // decoded from the cache JSON in the first place).
 func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now time.Time) (domain.RepositoryIndex, bool) {
-	channel = DefaultChannel(channel)
-	if !ValidToken(channel.Distribution) || !ValidToken(channel.Component) || !ValidDebianArchitecture(channel.Architecture) {
+	channel = domain.DefaultChannel(channel)
+	if !domain.ValidToken(channel.Distribution) || !domain.ValidToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
 		return domain.RepositoryIndex{}, false
 	}
 	if len(cached.SignedRelease) == 0 || len(cached.SignedRelease) > 8<<20 || len(cached.IndexFiles) == 0 || len(cached.IndexFiles) > 4 {
@@ -826,7 +825,7 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 	loadedNative := false
 	seenArch := map[string]bool{}
 	for _, file := range cached.IndexFiles {
-		if file.Architecture == "" || !ValidDebianArchitecture(file.Architecture) || seenArch[file.Architecture] {
+		if file.Architecture == "" || !domain.ValidDebianArchitecture(file.Architecture) || seenArch[file.Architecture] {
 			return domain.RepositoryIndex{}, false
 		}
 		seenArch[file.Architecture] = true
@@ -970,7 +969,7 @@ func RepositoryChannel(settings domain.Settings, name string) (domain.Channel, b
 
 // RepositoryIndexCacheKey computes a stable cache key for a channel.
 func RepositoryIndexCacheKey(channel domain.Channel) string {
-	channel = DefaultChannel(channel)
+	channel = domain.DefaultChannel(channel)
 	return strings.Join([]string{channel.Name, channel.URL, channel.Distribution, channel.Component, channel.Architecture, ChannelKeyringPath(channel)}, "\x00")
 }
 

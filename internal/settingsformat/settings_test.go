@@ -8,7 +8,6 @@ import (
 
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
-	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
 func captureSettingsStderr(t *testing.T, fn func()) string {
@@ -33,15 +32,15 @@ func captureSettingsStderr(t *testing.T, fn func()) string {
 }
 
 func TestTermuxChannelDefaultsAndSettingsTOMLRoundTrip(t *testing.T) {
-	channel := apt.DefaultChannel(domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main"})
+	channel := domain.DefaultChannel(domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main"})
 	if channel.Distribution != "stable" || channel.Component != "main" || channel.Architecture != platform.DebianArchitecture() {
 		t.Fatalf("wrong Termux main defaults: %#v", channel)
 	}
-	root := apt.DefaultChannel(domain.Channel{Name: "root", URL: "https://packages-cf.termux.dev/apt/termux-root"})
+	root := domain.DefaultChannel(domain.Channel{Name: "root", URL: "https://packages-cf.termux.dev/apt/termux-root"})
 	if root.Distribution != "root" || root.Component != "stable" {
 		t.Fatalf("wrong Termux root defaults: %#v", root)
 	}
-	x11 := apt.DefaultChannel(domain.Channel{Name: "x11", URL: "https://packages-cf.termux.dev/apt/termux-x11"})
+	x11 := domain.DefaultChannel(domain.Channel{Name: "x11", URL: "https://packages-cf.termux.dev/apt/termux-x11"})
 	if x11.Distribution != "x11" || x11.Component != "main" {
 		t.Fatalf("wrong Termux X11 defaults: %#v", x11)
 	}

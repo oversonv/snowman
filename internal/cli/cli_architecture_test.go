@@ -116,7 +116,7 @@ func TestRepositoryLookupErrorCodesAreDistinct(t *testing.T) {
 		return false
 	})
 	defer server.Close()
-	settings := domain.Settings{Channels: []domain.Channel{apt.DefaultChannel(domain.Channel{Name: "main", URL: server.URL})}}
+	settings := domain.Settings{Channels: []domain.Channel{domain.DefaultChannel(domain.Channel{Name: "main", URL: server.URL})}}
 	lookup := func(name, ver, repo string) string {
 		t.Helper()
 		_, _, _, _, err := apt.FindRepositoryVersionCached(context.Background(), settings, name, ver, repo, apt.CacheOptions{DryRun: true}, nil)

@@ -18,12 +18,11 @@ import (
 	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
-	"github.com/oversonv/snowman/internal/repository/apt"
 	toml "github.com/oversonv/snowman/internal/toml"
 	versionpkg "github.com/oversonv/snowman/internal/version"
 )
 
-const maxPackagePayloadSize = apt.MaxPackagePayloadSize
+const maxPackagePayloadSize = domain.MaxPackagePayloadSize
 
 // contextErr returns ctx.Err() (nil for a nil/live context). Cancellation
 // is returned bare (not wrapped in a formatted/AppError error) so callers

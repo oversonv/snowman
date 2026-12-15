@@ -12,7 +12,7 @@ import (
 // FetchChannelStatus probes a channel's APT repository and returns its status summary.
 func FetchChannelStatus(ctx context.Context, channel domain.Channel) (domain.ChannelStatus, error) {
 	started := time.Now()
-	channel = DefaultChannel(channel)
+	channel = domain.DefaultChannel(channel)
 	index, err := LoadAPTIndex(ctx, channel)
 	if err != nil {
 		return domain.ChannelStatus{}, err

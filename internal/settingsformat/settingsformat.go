@@ -12,7 +12,6 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
-	"github.com/oversonv/snowman/internal/repository/apt"
 	toml "github.com/oversonv/snowman/internal/toml"
 	pkgversion "github.com/oversonv/snowman/internal/version"
 )
@@ -34,12 +33,12 @@ func NormalizeSettings(settings *domain.Settings) error {
 				channel.Keyring = filepath.Join(home, channel.Keyring[2:])
 			}
 		}
-		channel = apt.DefaultChannel(channel)
+		channel = domain.DefaultChannel(channel)
 		parsedURL, urlErr := url.Parse(channel.URL)
 		if !channelNamePattern.MatchString(channel.Name) || urlErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 			return apperrors.New("invalid_config", "channels require a valid name and a clean HTTP(S) repository URL")
 		}
-		if !apt.ValidToken(channel.Distribution) || !apt.ValidToken(channel.Component) || !apt.ValidDebianArchitecture(channel.Architecture) {
+		if !domain.ValidToken(channel.Distribution) || !domain.ValidToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
 			return apperrors.New("invalid_config", "channel distribution, component, or architecture is invalid")
 		}
 		if channel.Keyring != "" {
