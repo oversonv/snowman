@@ -192,3 +192,73 @@ func TestSettingsExampleParses(t *testing.T) {
 		t.Fatalf("unexpected example channels: %#v", settings.Channels)
 	}
 }
+
+// SEC-07: non-loopback plain-HTTP channels are accepted (integrity is
+// signature-covered; LAN mirrors are legitimate) but warned about once
+// per URL per process; loopback http and https stay silent; other
+// schemes keep being rejected as before.
+func TestPlainHTTPChannelWarnsOnceNonLoopback(t *testing.T) {
+	resetPlainHTTPChannelWarnings()
+	defer resetPlainHTTPChannelWarnings()
+	settings := domain.Settings{Channels: []domain.Channel{
+		{Name: "lanmirror", URL: "http://192.168.1.10/apt/stable", Distribution: "stable", Component: "main", Architecture: "amd64"},
+	}}
+	var err error
+	warning := captureSettingsStderr(t, func() { err = NormalizeSettings(&settings) })
+	if err != nil {
+		t.Fatalf("plain-HTTP channel must stay accepted (warn, not refuse): %v", err)
+	}
+	if len(settings.Channels) != 1 {
+		t.Fatalf("plain-HTTP channel dropped: %#v", settings.Channels)
+	}
+	if !strings.Contains(warning, "warning:") || !strings.Contains(warning, "plain HTTP") || !strings.Contains(warning, "http://192.168.1.10/apt/stable") {
+		t.Fatalf("missing plain-HTTP warning naming the URL: %q", warning)
+	}
+	// Once per URL per process: a second load in the same invocation is silent.
+	again := domain.Settings{Channels: []domain.Channel{
+		{Name: "lanmirror", URL: "http://192.168.1.10/apt/stable", Distribution: "stable", Component: "main", Architecture: "amd64"},
+	}}
+	warning = captureSettingsStderr(t, func() { err = NormalizeSettings(&again) })
+	if err != nil {
+		t.Fatalf("second load failed: %v", err)
+	}
+	if warning != "" {
+		t.Fatalf("plain-HTTP warning must fire once per URL per process, got repeat: %q", warning)
+	}
+}
+
+func TestPlainHTTPChannelSilentForLoopbackAndHTTPS(t *testing.T) {
+	resetPlainHTTPChannelWarnings()
+	defer resetPlainHTTPChannelWarnings()
+	for name, rawURL := range map[string]string{
+		"loopback v4":   "http://127.0.0.1:8080/apt/stable",
+		"loopback v6":   "http://[::1]:8080/apt/stable",
+		"localhost":     "http://localhost/apt/stable",
+		"sub localhost": "http://mirror.localhost/apt/stable",
+		"https remote":  "https://deb.example.org/debian",
+		"https lan ip":  "https://192.168.1.10/apt/stable",
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings := domain.Settings{Channels: []domain.Channel{
+				{Name: "m", URL: rawURL, Distribution: "stable", Component: "main", Architecture: "amd64"},
+			}}
+			var err error
+			warning := captureSettingsStderr(t, func() { err = NormalizeSettings(&settings) })
+			if err != nil {
+				t.Fatalf("%s must be accepted: %v", rawURL, err)
+			}
+			if warning != "" {
+				t.Fatalf("%s must not warn, got: %q", rawURL, warning)
+			}
+		})
+	}
+}
+
+func TestChannelInvalidSchemeStillRejected(t *testing.T) {
+	settings := domain.Settings{Channels: []domain.Channel{
+		{Name: "m", URL: "ftp://deb.example.org/debian", Distribution: "stable", Component: "main", Architecture: "amd64"},
+	}}
+	if err := NormalizeSettings(&settings); err == nil {
+		t.Fatal("non-HTTP(S) channel scheme must still be rejected")
+	}
+}

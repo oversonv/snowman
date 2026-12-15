@@ -2,12 +2,14 @@ package settingsformat
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -20,6 +22,52 @@ var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // ValidChannelName reports whether name is a valid channel name.
 func ValidChannelName(name string) bool { return channelNamePattern.MatchString(name) }
+
+// SEC-07: plain-HTTP channels. Package integrity over http still rests on
+// the signed Release + SHA-256 chain, so http is accepted (LAN/local
+// mirrors are legitimate Debian-ecosystem usage and there is no
+// allow-insecure opt-out flag to escape a refusal through); but a
+// non-loopback http channel exposes repository metadata and download
+// patterns in cleartext, so it is surfaced once per URL per process —
+// NormalizeSettings is the single ingest point for every loader and for
+// channel install, so install-time and load-time both warn. Loopback
+// (127.0.0.0/8, ::1, localhost/*.localhost) stays silent: local mirrors
+// and httptest fixtures are the norm there.
+var plainHTTPChannelWarned = struct {
+	sync.Mutex
+	seen map[string]bool
+}{seen: map[string]bool{}}
+
+func isLoopbackChannelHost(hostname string) bool {
+	host := strings.ToLower(strings.TrimSpace(hostname))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func warnPlainHTTPChannelOnce(channel domain.Channel) {
+	plainHTTPChannelWarned.Lock()
+	if plainHTTPChannelWarned.seen[channel.URL] {
+		plainHTTPChannelWarned.Unlock()
+		return
+	}
+	plainHTTPChannelWarned.seen[channel.URL] = true
+	plainHTTPChannelWarned.Unlock()
+	fmt.Fprintf(os.Stderr, "warning: channel %q uses plain HTTP (%s); repository metadata and package downloads are not encrypted — use HTTPS where possible; package integrity is still verified via the signed Release and package hashes\n", channel.Name, channel.URL)
+}
+
+// resetPlainHTTPChannelWarnings clears the warn-once dedupe set.
+// Test seam only (in-package tests): production processes are one-shot,
+// so per-process-once equals once-per-invocation there.
+func resetPlainHTTPChannelWarnings() {
+	plainHTTPChannelWarned.Lock()
+	defer plainHTTPChannelWarned.Unlock()
+	plainHTTPChannelWarned.seen = map[string]bool{}
+}
 
 func NormalizeSettings(settings *domain.Settings) error {
 	channels := make([]domain.Channel, 0, len(settings.Channels))
@@ -50,6 +98,9 @@ func NormalizeSettings(settings *domain.Settings) error {
 		if kept, exists := seenChannels[channel.Name]; exists {
 			fmt.Fprintf(os.Stderr, "warning: duplicate channel %q (%s) ignored; keeping first channel %q (%s)\n", channel.Name, channel.URL, kept.Name, kept.URL)
 			continue
+		}
+		if parsedURL.Scheme == "http" && !isLoopbackChannelHost(parsedURL.Hostname()) {
+			warnPlainHTTPChannelOnce(channel)
 		}
 		seenChannels[channel.Name] = channel
 		channels = append(channels, channel)

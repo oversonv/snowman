@@ -231,3 +231,34 @@ func TestLoadSettingsReadOnlyWarnsUnknownLegacySettingsKey(t *testing.T) {
 		t.Fatalf("missing unknown-key warning: %q", warning)
 	}
 }
+
+// SEC-07: installing a non-loopback plain-HTTP channel still succeeds
+// (warn, not refuse) and warns at install time via NormalizeSettings.
+// The URL is unique to this test so the process-wide warn-once set has
+// not seen it before.
+func TestChannelInstallPlainHTTPWarnsAndInstalls(t *testing.T) {
+	paths := duplicateTestPaths(t)
+	const rawURL = "http://198.51.100.77/apt/sec07mirror"
+	warning, err := captureStderr(t, func() error {
+		return ChannelInstallMany(paths, []string{rawURL})
+	})
+	if err != nil {
+		t.Fatalf("plain-HTTP channel install must succeed: %v", err)
+	}
+	if !strings.Contains(warning, "plain HTTP") || !strings.Contains(warning, rawURL) {
+		t.Fatalf("install-time plain-HTTP warning missing: %q", warning)
+	}
+	channels, exists, err := ReadChannels(paths.Channels)
+	if err != nil || !exists {
+		t.Fatalf("ReadChannels after install: exists=%v err=%v", exists, err)
+	}
+	found := false
+	for _, ch := range channels {
+		if ch.URL == rawURL {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("installed plain-HTTP channel not persisted: %#v", channels)
+	}
+}
