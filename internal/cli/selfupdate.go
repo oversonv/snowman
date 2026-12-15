@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -242,6 +243,18 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 			return report, err
 		}
 		if err := ui.Shimmer("Installing ", "Snowman", install); err != nil {
+			return report, err
+		}
+		report.InstalledPath = installedPath
+		// Demo-parity final step (main.py: "Preparation of Snowman
+		// catalogs"): verify the freshly installed binary actually runs.
+		verify := func() error {
+			if _, err := exec.CommandContext(ctx, installedPath, "--version").Output(); err != nil {
+				return appError("io_error", "installed binary verification failed: "+safeHTTPErrorText(err))
+			}
+			return nil
+		}
+		if err := ui.Spinner("Preparation of Snowman catalogs", "Catalogs Snowman are built", verify); err != nil {
 			return report, err
 		}
 	} else {

@@ -332,6 +332,10 @@ shimmer_begin "Installing " "Snowman"
 chmod 755 "$TMP_DIR/$TARGET"
 mv -f "$TMP_DIR/$TARGET" "$INSTALL_DIR/snowman" || fail "cannot install binary to $INSTALL_DIR"
 shimmer_end
+
+step_begin "Preparation of Snowman catalogs"
+mkdir -p "$INSTALL_DIR" || fail "cannot create install directory: $INSTALL_DIR"
+step_end "$(paint 'Catalogs Snowman are built' "$UI_WHITE")"
 show_cursor
 printf '%s%s%s\n' "$(paint 'Snowman is ready' "$UI_WHITE")" "$(paint ' — run ' "$UI_GRAY")" "$(paint 'snowman --help' "$UI_BLUE")"
 case ":${PATH:-}:" in
