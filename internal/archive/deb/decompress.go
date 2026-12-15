@@ -28,16 +28,45 @@ func decompressStream(ctx context.Context, raw []byte, memberName string) (io.Re
 	}
 }
 
+// externalStreamTimeout bounds one streaming decompression of a
+// data.tar member (xz/zstd subprocess). It is a hang-catcher, not a
+// throughput limit, mirroring the bounded path's 2-minute timeout in
+// runLimitedExternalDecompress — but sized for the data tar: the
+// decompressed spool is capped at maxDecompressedDataTarSize
+// (~1032 MiB), so 2 minutes could false-timeout a legitimate maximal
+// payload on a slow device, while 10 minutes still fails any stream
+// sustaining under ~1.7 MiB/s (1032 MiB / 600s) — far below measured
+// xz decompression (~200 MiB/s) and any plausible xz+hash+write
+// pipeline floor. A hung subprocess (corrupt stream spinning xz, a
+// stall) is killed by CommandContext at the bound instead of blocking
+// conversion (and the paths lock) until the user cancels. The
+// caller's ctx is still honored: an earlier parent deadline wins.
+// Tests override this var; production keeps 10 minutes.
+var externalStreamTimeout = 10 * time.Minute
+
 type xzStream struct {
-	reader io.Reader
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
+	reader   io.Reader
+	cmd      *exec.Cmd
+	ctx      context.Context
+	cancel   context.CancelFunc
+	toolName string
+	timeout  time.Duration
 }
 
-func (s *xzStream) Read(p []byte) (int, error) { return s.reader.Read(p) }
+func (s *xzStream) Read(p []byte) (int, error) {
+	n, err := s.reader.Read(p)
+	if err != nil && errors.Is(s.ctx.Err(), context.DeadlineExceeded) {
+		return n, fmt.Errorf("%s decompression timed out after %s: %w", s.toolName, s.timeout, context.DeadlineExceeded)
+	}
+	return n, err
+}
 func (s *xzStream) Close() error {
 	s.cancel()
-	return s.cmd.Wait()
+	err := s.cmd.Wait()
+	if err != nil && errors.Is(s.ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s decompression timed out after %s: %w", s.toolName, s.timeout, context.DeadlineExceeded)
+	}
+	return err
 }
 
 // startExternalDecompressStream starts "<tool> -dc" streaming decompression
@@ -47,7 +76,10 @@ func startExternalDecompressStream(ctx context.Context, raw []byte, toolName str
 	if err != nil {
 		return nil, fmt.Errorf("%s is required to read %s-compressed Debian archives", toolName, toolName)
 	}
-	pipeCtx, cancel := context.WithCancel(ctx)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pipeCtx, cancel := context.WithTimeout(ctx, externalStreamTimeout)
 	cmd := exec.CommandContext(pipeCtx, tool, "-dc", "--")
 	cmd.Stdin = bytes.NewReader(raw)
 	stdout, err := cmd.StdoutPipe()
@@ -59,7 +91,7 @@ func startExternalDecompressStream(ctx context.Context, raw []byte, toolName str
 		cancel()
 		return nil, fmt.Errorf("%s decompression failed: %w", toolName, err)
 	}
-	return &xzStream{reader: stdout, cmd: cmd, cancel: cancel}, nil
+	return &xzStream{reader: stdout, cmd: cmd, ctx: pipeCtx, cancel: cancel, toolName: toolName, timeout: externalStreamTimeout}, nil
 }
 
 // DecompressDebTar decompresses a control.tar.* or data.tar.* member.
