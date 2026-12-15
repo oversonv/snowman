@@ -452,7 +452,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			}
 		}
 	} else {
-		unlock, err = platform.AcquirePathsLock(paths)
+		unlock, err = platform.AcquirePathsLockContext(ctx, paths)
 		if err != nil {
 			return reportError(ctx, appError("io_error", err.Error()))
 		}

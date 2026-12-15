@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/user"
@@ -145,6 +146,12 @@ func directoryWritable(path string) bool {
 // AcquirePathsLock holds the previous data-root lock while moving ~/snow to
 // /snow so older Snowman processes continue to synchronize with the new path.
 func AcquirePathsLock(paths AppPaths) (func(), error) {
+	return AcquirePathsLockContext(context.Background(), paths)
+}
+
+// AcquirePathsLockContext is AcquirePathsLock with context-aware lock
+// acquisition: waiting for the lock aborts promptly when ctx is done.
+func AcquirePathsLockContext(ctx context.Context, paths AppPaths) (func(), error) {
 	lockPath := paths.Lock
 	migrate := paths.SystemRoot && paths.LegacyRoot != "" && filepath.Clean(paths.LegacyRoot) != filepath.Clean(paths.Root)
 	if migrate {
@@ -163,7 +170,7 @@ func AcquirePathsLock(paths AppPaths) (func(), error) {
 			return nil, legacyErr
 		}
 	}
-	unlock, err := AcquireLock(lockPath)
+	unlock, err := AcquireLockContext(ctx, lockPath)
 	if err != nil {
 		return nil, err
 	}
