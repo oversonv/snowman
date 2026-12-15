@@ -214,12 +214,20 @@ func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings doma
 			// payload scripts with foreign shebangs can exec.
 			fmt.Fprintf(&out, "if test -f \"$PREFIX%s\"\n    if not string match -q \"*$PREFIX%s*\" -- \"$LD_PRELOAD\"\n        if set -q LD_PRELOAD; and test -n \"$LD_PRELOAD\"\n            set -gx LD_PRELOAD \"$PREFIX%s:$LD_PRELOAD\"\n        else\n            set -gx LD_PRELOAD \"$PREFIX%s\"\n        end\n    end\nend\n", termuxExecLibPathSuffix, termuxExecLibPathSuffix, termuxExecLibPathSuffix, termuxExecLibPathSuffix)
 		}
-		if len(manPaths) > 0 {
-			fmt.Fprintf(&out, "set -gx MANPATH %s $MANPATH;\n", fishQuote(strings.Join(manPaths, ":")+":"))
+		// INT-07: fish `set -p`/`set -gx ... $MANPATH` prepend without
+		// dedup, so guard each entry with `contains` (the fish analogue
+		// of the bash/zsh case-pattern guard below) to make shellenv
+		// idempotent across re-evaluation. Emit MANPATH entries as
+		// list elements (fish exports them colon-joined) instead of
+		// one colon-joined string with a trailing ":" (an empty
+		// element, i.e. CWD, in man search semantics). Reverse order
+		// so prepends preserve the previous sorted final order.
+		for i := len(manPaths) - 1; i >= 0; i-- {
+			fmt.Fprintf(&out, "if not contains -- %s $MANPATH; set -gx MANPATH %s $MANPATH; end\n", fishQuote(manPaths[i]), fishQuote(manPaths[i]))
 		}
 		if len(fishPaths) > 0 {
 			for _, dir := range fishPaths {
-				fmt.Fprintf(&out, "set -p fish_complete_path %s;\n", fishQuote(dir))
+				fmt.Fprintf(&out, "if not contains -- %s $fish_complete_path; set -p fish_complete_path %s; end\n", fishQuote(dir), fishQuote(dir))
 			}
 		}
 		return out.String(), nil
@@ -231,13 +239,36 @@ func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings doma
 		lib := "${PREFIX:-}" + termuxExecLibPathSuffix
 		fmt.Fprintf(&out, "if [ -f \"%s\" ]; then case \":${LD_PRELOAD:-}:\" in *:%s:*) ;; *) export LD_PRELOAD=\"%s${LD_PRELOAD:+:$LD_PRELOAD}\" ;; esac; fi;\n", lib, lib, lib)
 	}
-	if len(manPaths) > 0 {
-		fmt.Fprintf(&out, "export MANPATH=%s:${MANPATH-};\n", shellQuote(strings.Join(manPaths, ":")))
+	// INT-07: guard every prepend with a membership test (same
+	// case-pattern model as the INT-02 LD_PRELOAD block above) so
+	// re-evaluating shellenv (nested shells, manual re-eval after a
+	// profile switch) never duplicates entries. The quoted variable
+	// in the case pattern matches literally, so paths with spaces or
+	// glob characters are safe; ${MANPATH:+:$MANPATH} avoids a
+	// trailing ":" (empty element = CWD for man) when MANPATH is
+	// unset/empty. Reverse order preserves the previous sorted
+	// final MANPATH order.
+	for i := len(manPaths) - 1; i >= 0; i-- {
+		fmt.Fprintf(&out, "_snowman_manpath_dir=%s; case \":${MANPATH-}:\" in *\":${_snowman_manpath_dir}:\") ;; *) export MANPATH=\"${_snowman_manpath_dir}${MANPATH:+:$MANPATH}\" ;; esac; unset _snowman_manpath_dir;\n", shellQuote(manPaths[i]))
 	}
 	if shell == "zsh" && len(zshPaths) > 0 {
+		// INT-07: exact-membership test via zsh's (Ie) subscript
+		// (0 = absent; glob characters in the value are literal)
+		// makes fpath prepends idempotent. Rerun compinit only when
+		// this evaluation actually added a directory: newly added
+		// fpath entries are invisible to completions already
+		// initialized before shellenv ran until compinit rescans.
+		// `compinit -i` is the safe refresh: it ignores insecure
+		// directories instead of prompting (-u would trust them,
+		// -C would reuse the stale dump). The changed flag is a
+		// plain (non-exported) shell variable unset at the end, so
+		// no guard state leaks to child shells; a fresh nested
+		// shell re-evaluates shellenv and refreshes correctly.
+		out.WriteString("_snowman_fpath_changed=0;\n")
 		for _, dir := range zshPaths {
-			fmt.Fprintf(&out, "fpath=( %s $fpath );\n", shellQuote(dir))
+			fmt.Fprintf(&out, "_snowman_fpath_dir=%s; if (( ! ${fpath[(Ie)$_snowman_fpath_dir]} )); then fpath=( $_snowman_fpath_dir $fpath ); _snowman_fpath_changed=1; fi; unset _snowman_fpath_dir;\n", shellQuote(dir))
 		}
+		out.WriteString("if (( _snowman_fpath_changed )); then autoload -Uz compinit 2>/dev/null && compinit -i 2>/dev/null; fi; unset _snowman_fpath_changed;\n")
 	} else if shell == "bash" {
 		for _, dir := range bashPaths {
 			pattern := shellQuote(dir) + "/*"
