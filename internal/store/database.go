@@ -194,6 +194,52 @@ func SaveDatabase(path string, db domain.Database) error {
 
 func databasePackageKey(name string) string { return versionpkg.NormalizePackageName(name) }
 
+// cloneInstalledPackage deep-copies the slice and map fields of a
+// package record; a plain struct copy would share their backing
+// storage with the source. Nil slices/maps stay nil.
+func cloneInstalledPackage(pkg domain.InstalledPackage) domain.InstalledPackage {
+	pkg.Dependencies = cloneStrings(pkg.Dependencies)
+	pkg.Files = cloneStrings(pkg.Files)
+	pkg.Entrypoints = cloneStrings(pkg.Entrypoints)
+	pkg.MaintainerScripts = cloneStrings(pkg.MaintainerScripts)
+	if pkg.Modes != nil {
+		modes := make(map[string]uint32, len(pkg.Modes))
+		for name, mode := range pkg.Modes {
+			modes[name] = mode
+		}
+		pkg.Modes = modes
+	}
+	return pkg
+}
+
+func cloneStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
+}
+
+// CloneDatabase returns a deep copy of db: every top-level and inner
+// (profile closure/frozen) map is new, and each InstalledPackage's
+// slices and Modes map are copied, so mutating the clone — inserting,
+// deleting or replacing map entries, calling SetProfileClosure, or
+// editing a package's Files/Dependencies/Entrypoints/
+// MaintainerScripts/Modes in place — never alters the source.
+// Records appearing under several keys/maps are cloned independently
+// per entry (equal values, no shared backing storage).
 func CloneDatabase(db domain.Database) domain.Database {
 	clone := domain.Database{
 		SchemaVersion: databaseSchemaVersion,
@@ -202,13 +248,13 @@ func CloneDatabase(db domain.Database) domain.Database {
 		ProfileFrozen: map[string]map[string]string{},
 	}
 	for key, pkg := range db.Packages {
-		clone.Packages[key] = pkg
+		clone.Packages[key] = cloneInstalledPackage(pkg)
 	}
 	for key, pkg := range db.LegacyPackages {
-		clone.LegacyPackages[key] = pkg
+		clone.LegacyPackages[key] = cloneInstalledPackage(pkg)
 	}
 	for key, pkg := range db.Artifacts {
-		clone.Artifacts[key] = pkg
+		clone.Artifacts[key] = cloneInstalledPackage(pkg)
 	}
 	for profile, closure := range db.ProfileClosures {
 		clone.ProfileClosures[profile] = map[string]string{}
@@ -225,10 +271,20 @@ func CloneDatabase(db domain.Database) domain.Database {
 	return clone
 }
 
+// DatabaseForProfile returns a profile-scoped view of db. The
+// Packages and Artifacts maps are new: inserting, deleting or
+// replacing entries in them does not alter db. The InstalledPackage
+// entries themselves are shallow copies — their slices and Modes map
+// are shared with db and must be treated as read-only (use
+// CloneDatabase for a mutable deep copy).
 func DatabaseForProfile(db domain.Database, settings domain.Settings) domain.Database {
+	artifacts := make(map[string]domain.InstalledPackage, len(db.Artifacts))
+	for id, pkg := range db.Artifacts {
+		artifacts[id] = pkg
+	}
 	return domain.Database{
 		Packages:       PackagesForProfile(db, settings.ProfileName),
-		LegacyPackages: map[string]domain.InstalledPackage{}, Artifacts: db.Artifacts,
+		LegacyPackages: map[string]domain.InstalledPackage{}, Artifacts: artifacts,
 	}
 }
 
@@ -910,7 +966,7 @@ func ValidateProfileGeneration(paths platform.AppPaths, generation domain.Profil
 	}
 	settings := domain.Settings{ProfileName: generation.Profile, Enabled: generation.Enabled}
 	checkDB := CloneDatabase(db)
-	checkDB.ProfileClosures[generation.Profile] = generation.Closure
-	checkDB.ProfileFrozen[generation.Profile] = generation.Frozen
+	checkDB.ProfileClosures[generation.Profile] = cloneStringMap(generation.Closure)
+	checkDB.ProfileFrozen[generation.Profile] = cloneStringMap(generation.Frozen)
 	return EnsureProfileClosure(paths, &checkDB, settings)
 }
