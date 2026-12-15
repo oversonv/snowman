@@ -2,6 +2,7 @@ package toml
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -88,6 +89,57 @@ func TestQuoteArrayRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(values, want) {
 		t.Fatalf("round trip = %#v, want %#v", values, want)
+	}
+}
+
+func nestedArrayValue(depth int) string {
+	return "x = " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + "\n"
+}
+
+func nestedInlineTableValue(depth int) string {
+	return "x = " + strings.Repeat("{a=", depth) + "1" + strings.Repeat("}", depth) + "\n"
+}
+
+func nestedMixedValue(depth int) string {
+	// Each repetition nests one array and one inline table (depth +2).
+	return "x = " + strings.Repeat("[{a=", depth) + "1" + strings.Repeat("}]", depth) + "\n"
+}
+
+// Regression test for SEC-03: deeply nested values must return a parse
+// error instead of recursing until Go's fatal stack-overflow throw.
+func TestParseRejectsExcessivelyNestedValues(t *testing.T) {
+	cases := map[string]string{
+		"array":        nestedArrayValue(maxNestingDepth + 50),
+		"inline table": nestedInlineTableValue(maxNestingDepth + 50),
+		"mixed":        nestedMixedValue(maxNestingDepth), // 2*maxNestingDepth levels
+	}
+	for name, input := range cases {
+		if _, err := Parse(input); err == nil || !strings.Contains(err.Error(), "nesting exceeds") {
+			t.Errorf("%s: Parse() error = %v, want nesting-depth error", name, err)
+		}
+	}
+}
+
+func TestParseAcceptsValuesAtNestingLimit(t *testing.T) {
+	for name, input := range map[string]string{
+		"array":        nestedArrayValue(maxNestingDepth),
+		"inline table": nestedInlineTableValue(maxNestingDepth),
+		"mixed":        nestedMixedValue(maxNestingDepth / 2),
+	} {
+		if _, err := Parse(input); err != nil {
+			t.Errorf("%s at limit: Parse() unexpected error: %v", name, err)
+		}
+	}
+}
+
+func TestParseAcceptsLargeFlatArray(t *testing.T) {
+	const count = 10000
+	doc, err := Parse("x = [" + strings.Repeat("1,", count-1) + "1]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doc["x"].([]any); len(got) != count {
+		t.Fatalf("flat array len = %d, want %d", len(got), count)
 	}
 }
 

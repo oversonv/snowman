@@ -11,6 +11,13 @@ import (
 	"unicode/utf8"
 )
 
+// maxNestingDepth bounds recursive-descent parsing of nested arrays and
+// inline tables. Snowman settings/profile/package documents nest only a
+// few levels deep, so 100 is generous while keeping stack use trivial and
+// preventing a crafted deeply nested value from exhausting the goroutine
+// stack (a fatal, unrecoverable error in Go).
+const maxNestingDepth = 100
+
 // Parse parses the TOML forms used by package manifests, settings, and profiles.
 // Duplicate keys/tables, malformed values, and mixed table/array declarations
 // are rejected instead of being silently overwritten.
@@ -219,7 +226,7 @@ type valueParser struct {
 
 func parseValue(raw string) (any, error) {
 	p := &valueParser{runes: []rune(strings.TrimSpace(raw))}
-	value, err := p.value()
+	value, err := p.value(0)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +243,11 @@ func (p *valueParser) space() {
 	}
 }
 
-func (p *valueParser) value() (any, error) {
+// value parses a value nested depth containers deep (0 at the top level).
+// Entering an array or inline table increments the depth; beyond
+// maxNestingDepth it fails with a normal error instead of recursing until
+// the goroutine stack is exhausted.
+func (p *valueParser) value(depth int) (any, error) {
 	p.space()
 	if p.pos >= len(p.runes) {
 		return nil, fmt.Errorf("missing TOML value")
@@ -245,9 +256,15 @@ func (p *valueParser) value() (any, error) {
 	case '"', '\'':
 		return p.stringValue()
 	case '[':
-		return p.arrayValue()
+		if depth >= maxNestingDepth {
+			return nil, fmt.Errorf("TOML value nesting exceeds maximum depth of %d", maxNestingDepth)
+		}
+		return p.arrayValue(depth + 1)
 	case '{':
-		return p.inlineTable()
+		if depth >= maxNestingDepth {
+			return nil, fmt.Errorf("TOML value nesting exceeds maximum depth of %d", maxNestingDepth)
+		}
+		return p.inlineTable(depth + 1)
 	default:
 		return p.bareValue()
 	}
@@ -309,7 +326,7 @@ func (p *valueParser) stringValue() (string, error) {
 	return "", fmt.Errorf("unterminated TOML string")
 }
 
-func (p *valueParser) arrayValue() ([]any, error) {
+func (p *valueParser) arrayValue(depth int) ([]any, error) {
 	p.pos++ // [
 	values := []any{}
 	p.space()
@@ -317,7 +334,7 @@ func (p *valueParser) arrayValue() ([]any, error) {
 		return values, nil
 	}
 	for {
-		value, err := p.value()
+		value, err := p.value(depth)
 		if err != nil {
 			return nil, err
 		}
@@ -336,7 +353,7 @@ func (p *valueParser) arrayValue() ([]any, error) {
 	}
 }
 
-func (p *valueParser) inlineTable() (map[string]any, error) {
+func (p *valueParser) inlineTable(depth int) (map[string]any, error) {
 	p.pos++ // {
 	values := make(map[string]any)
 	p.space()
@@ -359,7 +376,7 @@ func (p *valueParser) inlineTable() (map[string]any, error) {
 		if _, exists := values[key]; exists {
 			return nil, fmt.Errorf("duplicate TOML inline-table key %q", key)
 		}
-		value, err := p.value()
+		value, err := p.value(depth)
 		if err != nil {
 			return nil, err
 		}
