@@ -2,6 +2,8 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -56,10 +58,12 @@ func loadLegacyFlatDatabase(path string, raw []byte, readOnly bool) (domain.Data
 		}
 		cmp, _ := versionpkg.Compare(record.Version, previous.Version)
 		if cmp > 0 {
-			promoteLegacyRecord(&db, previous)
+			if err := promoteLegacyRecord(&db, previous); err != nil {
+				return domain.Database{}, err
+			}
 			db.Packages[key] = record
-		} else {
-			promoteLegacyRecord(&db, record)
+		} else if err := promoteLegacyRecord(&db, record); err != nil {
+			return domain.Database{}, err
 		}
 	}
 	if !readOnly {
@@ -74,17 +78,50 @@ func legacyPackageKey(name, version string) string {
 	return versionpkg.FormatPackageVersion(versionpkg.NormalizePackageName(name), version)
 }
 
+// checkPromotable validates one legacy record against the Artifacts and
+// Packages entries already present in db plus the not-yet-applied batch
+// insertions in planned, without mutating anything. "Identical" means
+// reflect.DeepEqual on the full InstalledPackage record — the same
+// criterion validateDatabase's dedupe uses for a shared Dir — so a
+// nil-vs-empty slice difference counts as differing. A differing record
+// under an already-used Dir cannot be represented in Artifacts (keyed by
+// Dir) and must fail loudly instead of being silently dropped; likewise
+// an empty/unsafe Dir restores the pre-LEG-02 legacy-sweep rejection
+// (SafeStoreDirectoryName) that promotion would otherwise bypass.
+func checkPromotable(db *domain.Database, planned map[string]domain.InstalledPackage, pkg domain.InstalledPackage) error {
+	if !SafeStoreDirectoryName(pkg.Dir) {
+		return apperrors.New("invalid_database", fmt.Sprintf("legacy package record has an invalid store directory %q", pkg.Dir))
+	}
+	if existing, ok := planned[pkg.Dir]; ok && !reflect.DeepEqual(existing, pkg) {
+		return apperrors.New("invalid_database", fmt.Sprintf("legacy package record conflicts with another promoted record for store directory %q", pkg.Dir))
+	}
+	if existing, ok := db.Artifacts[pkg.Dir]; ok && !reflect.DeepEqual(existing, pkg) {
+		return apperrors.New("invalid_database", fmt.Sprintf("legacy package record conflicts with existing artifact for store directory %q", pkg.Dir))
+	}
+	for _, active := range db.Packages {
+		if active.Dir == pkg.Dir && !reflect.DeepEqual(active, pkg) {
+			return apperrors.New("invalid_database", fmt.Sprintf("legacy package record conflicts with active package for store directory %q", pkg.Dir))
+		}
+	}
+	return nil
+}
+
 // promoteLegacyRecord moves one legacy record into Artifacts keyed by its
-// Dir. An existing Artifacts entry for the same Dir wins: Dir is the
-// artifact identity, and Load/Save already treat Artifacts as keyed by Dir
-// (two different records cannot be represented under one Dir).
-func promoteLegacyRecord(db *domain.Database, pkg domain.InstalledPackage) {
-	if pkg.Dir == "" || db.Artifacts == nil {
-		return
+// Dir, after checkPromotable passes against the live maps. An identical
+// record already present under the Dir dedupes silently (see
+// checkPromotable); anything else conflicting is an error, never a
+// silent keep-first drop.
+func promoteLegacyRecord(db *domain.Database, pkg domain.InstalledPackage) error {
+	if db.Artifacts == nil {
+		db.Artifacts = map[string]domain.InstalledPackage{}
+	}
+	if err := checkPromotable(db, nil, pkg); err != nil {
+		return err
 	}
 	if _, exists := db.Artifacts[pkg.Dir]; !exists {
 		db.Artifacts[pkg.Dir] = pkg
 	}
+	return nil
 }
 
 // promoteLegacyPackages sunsets LegacyPackages data (LEG-02): every legacy
@@ -94,30 +131,50 @@ func promoteLegacyRecord(db *domain.Database, pkg domain.InstalledPackage) {
 // keys (schema 4 and earlier) and retained the records indefinitely;
 // promotion uses the record fields, so non-canonical legacy keys are
 // handled without needing the rewrite. Returns true when the map held any
-// records (the on-disk file needs a re-save to purge the key).
+// records (the on-disk file needs a re-save to purge the key); see the
+// no-silent-drop contract below for the error case.
 //
 // Compatibility: the struct field remains so strict decoding (INT-08)
 // still accepts existing store.json files containing "legacy_packages"
 // (empty or populated). New saves omit the key (omitempty on an empty
 // map), and a downgrade to a pre-fix binary reads such a file fine: the
 // promoted records are ordinary Artifacts entries that predate this fix.
-// Invalid promoted records still fail validateDatabase's artifact sweep
-// loudly rather than being silently dropped.
-func promoteLegacyPackages(db *domain.Database) bool {
+//
+// No silent drop (police LEG-02 follow-up): promotion is two-phase.
+// Phase 1 runs checkPromotable for every legacy record against the live
+// Artifacts/Packages maps and the planned batch; any empty/unsafe Dir or
+// differing same-Dir collision returns an invalid_database error with db
+// completely unmodified (map not cleared, no partial inserts). Only when
+// every record checks out does phase 2 insert into Artifacts and clear
+// the legacy map. Both callers (load, save) propagate the error, so load
+// and save FAIL rather than discarding records — on load this runs before
+// validateDatabase and regardless of readOnly, restoring the pre-fix
+// legacy sweep's loud rejection on every path.
+func promoteLegacyPackages(db *domain.Database) (bool, error) {
 	if db == nil || len(db.LegacyPackages) == 0 {
-		return false
+		return false, nil
 	}
 	keys := make([]string, 0, len(db.LegacyPackages))
 	for key := range db.LegacyPackages {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	planned := make(map[string]domain.InstalledPackage, len(keys))
+	for _, key := range keys {
+		pkg := db.LegacyPackages[key]
+		if err := checkPromotable(db, planned, pkg); err != nil {
+			return false, err
+		}
+		planned[pkg.Dir] = pkg
+	}
 	if db.Artifacts == nil {
 		db.Artifacts = map[string]domain.InstalledPackage{}
 	}
-	for _, key := range keys {
-		promoteLegacyRecord(db, db.LegacyPackages[key])
+	for dir, pkg := range planned {
+		if _, exists := db.Artifacts[dir]; !exists {
+			db.Artifacts[dir] = pkg
+		}
 	}
 	db.LegacyPackages = map[string]domain.InstalledPackage{}
-	return true
+	return true, nil
 }

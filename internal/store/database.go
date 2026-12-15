@@ -121,8 +121,15 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 		}
 		// LEG-02: promote any legacy_packages records into Artifacts and
 		// clear the map before validation, so validation sees them as
-		// ordinary artifacts and the next save purges the legacy key.
-		promotedLegacy := promoteLegacyPackages(&db)
+		// ordinary artifacts and the next save purges the legacy key. A
+		// promotion error (empty/unsafe Dir, differing same-Dir collision)
+		// fails the load loudly on every path incl. readOnly — restoring
+		// the pre-fix legacy sweep's rejection — and leaves the file and
+		// db untouched (two-phase promotion, see legacy.go).
+		promotedLegacy, promoteErr := promoteLegacyPackages(&db)
+		if promoteErr != nil {
+			return domain.Database{}, promoteErr
+		}
 		storePath := filepath.Join(filepath.Dir(filepath.Dir(path)), "store")
 		if err := validateDatabase(db, storePath); err != nil {
 			return domain.Database{}, apperrors.New("invalid_database", err.Error())
@@ -231,8 +238,12 @@ func SaveDatabase(path string, db domain.Database) error {
 	// LEG-02: never persist a populated legacy_packages section, whatever
 	// the caller's in-memory state. Promotion inserts into the caller's
 	// Artifacts map (shared, as with the Packages loop above); the cleared
-	// legacy map applies to this copy that is written to disk.
-	promoteLegacyPackages(&db)
+	// legacy map applies to this copy that is written to disk. A promotion
+	// error (empty/unsafe Dir, differing same-Dir collision) aborts the
+	// save BEFORE anything is written, so store.json stays intact.
+	if _, err := promoteLegacyPackages(&db); err != nil {
+		return err
+	}
 	if err := platform.AtomicWriteJSON(path, db); err != nil {
 		return apperrors.New("io_error", err.Error())
 	}
