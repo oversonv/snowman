@@ -9,6 +9,8 @@
 | `snowman-android-arm64` | Android/Termux ARM64 (`android/arm64`) |
 | `SHA256SUMS` | SHA-256 checksums for all binaries |
 
+Building requires Go 1.20 or newer (see `go.mod` and the README badge).
+
 Build from the project root:
 
 ```sh

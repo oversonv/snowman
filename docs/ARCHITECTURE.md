@@ -2,7 +2,7 @@
 
 ## Current source boundaries
 
-The executable entry point is `cmd/snowman/main.go`. It delegates to the root facade package (`package snowman`, only `snowman.go`: `RunCLI` plus `ExecutionOptions`/`DownloadProgressItem` aliases), which delegates to `internal/cli`. All application implementation lives in `internal/` packages; the phased extraction (see `docs/REFACTORING_PLAN.md`) is complete.
+The executable entry point is `cmd/snowman/main.go`. It delegates to the root facade package (`package snowman`, only `snowman.go`: `RunCLI` plus `ExecutionOptions`/`DownloadProgressItem` aliases), which delegates to `internal/cli`. All application implementation lives in `internal/` packages; the phased extraction is complete.
 
 Source files are grouped by responsibility:
 

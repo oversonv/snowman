@@ -93,6 +93,7 @@ snowman profiles install work
 snowman --profile work env install termux#eza#latest
 snowman profiles use work
 snowman profiles generations work
+snowman profiles show work
 snowman profiles rollback work 2
 ```
 
@@ -104,6 +105,8 @@ Remove old generation history and reclaim unreferenced Store files with:
 snowman profiles prune work 5
 snowman store gc
 ```
+
+`snowman profiles prune work 5 --gc` removes old generations and then runs the same store garbage collection as `store gc`.
 
 ### Compatibility and security
 
@@ -117,8 +120,8 @@ Run `snowman --help` or `snowman help GROUP` for the full command list.
 
 - `env` — `install`, `remove`, `list`, `search`, `shellenv`, `info`, `show`, `files`, `owns`, `why`, `rdepends`, `freeze`, `unfreeze`, `frozen`, `update`
 - `channel` — `install`, `remove`, `list`, `fetch`
-- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `rollback`, `prune`, `update`
-- `store gc`, `system doctor|clean|self-update`, top-level `help`, `version`, `doctor`, `clean`, `completion`
+- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `show`, `rollback`, `prune [--gc]`, `update`
+- `store gc`, `system doctor|clean|self-update`, top-level `help`, `version`, `doctor`, `clean`, `self-update`, `shellenv`, `completion`
 
 Full-word top-level shortcuts for `env` actions are accepted too (e.g. `snowman install termux#neofetch#latest` is the same as `snowman env install ...`). Since v1.3.12 there are **no one/two-letter aliases** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` were removed) — only full action words work.
 
@@ -211,6 +214,7 @@ snowman profiles install work
 snowman --profile work env install termux#eza#latest
 snowman profiles use work
 snowman profiles generations work
+snowman profiles show work
 snowman profiles rollback work 2
 ```
 
@@ -222,6 +226,8 @@ snowman profiles rollback work 2
 snowman profiles prune work 5
 snowman store gc
 ```
+
+`snowman profiles prune work 5 --gc` удаляет старые поколения и затем выполняет ту же сборку мусора Store, что и `store gc`.
 
 ### Совместимость и безопасность
 
@@ -235,8 +241,8 @@ Snowman — **не полноценная замена `dpkg`**. Он подде
 
 - `env` — `install`, `remove`, `list`, `search`, `shellenv`, `info`, `show`, `files`, `owns`, `why`, `rdepends`, `freeze`, `unfreeze`, `frozen`, `update`
 - `channel` — `install`, `remove`, `list`, `fetch`
-- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `rollback`, `prune`, `update`
-- `store gc`, `system doctor|clean|self-update`, верхний уровень: `help`, `version`, `doctor`, `clean`, `completion`
+- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `show`, `rollback`, `prune [--gc]`, `update`
+- `store gc`, `system doctor|clean|self-update`, верхний уровень: `help`, `version`, `doctor`, `clean`, `self-update`, `shellenv`, `completion`
 
 Работают и полнословные сокращения верхнего уровня для действий `env` (например, `snowman install termux#neofetch#latest` — то же, что `snowman env install ...`). С версии 1.3.12 **одно- и двухбуквенных алиасов нет** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` удалены) — принимаются только полные слова действий.
 
