@@ -23,12 +23,20 @@ func rawPathTestManifest(name string) []byte {
 
 func rawPathTestArtifact(t *testing.T, name, rawPath string) domain.PackageArtifact {
 	t.Helper()
+	// Mirror the download producers (SEC-10): bind the artifact to the
+	// digest of the exact temp-file bytes present at inspect time.
+	content, err := os.ReadFile(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSum := sha256.Sum256(content)
 	return domain.PackageArtifact{
-		Manifest: domain.PackageManifest{Name: name, Version: "1.0.0", Dependencies: []string{}, Entrypoints: []string{"payload/bin/" + name}},
-		RawPath:  rawPath,
-		Hash:     rawPathTestHash,
-		Files:    []string{"package.toml", "checksums.sha256", "payload/bin/" + name},
-		Modes:    map[string]uint32{"package.toml": 0o644, "checksums.sha256": 0o644, "payload/bin/" + name: 0o755},
+		Manifest:    domain.PackageManifest{Name: name, Version: "1.0.0", Dependencies: []string{}, Entrypoints: []string{"payload/bin/" + name}},
+		RawPath:     rawPath,
+		RawFileHash: hex.EncodeToString(rawSum[:]),
+		Hash:        rawPathTestHash,
+		Files:       []string{"package.toml", "checksums.sha256", "payload/bin/" + name},
+		Modes:       map[string]uint32{"package.toml": 0o644, "checksums.sha256": 0o644, "payload/bin/" + name: 0o755},
 	}
 }
 

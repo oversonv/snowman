@@ -36,9 +36,17 @@ type PackageManifest struct {
 
 // PackageArtifact represents a verified, ready-to-extract package archive.
 type PackageArtifact struct {
-	Manifest      PackageManifest
-	Raw           []byte
-	RawPath       string
+	Manifest PackageManifest
+	Raw      []byte
+	RawPath  string
+	// RawFileHash is the sha256 of the exact bytes at RawPath captured at
+	// inspect time (SEC-10). Unlike Hash — which for deb-converted
+	// artifacts is the digest of the downloaded .deb — it always binds the
+	// file-backed zip that extraction will read, so a swap of the temp
+	// file between inspect and extract is detected. Empty for in-memory
+	// (Raw) artifacts; file-backed artifacts must set it (extraction
+	// fails closed when it is missing).
+	RawFileHash   string
 	Hash          string
 	ManifestHash  string
 	ChecksumsHash string

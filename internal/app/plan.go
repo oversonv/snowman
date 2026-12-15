@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -720,6 +723,18 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 					if statErr != nil {
 						return statErr
 					}
+					if !info.Mode().IsRegular() {
+						return fmt.Errorf("file-backed artifact %s is not a regular file", a.Manifest.Name)
+					}
+					// SEC-10: bind the bytes about to be extracted to the
+					// digest captured at inspect time. The path is only
+					// resolved by the Open above; verification and
+					// extraction both read this one fd (ReaderAt), so a
+					// rename-swap of RawPath after inspect — or after this
+					// open — cannot change what gets installed.
+					if err := verifyArtifactRawFileHash(f, info.Size(), a); err != nil {
+						return err
+					}
 					// INT-01: maintainer scripts are extracted (declared
 					// members only, by ExtractPackageArchive*) for
 					// transparency but never executed; installs are
@@ -931,6 +946,25 @@ func SystemPackageVersion(name string) (string, bool) {
 		return "", false
 	}
 	return v, true
+}
+
+// verifyArtifactRawFileHash streams sha256 over the opened artifact file
+// and compares it to the digest captured at inspect time (SEC-10). It
+// fails closed when RawFileHash is missing: a RawPath artifact without a
+// binding digest cannot prove the extracted bytes are the inspected bytes.
+func verifyArtifactRawFileHash(f *os.File, size int64, artifact domain.PackageArtifact) error {
+	expected := strings.ToLower(strings.TrimSpace(artifact.RawFileHash))
+	if expected == "" {
+		return fmt.Errorf("file-backed artifact %s: missing raw file digest", artifact.Manifest.Name)
+	}
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, io.NewSectionReader(f, 0, size)); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(hasher.Sum(nil)); got != expected {
+		return fmt.Errorf("file-backed artifact %s: raw file digest mismatch (temp file changed after inspection)", artifact.Manifest.Name)
+	}
+	return nil
 }
 
 // removeArtifactRawPath deletes a file-backed artifact's temp file, if any.

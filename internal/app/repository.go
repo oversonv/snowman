@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -120,6 +121,16 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 			cleanup()
 			return domain.PackageArtifact{}, apperrors.New("io_error", readErr.Error())
 		}
+		// SEC-10: the download temp is reopened by path here, after the
+		// streaming digest check in the fetcher. Re-verify the in-memory
+		// bytes against the index digest so a swap of the temp file
+		// between fetch and conversion cannot substitute an unverified
+		// deb (the bytes are already resident; hashing them is one pass).
+		if rawSum := sha256.Sum256(raw); hex.EncodeToString(rawSum[:]) != expected {
+			releaseConvert()
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
+		}
 		convertErr := deb.ToZipToWriter(ctx, raw, tmpFile)
 		raw = nil
 		releaseConvert()
@@ -173,11 +184,25 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 			cleanup()
 			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 		}
+		// SEC-10: Hash above is the digest of the downloaded .deb, not of
+		// this generated zip. Capture the zip's own digest (one streaming
+		// pass over the still-open fd) so extraction can re-verify the
+		// exact bytes that were inspected, on the fd it opens.
+		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		zipHasher := sha256.New()
+		if _, err := io.Copy(zipHasher, tmpFile); err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+		}
+		rawFileHash := hex.EncodeToString(zipHasher.Sum(nil))
 		if err := tmpFile.Close(); err != nil {
 			os.Remove(tmpFile.Name())
 			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
 		}
-		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
+		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), RawFileHash: rawFileHash, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 	}
 	// Non-deb path: inspect and metadata-read straight from the download
 	// temp file via ReaderAt — never RAM (PERF-03). On success the temp
@@ -220,7 +245,11 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
-	artifact := domain.PackageArtifact{Manifest: manifest, RawPath: downloaded.Path, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
+	// SEC-10: for the zip branch expected IS sha256 of the artifact bytes
+	// (verified streaming during fetch), so it doubles as RawFileHash at
+	// no extra pass — and extraction re-verification against it also
+	// catches a swap between fetch-close and the inspect-open above.
+	artifact := domain.PackageArtifact{Manifest: manifest, RawPath: downloaded.Path, RawFileHash: expected, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
 	adopted = true
 	return artifact, nil
 }

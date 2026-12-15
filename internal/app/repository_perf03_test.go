@@ -78,6 +78,10 @@ func TestDownloadRepositoryPackageFileBackedArtifact(t *testing.T) {
 	if artifact.Hash != digest {
 		t.Fatalf("artifact.Hash = %q, want %q", artifact.Hash, digest)
 	}
+	// SEC-10: zip branch binds RawFileHash to the same verified digest.
+	if artifact.RawFileHash != digest {
+		t.Fatalf("artifact.RawFileHash = %q, want %q", artifact.RawFileHash, digest)
+	}
 }
 
 func TestDownloadRepositoryPackageMismatchesRemoveTemp(t *testing.T) {
