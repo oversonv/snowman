@@ -27,6 +27,19 @@ func EnvRemoveManyForProfileWithProgressWithOptions(paths platform.AppPaths, spe
 	if err != nil {
 		return err
 	}
+	return EnvRemoveManyLoaded(paths, specs, opts, onStart, onPlan, settings, active, db)
+}
+
+// EnvRemoveManyLoaded is EnvRemoveManyForProfileWithProgressWithOptions
+// with caller-loaded state (PERF-11): settings is the target profile's
+// settings, active the currently-loaded profile's, db the database
+// snapshot. The CLI dispatcher passes its Bootstrap snapshot (loading
+// target settings itself only for a named non-active profile); callers
+// must load with the same dry-run mode as opts.DryRun.
+func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts ExecutionOptions, onStart func(), onPlan func([]domain.PackageTransactionItem), settings, active domain.Settings, db domain.Database) error {
+	if len(specs) == 0 {
+		return apperrors.New("invalid_env_remove_format", "at least one package spec is required")
+	}
 	// One invocation-wide verification cache: the strict closure pass
 	// below hashes every artifact once; closureFromEnabled reuses those
 	// results for retained packages instead of re-hashing them.

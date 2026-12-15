@@ -14,41 +14,66 @@ import (
 )
 
 func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen bool) error {
+	_, err := setFreezeForProfile(paths, spec, frozen, func() (domain.Settings, domain.Database, error) {
+		settings, err := config.LoadEnvironmentSettings(paths, profile)
+		if err != nil {
+			return domain.Settings{}, domain.Database{}, err
+		}
+		db, err := store.LoadDatabase(paths.Database)
+		return settings, db, err
+	}, func() (domain.Settings, error) {
+		return config.LoadSettings(paths)
+	})
+	return err
+}
+
+// SetFreezeForProfileLoaded is SetFreezeForProfile with caller-loaded
+// state (PERF-11) and returns the resolved installed version (the spec
+// may omit it), so the CLI need not reload settings+DB after the
+// operation just to print it. settings is the target profile's settings,
+// db the database snapshot, active the currently-loaded profile's
+// settings; all must be loaded in writable mode as the loading variant
+// does. The already-frozen no-op path also returns the version.
+func SetFreezeForProfileLoaded(paths platform.AppPaths, spec string, frozen bool, settings, active domain.Settings, db domain.Database) (string, error) {
+	return setFreezeForProfile(paths, spec, frozen, func() (domain.Settings, domain.Database, error) {
+		return settings, db, nil
+	}, func() (domain.Settings, error) {
+		return active, nil
+	})
+}
+
+func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, loadState func() (domain.Settings, domain.Database, error), loadActive func() (domain.Settings, error)) (string, error) {
 	name, version, err := gversion.ParseFreezeSpec(spec)
 	if err != nil {
-		return err
+		return "", err
 	}
-	settings, err := config.LoadEnvironmentSettings(paths, profile)
+	settings, db, err := loadState()
 	if err != nil {
-		return err
-	}
-	db, err := store.LoadDatabase(paths.Database)
-	if err != nil {
-		return err
+		return "", err
 	}
 	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
-		return err
+		return "", err
 	}
 	key := gversion.NormalizePackageName(name)
 	p, ok := store.PackagesForProfile(db, settings.ProfileName)[key]
 	if !ok {
-		return apperrors.New("package_not_installed", spec)
+		return "", apperrors.New("package_not_installed", spec)
 	}
 	if version == "" {
 		version = p.Version
 	} else if !gversion.Equal(p.Version, version) {
-		return apperrors.New("package_not_installed", spec)
+		return "", apperrors.New("package_not_installed", spec)
 	}
 	currentlyFrozen := gversion.Equal(db.ProfileFrozen[settings.ProfileName][key], version)
 	if currentlyFrozen == frozen {
 		if frozen {
-			return nil
+			return version, nil
 		}
-		return apperrors.New("package_not_frozen", spec)
+		return "", apperrors.New("package_not_frozen", spec)
 	}
-	active, err := config.LoadSettings(paths)
+	active, err := loadActive()
 	if err != nil {
-		return err
+		return "", err
 	}
 	plan := NewPackagePlan()
 	plan.ParallelDownload = true
@@ -62,7 +87,10 @@ func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen b
 	} else {
 		delete(plan.Frozen, key)
 	}
-	return commitPackagePlan(paths, db, plan, settings, settings, active, active, false)
+	if err := commitPackagePlan(paths, db, plan, settings, settings, active, active, false); err != nil {
+		return "", err
+	}
+	return version, nil
 }
 
 type PackageUpdatePlan struct {
@@ -84,8 +112,8 @@ type EnvUpdatePlan struct {
 // (or currently loaded, when empty) profile. The channel is mandatory so an
 // update never silently changes package source.
 func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spec, profile string, opts ExecutionOptions, onStart func(), onPlan func(EnvUpdatePlan)) error {
-	repo, selector, err := gversion.ParseUpdateSpec(spec)
-	if err != nil {
+	// Parse before loading, preserving the original error precedence.
+	if _, _, err := gversion.ParseUpdateSpec(spec); err != nil {
 		return err
 	}
 	settings, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
@@ -93,6 +121,29 @@ func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spe
 		return err
 	}
 	db, err := store.LoadDatabaseWithOptions(paths.Database, opts.DryRun)
+	if err != nil {
+		return err
+	}
+	return updateEnvironmentLoaded(paths, spec, opts, onStart, onPlan, settings, db, func() (domain.Settings, error) {
+		return config.LoadSettingsWithOptions(paths, opts.DryRun)
+	})
+}
+
+// UpdateEnvironmentLoaded is UpdateEnvironmentForProfileWithPlanWithOptions
+// with caller-loaded state (PERF-11): settings is the target profile's
+// settings, active the currently-loaded profile's, db the database
+// snapshot. The CLI dispatcher passes its Bootstrap snapshot (loading
+// target settings itself only for a named non-active profile); callers
+// must load with the same dry-run mode as opts.DryRun. The active
+// settings are consumed only at commit time, as in the loading variant.
+func UpdateEnvironmentLoaded(paths platform.AppPaths, spec string, opts ExecutionOptions, onStart func(), onPlan func(EnvUpdatePlan), settings, active domain.Settings, db domain.Database) error {
+	return updateEnvironmentLoaded(paths, spec, opts, onStart, onPlan, settings, db, func() (domain.Settings, error) {
+		return active, nil
+	})
+}
+
+func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts ExecutionOptions, onStart func(), onPlan func(EnvUpdatePlan), settings domain.Settings, db domain.Database, loadActive func() (domain.Settings, error)) error {
+	repo, selector, err := gversion.ParseUpdateSpec(spec)
 	if err != nil {
 		return err
 	}
@@ -226,7 +277,7 @@ func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spe
 	if err := downloadPendingPackages(plan); err != nil {
 		return err
 	}
-	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
+	active, err := loadActive()
 	if err != nil {
 		return err
 	}
@@ -255,8 +306,6 @@ func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, make
 	if err != nil {
 		return err
 	}
-	newSettings := config.CloneSettings(settings)
-	newSettings.Enabled = []string{}
 	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
 	if err != nil {
 		return err
@@ -265,6 +314,18 @@ func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, make
 	if err != nil {
 		return err
 	}
+	return UpdateProfileLoaded(paths, makeCurrent, opts, onPlan, settings, active, db)
+}
+
+// UpdateProfileLoaded is UpdateProfileWithPlanWithOptions with
+// caller-loaded state (PERF-11): settings is the target profile's
+// settings (resolved by the caller from the profile name — the default
+// profile when empty, else the named one), active the
+// currently-loaded profile's, db the database snapshot. Callers must
+// load with the same dry-run mode as opts.DryRun.
+func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts ExecutionOptions, onPlan func(PackageUpdatePlan), settings, active domain.Settings, db domain.Database) error {
+	newSettings := config.CloneSettings(settings)
+	newSettings.Enabled = []string{}
 	profileDB := store.DatabaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true

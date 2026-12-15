@@ -22,6 +22,23 @@ type installedPackageJSON struct {
 	Frozen bool `json:"frozen"`
 }
 
+// environmentSettings returns the target profile's settings for an env
+// command (PERF-11). active is the Bootstrap-loaded settings of the
+// currently-loaded profile: when no profile is named, the target IS the
+// active profile, so the already-loaded value is reused instead of
+// reloading settings a second time in the same invocation. Callers must
+// pass dryRun matching the Bootstrap mode for this command (read-only
+// handlers: true; mutating handlers: options.dryRun, freeze: false), so
+// the reused snapshot is exactly what a reload would have produced. A
+// named profile is a different profile than Bootstrap loaded, so it is
+// loaded here — once — with the given mode.
+func environmentSettings(paths AppPaths, profile string, active Settings, dryRun bool) (Settings, error) {
+	if profile == "" {
+		return active, nil
+	}
+	return config.LoadEnvironmentSettingsWithOptions(paths, profile, dryRun)
+}
+
 func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts app.ExecutionOptions, cacheOpts apt.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
 	switch command {
 	case "env install":
@@ -83,7 +100,11 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.updateInstall(done, total)
 			}
 		}
-		installErr := app.EnvInstallManyForProfileWithProgressWithOptions(paths, args, profile, execOpts, nil, func(resolved app.PackageInstallPlan) {
+		targetProfile, targetErr := environmentSettings(paths, profile, settings, options.dryRun)
+		if targetErr != nil {
+			return reportError(cliCtx, targetErr)
+		}
+		installErr := app.EnvInstallManyLoaded(paths, args, execOpts, nil, func(resolved app.PackageInstallPlan) {
 			planSummary = resolved
 			packages = resolved.Changes
 			resolutionElapsed = time.Since(operationStarted)
@@ -94,7 +115,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				renderResolvedTo(&resolvedBuf, resolved.ResolvedCount, resolutionElapsed)
 				progress.addLog(strings.TrimSuffix(resolvedBuf.String(), "\n"))
 			}
-		})
+		}, targetProfile, settings, db)
 		if installErr != nil {
 			if progress != nil {
 				progress.abort()
@@ -136,21 +157,21 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env remove":
 		resolvedArgs := append([]string(nil), args...)
 		name, version, _ := versionpkg.ParseRemoveSpec(arg)
-		if targetProfile, profileErr := config.LoadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
-			profilePkgs := app.PackagesForLoadedProfile(db, targetProfile.ProfileName)
-			for idx, spec := range resolvedArgs {
-				rName, rVer, rErr := versionpkg.ParseRemoveSpec(spec)
-				if rErr == nil && strings.EqualFold(rVer, "latest") {
-					if installed, exists := profilePkgs[versionpkg.NormalizePackageName(rName)]; exists {
-						resolvedArgs[idx] = versionpkg.FormatPackageVersion(rName, installed.Version)
-						if idx == 0 {
-							version = installed.Version
-						}
+		targetProfile, profileErr := environmentSettings(paths, profile, settings, options.dryRun)
+		if profileErr != nil {
+			return reportError(cliCtx, profileErr)
+		}
+		profilePkgs := app.PackagesForLoadedProfile(db, targetProfile.ProfileName)
+		for idx, spec := range resolvedArgs {
+			rName, rVer, rErr := versionpkg.ParseRemoveSpec(spec)
+			if rErr == nil && strings.EqualFold(rVer, "latest") {
+				if installed, exists := profilePkgs[versionpkg.NormalizePackageName(rName)]; exists {
+					resolvedArgs[idx] = versionpkg.FormatPackageVersion(rName, installed.Version)
+					if idx == 0 {
+						version = installed.Version
 					}
 				}
 			}
-		} else {
-			return reportError(cliCtx, profileErr)
 		}
 		packages := []PackageTransactionItem{}
 		operationStarted := time.Now()
@@ -161,7 +182,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.pause()
 			}
 		}
-		removeErr := app.EnvRemoveManyForProfileWithProgressWithOptions(paths, resolvedArgs, profile, execOpts, func() {
+		removeErr := app.EnvRemoveManyLoaded(paths, resolvedArgs, execOpts, func() {
 			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
 			progress = startLiveScreen("Remove", title)
 			if progress == nil {
@@ -173,7 +194,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if progress != nil {
 				progress.addLog(uvDim("Dependency check complete in " + formatOperationDuration(time.Since(operationStarted))))
 			}
-		})
+		}, targetProfile, settings, db)
 		if removeErr != nil {
 			if progress != nil {
 				progress.abort()
@@ -187,10 +208,19 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if len(packages) == 0 {
 			if len(args) == 1 {
 				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
-				if targetProfile, profileErr := config.LoadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
-					if why, whyErr := app.InspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
-						fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), strings.Join(why.DeclaredBy, ", "))
-					}
+				// PERF-11: reuse the pre-op target settings and Bootstrap
+				// DB instead of reloading both. Print safety: this branch
+				// is the single-spec retained-by-dependency case; the
+				// only field printed is DeclaredBy, which is computed
+				// over packages other than the target — a retained
+				// declarer is in both snapshots, and any package pruned
+				// by this removal was reachable only via the target, so
+				// declaring the target would close a dependency cycle
+				// the strict closure check rejects. The Bootstrap DB
+				// maps are not mutated by the remove commit (it clones
+				// before writing), so the snapshot is intact here.
+				if why, whyErr := app.InspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
+					fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), strings.Join(why.DeclaredBy, ", "))
 				}
 			} else {
 				fmt.Fprintf(&removeOut, "%s %s package requests; package files remain referenced by a package dependency.\n", uvAccent("Removed"), uvBold(fmt.Sprintf("%d", len(args))))
@@ -209,7 +239,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			fmt.Print(removeOut.String())
 		}
 	case "env list":
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -232,17 +262,18 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env freeze", "env unfreeze":
 		name, version, _ := versionpkg.ParseFreezeSpec(arg)
 		frozen := action == "freeze"
-		if err := app.SetFreezeForProfile(paths, arg, profile, frozen); err != nil {
+		targetProfile, targetErr := environmentSettings(paths, profile, settings, false)
+		if targetErr != nil {
+			return reportError(cliCtx, targetErr)
+		}
+		// PERF-11: the app operation returns the resolved version, so
+		// no post-op settings+DB reload is needed just to print it.
+		resolvedVersion, err := app.SetFreezeForProfileLoaded(paths, arg, frozen, targetProfile, settings, db)
+		if err != nil {
 			return reportError(cliCtx, err)
 		}
 		if version == "" {
-			if targetProfile, err := config.LoadEnvironmentSettings(paths, profile); err == nil {
-				if curDB, err := app.LoadDatabase(paths); err == nil {
-					if pkg, ok := app.ResolveInstalledVersion(curDB, targetProfile.ProfileName, name); ok {
-						version = pkg.Version
-					}
-				}
-			}
+			version = resolvedVersion
 		}
 		verb := "Unfrozen"
 		if frozen {
@@ -250,7 +281,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderSimpleSuccess(verb, name, version)
 	case "env frozen":
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -321,10 +352,14 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				progress.updateInstall(done, total)
 			}
 		}
-		updateErr := app.UpdateEnvironmentForProfileWithPlanWithOptions(paths, arg, profile, execOpts, nil, func(resolved app.EnvUpdatePlan) {
+		targetProfile, targetErr := environmentSettings(paths, profile, settings, options.dryRun)
+		if targetErr != nil {
+			return reportError(cliCtx, targetErr)
+		}
+		updateErr := app.UpdateEnvironmentLoaded(paths, arg, execOpts, nil, func(resolved app.EnvUpdatePlan) {
 			updatePlan = resolved
 			installStarted = time.Now()
-		})
+		}, targetProfile, settings, db)
 		if updateErr != nil {
 			if progress != nil {
 				progress.abort()
@@ -342,21 +377,19 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			fmt.Print(updateOut.String())
 		}
 	case "env shellenv":
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		state, err := app.LoadDatabaseState(paths, readOnly)
-		if err != nil {
-			return reportError(cliCtx, err)
-		}
-		script, err := app.RenderProfileShellEnvironment(paths, targetProfile, state, arg)
+		// PERF-11: reuse the Bootstrap DB snapshot (same read-only mode
+		// for this non-mutating command) instead of loading it again.
+		script, err := app.RenderProfileShellEnvironment(paths, targetProfile, db, arg)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
 		fmt.Print(script)
 	case "env search":
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, readOnly)
+		targetProfile, err := environmentSettings(paths, profile, settings, readOnly)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -387,7 +420,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if specErr != nil {
 			return reportError(cliCtx, specErr)
 		}
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -415,7 +448,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderPackageInfo(info)
 	case "env files":
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -431,7 +464,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderPackageFilesReport(report)
 	case "env owns":
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
@@ -447,7 +480,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		renderPackageOwnerMatches(matches)
 	case "env why", "env rdepends":
-		targetProfile, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, true)
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
