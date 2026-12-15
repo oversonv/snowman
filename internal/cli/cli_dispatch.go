@@ -13,14 +13,14 @@ import (
 	"time"
 )
 
-func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool) int {
+func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat string, jsonOutput bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
 	}
 	switch command {
 	case "channel install":
-		if err := config.ChannelInstallManyWithOptions(paths, args, keyring, channelName); err != nil {
+		if err := config.ChannelInstallManyWithOptions(paths, args, keyring, channelName, channelFormat); err != nil {
 			return reportError(ctx, err)
 		}
 		for _, repoURL := range args {
@@ -42,7 +42,11 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 			fmt.Println(uvDim("No package channels are configured."))
 		}
 		for _, entry := range settings.Channels {
-			fmt.Printf("%s  %s\n", uvAccent(entry.Name), entry.URL)
+			formatSuffix := ""
+			if entry.Format == "spkg" {
+				formatSuffix = "  format: spkg"
+			}
+			fmt.Printf("%s  %s%s\n", uvAccent(entry.Name), entry.URL, formatSuffix)
 			if entry.Keyring != "" {
 				fmt.Printf("  %s %s\n", uvDim("Keyring"), entry.Keyring)
 			}
@@ -382,7 +386,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			}
 			return 0
 		}
-		return dispatchChannelCommand(ctx, command, args, settings, paths, options.keyring, options.channelName, options.jsonOutput)
+		return dispatchChannelCommand(ctx, command, args, settings, paths, options.keyring, options.channelName, options.channelFormat, options.jsonOutput)
 	case "profiles":
 		if command == "profiles list" && options.jsonOutput {
 			profiles, defaultProf, currentProf, err := config.ListProfilesWithOptions(paths, readOnly)

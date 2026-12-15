@@ -139,6 +139,9 @@ type verifiedIndexMaterial struct {
 
 // LoadAPTIndex fetches, verifies, and parses an APT repository index.
 func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, error) {
+	if IsSnowpkgChannel(channel) {
+		return LoadSnowpkgIndex(ctx, channel)
+	}
 	index, _, err := loadAPTIndexVerified(ctx, channel)
 	return index, err
 }
@@ -940,7 +943,7 @@ func ParseAPTPackagesWithSkipped(raw []byte) ([]domain.RepositoryVersion, []stri
 			Architecture: architecture, Dependencies: combineDependencyFields(fields["pre-depends"], fields["depends"]),
 			Conflicts:   combineDependencyFields(fields["conflicts"], fields["breaks"]),
 			Description: strings.TrimSpace(fields["description"]), Provides: strings.TrimSpace(fields["provides"]),
-			Debian: true,
+			Debian: true, Format: "apt",
 		})
 		// Package names are held in the map key; keep it alongside this record
 		// in an unexported side field until the caller adds the entry.

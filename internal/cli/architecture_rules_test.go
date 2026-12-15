@@ -176,6 +176,7 @@ var architectureLayerRanks = map[string]int{
 	"version":        1, // depends only on errors
 	"transaction":    1, // generic journal; leaf deps only (ARCH-04 hooks)
 	"archive/deb":    2,
+	"archive/spkg":   2,
 	"profilefiles":   2,
 	"settingsformat": 2, // low-level settings codec
 	"store":          2,

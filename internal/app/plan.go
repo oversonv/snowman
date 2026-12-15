@@ -306,6 +306,20 @@ func verifyStoredPackageCached(paths platform.AppPaths, plan *PackagePlan, p dom
 // plan's target frozen map, then db.ProfileFrozen[settings.ProfileName].
 // DatabaseForProfile preserves that profile's frozen map, so profile-scoped
 // views resolve here too. No per-package bool exists to fall back to.
+// repositoryEntryArchitectureMatches checks an index entry's
+// architecture against a manifest's. Deb/apt entries keep the Debian
+// mapping byte-identical; spkg entries use GOARCH names directly
+// ("arm64"/"amd64"/"all"), where "all" on either side matches.
+func repositoryEntryArchitectureMatches(entry domain.RepositoryVersion, manifestArchitecture string) bool {
+	if entry.Format == "spkg" {
+		if entry.Architecture == "all" || manifestArchitecture == "all" {
+			return true
+		}
+		return strings.EqualFold(entry.Architecture, manifestArchitecture)
+	}
+	return strings.EqualFold(deb.GoArchitectureForDebian(entry.Architecture), manifestArchitecture)
+}
+
 func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settings, key, version string) bool {
 	if plan != nil && plan.Frozen != nil {
 		return gversion.Equal(plan.Frozen[key], version)
@@ -399,7 +413,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			if verifyStoredPackageCached(paths, plan, candidate) == nil {
 				manifestRaw, readErr := os.ReadFile(filepath.Join(paths.Store, candidate.Dir, "package.toml"))
 				manifest, parseErr := store.ParsePackageTOML(manifestRaw)
-				if readErr != nil || parseErr != nil || entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(entry.Architecture), manifest.Architecture) {
+				if readErr != nil || parseErr != nil || entry.Architecture != "" && !repositoryEntryArchitectureMatches(entry, manifest.Architecture) {
 					continue
 				}
 				copy := candidate
@@ -409,7 +423,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 		}
 		if cachedArtifact != nil {
 			dependencies = append(dependencies, cachedArtifact.Dependencies...)
-		} else if plan.Opts.DryRun || (plan.ParallelDownload && entry.Debian) {
+		} else if plan.Opts.DryRun || (plan.ParallelDownload && (entry.Debian || entry.Format == "spkg")) {
 			parsedDeps, depErr := deb.ParseDependencies(entry.Dependencies)
 			if depErr != nil {
 				delete(plan.Resolving, key)
@@ -440,7 +454,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 				delete(plan.Resolving, key)
 				return downloadErr
 			}
-			if entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(entry.Architecture), resolved.Manifest.Architecture) {
+			if entry.Architecture != "" && !repositoryEntryArchitectureMatches(entry, resolved.Manifest.Architecture) {
 				delete(plan.Resolving, key)
 				removeArtifactRawPath(resolved)
 				return apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
@@ -586,7 +600,7 @@ func downloadPendingPackages(plan *PackagePlan) error {
 					}
 					plan.Opts.OnDownloadProgress(item.Name, lastTotal, lastTotal)
 				}
-				if downloadErr == nil && item.Entry.Architecture != "" && !strings.EqualFold(deb.GoArchitectureForDebian(item.Entry.Architecture), resolved.Manifest.Architecture) {
+				if downloadErr == nil && item.Entry.Architecture != "" && !repositoryEntryArchitectureMatches(item.Entry, resolved.Manifest.Architecture) {
 					downloadErr = apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
 				}
 				if downloadErr != nil {

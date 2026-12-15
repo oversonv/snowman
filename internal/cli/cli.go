@@ -31,6 +31,7 @@ type cliOptions struct {
 	jsonOutput       bool
 	keyring          string
 	channelName      string
+	channelFormat    string
 	gc               bool
 	helpRequested    bool
 	versionRequested bool
@@ -96,6 +97,15 @@ func parseArguments(argv []string) (cliOptions, error) {
 				return options, err
 			}
 			options.channelName = v
+		case "--format":
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			v, err := value(name, inline, hasInline, &i)
+			if err != nil {
+				return options, err
+			}
+			options.channelFormat = v
 		case "--profile":
 			if err := mark(name); err != nil {
 				return options, err
@@ -203,7 +213,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return reportError(ctx, appError("invalid_args", "--help and --version cannot be combined"))
 	}
 	if options.helpRequested {
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
 			return reportError(ctx, appError("invalid_args", "--help cannot be combined with operation flags"))
 		}
 		if len(options.positional) > 1 {
@@ -217,7 +227,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if options.versionRequested {
-		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
 			return reportError(ctx, appError("invalid_args", "--version cannot be combined with command or operation flags"))
 		}
 		if options.jsonOutput {
@@ -239,7 +249,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 2
 	}
 	if len(positional) >= 1 && positional[0] == "help" {
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
 			return reportError(ctx, appError("invalid_args", "help cannot be combined with operation flags"))
 		}
 		if len(positional) > 2 {
@@ -253,7 +263,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "completion" {
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
 			return reportError(ctx, appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
 		if len(positional) < 2 {
@@ -270,7 +280,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "version" {
-		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.debug {
+		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
 			return reportError(ctx, appError("invalid_args", "version cannot be combined with operation flags"))
 		}
 		if len(positional) > 1 {
@@ -346,6 +356,9 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	}
 	if options.channelName != "" && !definition.ChannelName {
 		return reportError(ctx, appError("invalid_args", "--name can only be used with channel install"))
+	}
+	if options.channelFormat != "" && !definition.Format {
+		return reportError(ctx, appError("invalid_args", "--format can only be used with channel install"))
 	}
 	if options.jsonOutput && !definition.JSON {
 		return reportError(ctx, appError("unsupported_output", "--json is unavailable for this command"))

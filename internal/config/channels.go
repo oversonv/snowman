@@ -56,10 +56,10 @@ func ChannelInstallMany(paths platform.AppPaths, repoURLs []string) error {
 }
 
 func channelInstallManyWithKeyring(paths platform.AppPaths, repoURLs []string, keyring string) error {
-	return ChannelInstallManyWithOptions(paths, repoURLs, keyring, "")
+	return ChannelInstallManyWithOptions(paths, repoURLs, keyring, "", "")
 }
 
-func ChannelInstallManyWithOptions(paths platform.AppPaths, repoURLs []string, keyring, explicitName string) error {
+func ChannelInstallManyWithOptions(paths platform.AppPaths, repoURLs []string, keyring, explicitName, format string) error {
 	if len(repoURLs) == 0 {
 		return apperrors.New("missing_args", "at least one channel URL is required")
 	}
@@ -101,7 +101,7 @@ func ChannelInstallManyWithOptions(paths platform.AppPaths, repoURLs []string, k
 		}
 		known[name] = repoURL
 		requested[name] = true
-		toAdd = append(toAdd, domain.DefaultChannel(domain.Channel{Name: name, URL: repoURL, Keyring: strings.TrimSpace(keyring)}))
+		toAdd = append(toAdd, domain.DefaultChannel(domain.Channel{Name: name, URL: repoURL, Keyring: strings.TrimSpace(keyring), Format: strings.TrimSpace(format)}))
 	}
 	settings.Channels = append(settings.Channels, toAdd...)
 	if err := settingsformat.NormalizeSettings(&settings); err != nil {

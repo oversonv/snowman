@@ -61,6 +61,9 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 			return reportError(ctx, err)
 		}
 	case "channel install":
+		if options.channelFormat != "" && options.channelFormat != "apt" && options.channelFormat != "spkg" {
+			return reportError(ctx, appError("invalid_args", "--format must be apt or spkg"))
+		}
 		if options.keyring != "" {
 			keyring := os.ExpandEnv(options.keyring)
 			if !filepath.IsAbs(keyring) && !strings.HasPrefix(keyring, "~/") {

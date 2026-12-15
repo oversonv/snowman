@@ -7,7 +7,7 @@ import (
 
 func renderShellCompletion(shell string) (string, error) {
 	cmds := strings.Join(cliTopLevelCompletionWords(), " ")
-	flags := "-h --help -n --dry-run -y --yes --refresh --installed --json --version --debug --profile --keyring --name"
+	flags := "-h --help -n --dry-run -y --yes --refresh --installed --json --version --debug --profile --keyring --name --format"
 	groupActions := map[string]string{
 		"env":        strings.Join(cliCompletionActions("env"), " "),
 		"channel":    strings.Join(cliCompletionActions("channel"), " "),

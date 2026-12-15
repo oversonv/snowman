@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/archive/spkg"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -86,9 +87,13 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 	// Verified: sha256(downloaded bytes) == expected (computed while
 	// streaming to disk). Both artifact branches below reuse expected as
 	// Hash instead of recomputing PackageHash over the bytes (PERF-04).
-	isDeb, err := isDebArchiveFile(downloaded.Path)
+	header, err := readArchiveHeader(downloaded.Path)
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	isDeb := string(header) == "!<arch>\n"
+	if spkg.IsSpkgHeader(header) {
+		return downloadSpkgPackage(ctx, downloaded.Path, expected, entry, packageName, version, source)
 	}
 	if isDeb {
 		// Stream the conversion straight to a temp file: neither the
@@ -254,19 +259,117 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 	return artifact, nil
 }
 
-// isDebArchiveFile reports whether the file starts with the ar signature.
-func isDebArchiveFile(path string) (bool, error) {
+// readArchiveHeader reads up to the first 8 bytes of a file for
+// one-shot format detection (deb ar signature / zstd magic).
+func readArchiveHeader(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer f.Close()
 	var magic [8]byte
 	n, err := f.Read(magic[:])
 	if err != nil && n == 0 {
-		return false, err
+		return nil, err
 	}
-	return string(magic[:n]) == "!<arch>\n", nil
+	return magic[:n], nil
+}
+
+// downloadSpkgPackage streams a downloaded .spkg temp file through
+// spkg.ToZipToWriter into a temp zip file, then runs the generated-
+// archive tail mirroring the deb arm: Hash is the index SHA256 of the
+// .spkg, RawFileHash is the sha256 of the generated temp zip (SEC-10).
+// The download temp is removed by the caller's deferred cleanup; the
+// temp zip is removed on every error path here.
+func downloadSpkgPackage(ctx context.Context, downloadPath, expected string, entry domain.RepositoryVersion, packageName, version, source string) (domain.PackageArtifact, error) {
+	src, err := os.Open(downloadPath)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	defer src.Close()
+	// SEC-10: re-verify the reopened temp file against the index digest
+	// (streaming) before converting, mirroring the deb arm.
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, src); err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	if hex.EncodeToString(hasher.Sum(nil)) != expected {
+		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
+	}
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	tmpFile, err := os.CreateTemp("", "snowman-artifact-*.zip")
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	cleanup := func() { tmpFile.Close(); os.Remove(tmpFile.Name()) }
+	if err := spkg.ToZipToWriter(ctx, src, tmpFile); err != nil {
+		cleanup()
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
+	artifact, err := finishGeneratedZipArtifact(ctx, tmpFile, expected, entry, packageName, version, source)
+	if err != nil {
+		cleanup()
+		return domain.PackageArtifact{}, err
+	}
+	return artifact, nil
+}
+
+// finishGeneratedZipArtifact inspects a just-generated temp zip (from
+// deb/spkg conversion of SHA-verified input), closing tmpFile on
+// success. It is the spkg arm's tail helper; the deb arm keeps its
+// inline tail unchanged. On error the caller owns closing/removing
+// tmpFile.
+func finishGeneratedZipArtifact(ctx context.Context, tmpFile *os.File, expected string, entry domain.RepositoryVersion, packageName, version, source string) (domain.PackageArtifact, error) {
+	info, err := tmpFile.Stat()
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	zr, err := zip.NewReader(tmpFile, info.Size())
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
+	manifest, files, err := store.InspectGeneratedPackageArchiveAt(ctx, tmpFile, info.Size())
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
+	identityMatches := gversion.Equal(manifest.Version, version)
+	if entry.Debian {
+		if cmp, compareErr := gversion.CompareDebian(manifest.Version, version); compareErr == nil {
+			identityMatches = cmp == 0
+		} else {
+			identityMatches = false
+		}
+	}
+	if gversion.NormalizePackageName(manifest.Name) != gversion.NormalizePackageName(packageName) || !identityMatches {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", "archive identity does not match repository index")
+	}
+	manifestHash, checksumsHash, err := packageMetadataHashesFromZip(zr)
+	if err != nil {
+		return domain.PackageArtifact{}, err
+	}
+	modes, err := store.PackageFileModesFromZip(zr, manifest)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
+	installedSize, err := packagePayloadSizeFromZip(zr)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	zipHasher := sha256.New()
+	if _, err := io.Copy(zipHasher, tmpFile); err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	rawFileHash := hex.EncodeToString(zipHasher.Sum(nil))
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmpFile.Name())
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), RawFileHash: rawFileHash, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 }
 
 func packagePayloadSizeFromZip(reader *zip.Reader) (int64, error) {

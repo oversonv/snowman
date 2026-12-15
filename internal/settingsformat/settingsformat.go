@@ -75,6 +75,12 @@ func NormalizeSettings(settings *domain.Settings) error {
 	for _, channel := range settings.Channels {
 		channel.Name = strings.TrimSpace(channel.Name)
 		channel.URL = strings.TrimSpace(channel.URL)
+		channel.Format = strings.TrimSpace(channel.Format)
+		switch channel.Format {
+		case "", "apt", "spkg":
+		default:
+			return apperrors.New("invalid_config", "channel format must be \"apt\" or \"spkg\"")
+		}
 		channel.Keyring = os.ExpandEnv(strings.TrimSpace(channel.Keyring))
 		if strings.HasPrefix(channel.Keyring, "~/") {
 			if home, err := os.UserHomeDir(); err == nil {
@@ -165,9 +171,13 @@ func EncodeSettingsTOML(settings domain.Settings) string {
 	} else {
 		out.WriteString("channels = [\n")
 		for _, channel := range settings.Channels {
-			fmt.Fprintf(&out, "  { name = %s, url = %s, distribution = %s, component = %s, architecture = %s, keyring = %s },\n",
+			formatPart := ""
+			if channel.Format != "" {
+				formatPart = ", format = " + toml.Quote(channel.Format)
+			}
+			fmt.Fprintf(&out, "  { name = %s, url = %s, distribution = %s, component = %s, architecture = %s, keyring = %s%s },\n",
 				toml.Quote(channel.Name), toml.Quote(channel.URL), toml.Quote(channel.Distribution),
-				toml.Quote(channel.Component), toml.Quote(channel.Architecture), toml.Quote(channel.Keyring))
+				toml.Quote(channel.Component), toml.Quote(channel.Architecture), toml.Quote(channel.Keyring), formatPart)
 		}
 		out.WriteString("]\n")
 	}
@@ -198,7 +208,7 @@ func ParseSettingsTOML(input string) (domain.Settings, error) {
 			if !ok {
 				return settings, fmt.Errorf("each channel must be a TOML table")
 			}
-			tomlWarnUnknownKeys(fields, "channel entry", "name", "url", "distribution", "component", "architecture", "keyring")
+			tomlWarnUnknownKeys(fields, "channel entry", "name", "url", "distribution", "component", "architecture", "keyring", "format")
 			name, nameOK := tomlString(fields, "name")
 			repoURL, urlOK := tomlString(fields, "url")
 			if !nameOK || !urlOK {
@@ -210,6 +220,7 @@ func ParseSettingsTOML(input string) (domain.Settings, error) {
 				"component":    &channel.Component,
 				"architecture": &channel.Architecture,
 				"keyring":      &channel.Keyring,
+				"format":       &channel.Format,
 			} {
 				if value, exists := fields[key]; exists {
 					text, ok := value.(string)
@@ -268,11 +279,28 @@ func DefaultSettings() domain.Settings {
 			prefix = "/data/data/com.termux/files/usr"
 		}
 		channels = append(channels, domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(), Keyring: filepath.Join(prefix, "share", "termux-keyring")})
+		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
 	case "linux":
 		arch := platform.DebianArchitecture()
 		channels = append(channels, domain.Channel{Name: "debian", URL: "https://deb.debian.org/debian", Distribution: "stable", Component: "main", Architecture: arch, Keyring: "/usr/share/keyrings/debian-archive-keyring.gpg"})
+		home, _ := os.UserHomeDir()
+		if home == "" {
+			home = os.Getenv("HOME")
+		}
+		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(home, ".local", "share", "snowman", "snowpkg.gpg")})
 	}
 	return domain.Settings{Channels: channels, Enabled: []string{}}
+}
+
+// DefaultSnowpkgChannel returns the default snowpkg channel from
+// DefaultSettings, if this platform has one.
+func DefaultSnowpkgChannel() (domain.Channel, bool) {
+	for _, channel := range DefaultSettings().Channels {
+		if channel.Format == "spkg" && strings.EqualFold(channel.Name, "snowpkg") {
+			return channel, true
+		}
+	}
+	return domain.Channel{}, false
 }
 
 // tomlWarnUnknownKeys reports unknown TOML keys and lets parsing continue

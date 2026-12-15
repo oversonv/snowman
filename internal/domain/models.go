@@ -10,6 +10,8 @@ type Channel struct {
 	Component    string `json:"component,omitempty"`
 	Architecture string `json:"architecture,omitempty"`
 	Keyring      string `json:"keyring,omitempty"`
+	// Format is "" (apt, default) or "spkg" (snowpkg JSON index).
+	Format string `json:"format,omitempty"`
 }
 
 // Settings holds the active channels and loaded profile target state.
@@ -117,6 +119,8 @@ type RepositoryVersion struct {
 	Description  string `json:"description,omitempty"`
 	Provides     string `json:"provides,omitempty"`
 	Debian       bool   `json:"debian,omitempty"`
+	// Format is "apt"/"spkg" (cache-only; not part of the store schema).
+	Format string `json:"format,omitempty"`
 }
 
 // ProvidedPackage records one provider of a virtual package name.

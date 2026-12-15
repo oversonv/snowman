@@ -139,7 +139,8 @@ func TestLegacyChannelsMigrationBootstrapsProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(settings.Channels) != 1 || settings.Channels[0].Name != "main" {
+	// SPKG migration may append the default snowpkg channel after "main".
+	if len(settings.Channels) < 1 || settings.Channels[0].Name != "main" {
 		t.Fatalf("legacy channel was not migrated: %#v", settings)
 	}
 	if _, err := os.Stat(paths.Settings); !os.IsNotExist(err) {
