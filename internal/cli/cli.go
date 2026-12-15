@@ -339,9 +339,10 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return reportError(ctx, appError("unknown_command", group))
 	}
 	command := group + " " + action
-	if logger := debugLoggerFromContext(ctx); logger != nil {
-		logger.printf("command selected: %s", command)
-	}
+	// NOTE: the debug sink is only opened further below (after syntax
+	// validation), so a "command selected" trace cannot be emitted
+	// here — debugLoggerFromContext(ctx) is always nil at this point
+	// in a normal --debug run. It is logged right after open instead.
 	definition, ok := cliDefinition(command)
 	if !ok {
 		return reportError(ctx, appError("unknown_subcommand", group+": "+action))
@@ -437,15 +438,16 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
 		} else {
 			started := time.Now()
-			ctx = context.WithValue(ctx, cliDebugLoggerKey{}, logger)
+			ctx = contextWithDebugLogger(ctx, logger)
 			defer func() {
-				logger.printf("command finished; exit_code=%d duration=%s", exitCode, time.Since(started).Round(time.Millisecond))
-				logger.printf("debug logging stopped")
+				logDebugEvent(ctx, "command_finished", "exit_code", exitCode, "duration", time.Since(started).Round(time.Millisecond))
+				logDebugEvent(ctx, "debug_stopped")
 				if closeErr := logger.close(); closeErr != nil {
 					reportWarning("Debug log could not be closed cleanly.")
 				}
 			}()
-			logger.printf("debug logging started; log=%s", path)
+			logDebugEvent(ctx, "debug_started", "log", path)
+			logDebugEvent(ctx, "command_selected", "command", command)
 		}
 	}
 	cliCtx := ctx

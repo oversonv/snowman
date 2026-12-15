@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/oversonv/snowman/internal/debuglog"
 )
 
 const debugLogMaxBytes int64 = 1 << 20
@@ -143,10 +145,25 @@ func (l *debugLog) close() error {
 	return closeErr
 }
 
+// printf is the single choke point for every debug line: the fully
+// formatted text is sanitized (URL credentials/query/fragment and
+// control characters stripped) and length-capped here, so no call
+// site can bypass sanitizeDebugText by formatting raw values itself.
 func (l *debugLog) printf(format string, args ...any) {
 	if l != nil && l.logger != nil {
-		l.logger.Printf(format, args...)
+		line := sanitizeDebugText(fmt.Sprintf(format, args...))
+		if len(line) > 4096 {
+			line = line[:4096] + "… [truncated]"
+		}
+		l.logger.Printf("%s", line)
 	}
+}
+
+// Debugf implements debuglog.Logger, giving lower layers (which cannot
+// import this package) access to the same sanitizing sink via the
+// context plumbing in internal/debuglog.
+func (l *debugLog) Debugf(format string, args ...any) {
+	l.printf(format, args...)
 }
 
 func (l *debugLog) Write(data []byte) (int, error) {
@@ -311,10 +328,29 @@ func errorsUnwrap(err error) error {
 
 type cliDebugLoggerKey struct{}
 
+// contextWithDebugLogger carries logger in ctx under both the shared
+// debuglog key (readable by app/transaction/apt) and the legacy
+// cli-private key (still read by debugLoggerFromContext fallbacks and
+// cli_context_test.go).
+func contextWithDebugLogger(ctx context.Context, logger *debugLog) context.Context {
+	ctx = debuglog.WithLogger(ctx, logger)
+	return context.WithValue(ctx, cliDebugLoggerKey{}, logger)
+}
+
 func debugLoggerFromContext(ctx context.Context) *debugLog {
 	if ctx == nil {
 		return nil
 	}
+	if logger, ok := debuglog.FromContext(ctx).(*debugLog); ok && logger != nil {
+		return logger
+	}
 	logger, _ := ctx.Value(cliDebugLoggerKey{}).(*debugLog)
 	return logger
+}
+
+// logDebugEvent emits one structured line via the shared helper:
+// "event=<name> k=v ...". It is a no-op when ctx carries no logger
+// (debug off), and the sink sanitizes the formatted line.
+func logDebugEvent(ctx context.Context, name string, fields ...any) {
+	debuglog.Event(ctx, name, fields...)
 }

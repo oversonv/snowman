@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/oversonv/snowman/internal/debuglog"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -469,6 +470,12 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 	fail := func(cause error) error {
 		rollbackErr := Rollback(paths, journal, hooks)
 		if rollbackErr != nil {
+			// Debug trace (rare/catastrophic only): both the mutation and
+			// its rollback failed, leaving on-disk state unknown. Without
+			// this line a "rollback failed" report shows only the final
+			// error chain with no explicit marker that manual recovery
+			// may be required.
+			debuglog.Event(ctx, "transaction_rollback_failed", "cause", cause, "rollback_err", rollbackErr)
 			return fmt.Errorf("%w; rollback failed: %w", cause, rollbackErr)
 		}
 		return cause
@@ -615,6 +622,12 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 	if err := platform.AtomicWriteJSONWithin(paths.Set, paths.Transaction, journal); err != nil {
 		return fail(err)
 	}
+	// Debug trace: point of no return. Post-commit cleanup failures
+	// below return raw errors indistinguishable at the CLI from
+	// pre-commit failures; if this marker is the last transaction
+	// event in debug.log, the failure happened during cleanup of an
+	// already-committed transaction (recoverable by rerunning).
+	debuglog.Event(ctx, "transaction_committed")
 	if err := checkpoint("committed_journal"); err != nil {
 		return err
 	}
