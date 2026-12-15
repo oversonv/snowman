@@ -412,11 +412,22 @@ func channelHeading(channel string) string {
 
 func renderPackageInfo(info PackageInfo) {
 	colored := uvColorsEnabled()
+	// Help palette, no bold anywhere: blue labels (34), regular
+	// white/gray values (37), list items indented two spaces.
 	printField := func(label, value string) {
 		if value == "" {
 			return
 		}
-		fmt.Printf("%s %s\n", styleUsage(fmt.Sprintf("%-14s", label+":"), colorUsageBlueBold, colored), styleUsage(value, colorUsageWhiteBold, colored))
+		fmt.Printf("%s %s\n", styleUsage(fmt.Sprintf("%-14s", label+":"), colorUsageHeading, colored), styleUsage(value, colorUsageGray, colored))
+	}
+	printList := func(label string, items []string) {
+		if len(items) == 0 {
+			return
+		}
+		fmt.Println(styleUsage(label+":", colorUsageHeading, colored))
+		for _, item := range items {
+			fmt.Printf("  %s\n", styleUsage(item, colorUsageGray, colored))
+		}
 	}
 	printField("Package", info.Name)
 	printField("Version", info.Version)
@@ -430,18 +441,32 @@ func renderPackageInfo(info PackageInfo) {
 	} else {
 		printField("Status", "available")
 	}
-	printField("Depends", info.Dependencies)
-	if len(info.HostDependencies) > 0 {
-		printField("Host deps", strings.Join(info.HostDependencies, ", "))
+	if info.Dependencies != "" {
+		deps := []string{}
+		for _, dep := range strings.Split(info.Dependencies, ",") {
+			if dep = strings.TrimSpace(dep); dep != "" {
+				deps = append(deps, dep)
+			}
+		}
+		printList("Dependencies", deps)
 	}
-	printField("Provides", info.Provides)
-	if len(info.AvailableVersions) > 0 {
-		printField("Versions", strings.Join(info.AvailableVersions, ", "))
+	printList("Host dependencies", info.HostDependencies)
+	if info.Provides != "" {
+		provides := []string{}
+		for _, p := range strings.Split(info.Provides, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				provides = append(provides, p)
+			}
+		}
+		printList("Provides", provides)
 	}
+	printList("Versions", info.AvailableVersions)
 	if info.Description != "" {
-		fmt.Printf("%s\n", styleUsage("Description:", colorUsageBlueBold, colored))
+		fmt.Println(styleUsage("Description:", colorUsageHeading, colored))
 		for _, line := range strings.Split(info.Description, "\n") {
-			fmt.Printf("  %s\n", styleUsage(strings.TrimSpace(line), colorUsageLightGray, colored))
+			if line = strings.TrimSpace(line); line != "" {
+				fmt.Printf("  %s\n", styleUsage(line, colorUsageGray, colored))
+			}
 		}
 	}
 }
