@@ -112,7 +112,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				renderPackageChangesTo(&result, packages, time.Since(installStarted))
 			}
 			if len(planSummary.HostDependencies) > 0 {
-				fmt.Fprintf(&result, "%s %s\n", uvAccent("Dependencies provided by host:"), uvText(strings.Join(planSummary.HostDependencies, ", ")))
+				fmt.Fprintf(&result, "%s %s\n", uvAccent("Dependencies provided by host:"), strings.Join(planSummary.HostDependencies, ", "))
 			}
 			if options.dryRun {
 				fmt.Fprintln(&result, uvDim("[dry-run] No changes were made."))
@@ -121,7 +121,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		} else {
 			renderResolved(planSummary.ResolvedCount, resolutionElapsed)
 			if len(planSummary.HostDependencies) > 0 {
-				fmt.Printf("%s %s\n", uvAccent("Dependencies provided by host:"), uvText(strings.Join(planSummary.HostDependencies, ", ")))
+				fmt.Printf("%s %s\n", uvAccent("Dependencies provided by host:"), strings.Join(planSummary.HostDependencies, ", "))
 			}
 			if len(packages) == 0 {
 				renderInstallNoop(planSummary)
@@ -190,7 +190,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
 				if targetProfile, profileErr := config.LoadEnvironmentSettingsWithOptions(paths, profile, options.dryRun); profileErr == nil {
 					if why, whyErr := app.InspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
-						fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), uvText(strings.Join(why.DeclaredBy, ", ")))
+						fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), strings.Join(why.DeclaredBy, ", "))
 					}
 				}
 			} else {

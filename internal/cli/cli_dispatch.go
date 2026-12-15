@@ -43,9 +43,9 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 			fmt.Println(uvDim("No package channels are configured."))
 		}
 		for _, entry := range settings.Channels {
-			fmt.Printf("%s  %s\n", uvAccent(entry.Name), uvText(entry.URL))
+			fmt.Printf("%s  %s\n", uvAccent(entry.Name), entry.URL)
 			if entry.Keyring != "" {
-				fmt.Printf("  %s %s\n", uvDim("Keyring"), uvText(entry.Keyring))
+				fmt.Printf("  %s %s\n", uvDim("Keyring"), entry.Keyring)
 			}
 		}
 	case "channel fetch":
@@ -328,13 +328,13 @@ func renderProfileGeneration(generation ProfileGeneration, current bool) {
 		marker = " (current)"
 	}
 	fmt.Printf("%s %s%s\n", uvAccent("Generation:"), uvBold(generation.ID), uvAccent(marker))
-	fmt.Printf("%s %s\n", uvDim("Created:"), uvText(generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST")))
+	fmt.Printf("%s %s\n", uvDim("Created:"), generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST"))
 	fmt.Printf("%s\n", uvDim("Enabled:"))
 	if len(generation.Enabled) == 0 {
 		fmt.Printf("  %s\n", uvDim("(none)"))
 	}
 	for _, name := range generation.Enabled {
-		fmt.Printf("  %s\n", uvText(name))
+		fmt.Printf("  %s\n", name)
 	}
 	fmt.Printf("%s\n", uvDim("Closure:"))
 	printSortedGenerationMap(generation.Closure)
@@ -353,7 +353,7 @@ func printSortedGenerationMap(values map[string]string) {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		fmt.Printf("  %s -> %s\n", uvText(name), uvText(values[name]))
+		fmt.Printf("  %s -> %s\n", name, values[name])
 	}
 }
 

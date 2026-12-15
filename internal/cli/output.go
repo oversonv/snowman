@@ -62,7 +62,6 @@ func terminalColorsEnabled(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func uvText(value string) string   { return value }
 func uvAccent(value string) string { return styleUsage(value, colorUsageBlue, uvColorsEnabled()) }
 func uvBold(value string) string   { return styleUsage(value, colorUsageWhiteBold, uvColorsEnabled()) }
 
@@ -248,7 +247,7 @@ func renderEnvironmentUpdateResultTo(writer io.Writer, plan app.EnvUpdatePlan, e
 		profileLabel = "profile " + plan.Profile
 	}
 	if plan.TargetCount == 0 {
-		fmt.Fprintf(writer, "%s %s in %s.\n", uvDim("No enabled packages from channel"), uvBold(plan.Channel), uvText(profileLabel))
+		fmt.Fprintf(writer, "%s %s in %s.\n", uvDim("No enabled packages from channel"), uvBold(plan.Channel), profileLabel)
 	} else if len(plan.Changes) > 0 {
 		renderPackageChangesTo(writer, plan.Changes, elapsed)
 	} else if len(plan.Frozen) > 0 || len(plan.Unavailable) > 0 {
@@ -284,7 +283,7 @@ func renderPackageListing(lines []string) {
 	for _, line := range lines {
 		parts := strings.SplitN(line, "#", 2)
 		if len(parts) != 2 {
-			fmt.Println(uvText(line))
+			fmt.Println(line)
 			continue
 		}
 		name := parts[0]
@@ -307,19 +306,19 @@ func renderChannelFetch(entry Channel, status ChannelStatus) {
 		finalURL = entry.URL
 	}
 	fmt.Printf("%s %s\n", uvDim("Channel"), uvBold(entry.Name))
-	fmt.Printf("%s %s\n", uvDim("URL"), uvText(entry.URL))
+	fmt.Printf("%s %s\n", uvDim("URL"), entry.URL)
 	statusCode := fmt.Sprintf("%d", status.Status)
 	if status.Status >= 200 && status.Status < 400 {
 		statusCode = uvStatusLabel(statusCode)
 	} else {
 		statusCode = uvErrorLabel(statusCode)
 	}
-	fmt.Printf("%s %s %s\n", uvDim("Status"), statusCode, uvText(status.Reason))
-	fmt.Printf("%s %s\n", uvDim("Type"), uvText(status.ContentType))
+	fmt.Printf("%s %s %s\n", uvDim("Status"), statusCode, status.Reason)
+	fmt.Printf("%s %s\n", uvDim("Type"), status.ContentType)
 	fmt.Printf("%s %s\n", uvDim("Packages"), uvBold(fmt.Sprintf("%d", status.PackageCount)))
-	fmt.Printf("%s %s\n", uvDim("Fetched in"), uvText(formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond)))
+	fmt.Printf("%s %s\n", uvDim("Fetched in"), formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond))
 	if finalURL != entry.URL {
-		fmt.Printf("%s %s\n", uvDim("Final URL"), uvText(finalURL))
+		fmt.Printf("%s %s\n", uvDim("Final URL"), finalURL)
 	}
 }
 
@@ -584,9 +583,9 @@ func renderDoctorReport(report app.DoctorReport) int {
 			tag = failTag
 		}
 		if item.Detail != "" {
-			fmt.Printf("%s %s (%s)\n", tag, uvText(item.Label), styleUsage(item.Detail, colorUsageLightGray, colored))
+			fmt.Printf("%s %s (%s)\n", tag, item.Label, styleUsage(item.Detail, colorUsageLightGray, colored))
 		} else {
-			fmt.Printf("%s %s\n", tag, uvText(item.Label))
+			fmt.Printf("%s %s\n", tag, item.Label)
 		}
 	}
 	if report.Failures > 0 {

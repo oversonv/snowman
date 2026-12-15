@@ -332,8 +332,11 @@ func TestEnvUpdateAliasIsRegistered(t *testing.T) {
 		t.Fatalf("profile selector was not parsed independently from the env command: args=%#v profile=%q handled=%v err=%v", options.positional, options.profile, options.handled, err)
 	}
 	for _, short := range []string{"i", "r", "u", "l", "s", "f", "uf", "lf"} {
-		if got := canonicalEnvAction(short); got != short {
-			t.Errorf("short env alias %q must not resolve, got %q", short, got)
+		// Short one/two-letter env aliases were removed: only full action
+		// words are accepted, so parsing must leave the token unchanged.
+		opts, err := parseArguments([]string{"env", short})
+		if err != nil || len(opts.positional) != 2 || opts.positional[1] != short {
+			t.Errorf("short env alias %q must not resolve at parse level, positional=%q err=%v", short, opts.positional, err)
 		}
 		if _, ok := topLevelEnvShortcuts[short]; ok {
 			t.Errorf("short env alias %q must not be registered as a top-level shortcut", short)

@@ -325,9 +325,6 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if !isKnownCLIGroup(group) {
 		return reportError(ctx, appError("unknown_command", group))
 	}
-	if group == "env" {
-		action = canonicalEnvAction(action)
-	}
 	command := group + " " + action
 	if logger := debugLoggerFromContext(ctx); logger != nil {
 		logger.printf("command selected: %s", command)
@@ -505,12 +502,6 @@ func isKnownCLIGroup(group string) bool {
 		}
 	}
 	return false
-}
-
-func canonicalEnvAction(action string) string {
-	// Short one/two-letter env aliases (i, r, u, l, s, f, uf, lf) were
-	// removed: only full action words are accepted.
-	return action
 }
 
 func profileDisplayName(name string) string {
