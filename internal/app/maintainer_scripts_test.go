@@ -67,6 +67,8 @@ func TestMaintainerScriptsAreNotExecutedDuringInstall(t *testing.T) {
 			}
 			if tc.fileBacked {
 				artifact.RawPath = rawPathTestTemp(t, buf.Bytes())
+				rawSum := sha256.Sum256(buf.Bytes())
+				artifact.RawFileHash = hex.EncodeToString(rawSum[:])
 			} else {
 				artifact.Raw = buf.Bytes()
 			}
