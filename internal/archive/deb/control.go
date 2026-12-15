@@ -72,15 +72,6 @@ func SplitControlParagraphs(raw string) []string {
 	return paragraphs
 }
 
-// ReadDebControlTar extracts the control file from a decompressed control.tar.
-// Maintainer scripts are intentionally not returned by this compatibility
-// helper; callers that need to report skipped hooks should use
-// ReadDebControlTarMetadata.
-func ReadDebControlTar(raw []byte) ([]byte, error) {
-	control, _, _, err := ReadDebControlTarMetadata(raw)
-	return control, err
-}
-
 // ReadDebControlTarMetadata extracts the Debian control file and returns the
 // names of maintainer scripts/triggers found beside it. Snowman records these
 // names for user visibility but never executes package-provided scripts:

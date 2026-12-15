@@ -147,9 +147,17 @@ func testDebControl(t *testing.T, raw []byte) []byte {
 			if err != nil {
 				t.Fatal(err)
 			}
-			control, err := deb.ReadDebControlTar(decoded)
+			control, maintainerContents, maintainerScripts, err := deb.ReadDebControlTarMetadata(decoded)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(maintainerContents) != len(maintainerScripts) {
+				t.Fatalf("maintainer contents = %v, want keys matching scripts %v", maintainerContents, maintainerScripts)
+			}
+			for _, script := range maintainerScripts {
+				if _, ok := maintainerContents[script]; !ok {
+					t.Fatalf("maintainer script %q missing from contents %v", script, maintainerContents)
+				}
 			}
 			return control
 		}
