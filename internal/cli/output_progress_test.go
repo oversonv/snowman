@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/oversonv/snowman/internal/app"
 )
 
 func TestProgressInstallLabel(t *testing.T) {
@@ -144,6 +146,118 @@ func TestProgressFrameRedrawsOnOneTerminalLine(t *testing.T) {
 	}
 	if strings.ContainsRune(frame, '\n') || strings.Contains(frame, "\033[1A") {
 		t.Fatalf("frame uses a line break or cursor-up movement: %q", frame)
+	}
+}
+
+// countingWriter records each Write call separately so tests can assert
+// exact frame-write counts (PERF-12) without any wall-clock timing.
+type countingWriter struct {
+	writes int
+	bytes  int
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.writes++
+	w.bytes += len(p)
+	return len(p), nil
+}
+
+func newProgressForTest(out *countingWriter) *operationProgress {
+	return &operationProgress{
+		label:     "Install",
+		started:   time.Now(),
+		snow:      newSnowField(),
+		downloads: map[string]*downloadEntryState{},
+		out:       out,
+	}
+}
+
+// PERF-12 harness: N identical frames (the common ticker case between
+// spinner/snow/download-byte changes) must produce exactly one terminal
+// write; a changed frame produces exactly one more. Deterministic: frames
+// are supplied directly, no ticker or sleep involved.
+func TestProgressDrawCoalescesIdenticalFrames(t *testing.T) {
+	w := &countingWriter{}
+	p := newProgressForTest(w)
+	lines := []string{"⠋ Snowflake Build", "⠋ Preparing packages... (0/1)"}
+	written := 0
+	for i := 0; i < 20; i++ {
+		if p.drawLinesLocked(lines) {
+			written++
+		}
+	}
+	if written != 1 || w.writes != 1 {
+		t.Fatalf("20 identical frames: written=%d writes=%d, want 1/1", written, w.writes)
+	}
+	changed := []string{"⠙ Snowflake Build", "⠙ Preparing packages... (0/1)"}
+	if !p.drawLinesLocked(changed) {
+		t.Fatalf("changed frame was coalesced away")
+	}
+	if p.drawLinesLocked(changed) {
+		t.Fatalf("repeat of changed frame was rewritten")
+	}
+	if w.writes != 2 {
+		t.Fatalf("writes = %d, want 2", w.writes)
+	}
+	// After clearDrawnLocked (pause/resume), the same frame must redraw.
+	p.mu.Lock() // clearDrawnLocked is called with mu held by its callers
+	_ = p.clearDrawnLocked()
+	p.mu.Unlock()
+	if !p.drawLinesLocked(changed) {
+		t.Fatalf("frame after clearDrawnLocked was coalesced away")
+	}
+	if w.writes != 3 {
+		t.Fatalf("writes after redraw = %d, want 3", w.writes)
+	}
+}
+
+// PERF-12: simulated stalled download — repeated unchanged byte callbacks
+// are no-ops, and the preparing phase transition renders immediately
+// without waiting for a ticker tick.
+func TestProgressPhaseTransitionRendersImmediately(t *testing.T) {
+	w := &countingWriter{}
+	p := newProgressForTest(w)
+	p.startPreparing([]app.DownloadProgressItem{{Name: "httpx", Total: 70 * 1024}})
+	if w.writes == 0 {
+		t.Fatalf("startPreparing did not render a frame immediately")
+	}
+	before := w.writes
+	for i := 0; i < 50; i++ {
+		p.updateDownload("httpx", 0, 70*1024) // unchanged done/total
+	}
+	if got := p.downloads["httpx"].done; got != 0 {
+		t.Fatalf("done = %d, want 0", got)
+	}
+	p.updateDownload("httpx", 35*1024, 70*1024)
+	if got := p.downloads["httpx"].done; got != 35*1024 {
+		t.Fatalf("done = %d, want %d", got, 35*1024)
+	}
+	if w.writes != before {
+		t.Fatalf("byte callbacks rendered synchronously: writes %d -> %d, want ticker-only", before, w.writes)
+	}
+	p.startInstalling("Installing", 1)
+	if w.writes <= before {
+		t.Fatalf("startInstalling did not render a frame immediately")
+	}
+}
+
+// PERF-12: terminal width is cached for progressWidthCacheTTL instead of
+// ioctl-ing every tick; expiry re-queries.
+func TestProgressTerminalWidthCached(t *testing.T) {
+	p := newProgressForTest(&countingWriter{})
+	p.termWidthCache = 123
+	p.termWidthAt = time.Now()
+	if got := p.terminalWidthLocked(); got != 123 {
+		t.Fatalf("cached width = %d, want 123", got)
+	}
+	p.termWidthAt = time.Now().Add(-progressWidthCacheTTL - time.Second)
+	before := p.termWidthAt
+	_ = p.terminalWidthLocked()
+	if !p.termWidthAt.After(before) {
+		t.Fatalf("stale width was not refreshed: at=%v before=%v", p.termWidthAt, before)
+	}
+	if p.termWidthCache <= 0 {
+		t.Fatalf("refreshed width = %d, want > 0", p.termWidthCache)
 	}
 }
 
