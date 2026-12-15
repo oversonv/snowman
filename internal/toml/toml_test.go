@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseSnowmanTOMLForms(t *testing.T) {
@@ -155,5 +156,77 @@ func TestParseRejectsDuplicateAndInvalidFields(t *testing.T) {
 		if _, err := Parse(input); err == nil {
 			t.Errorf("Parse(%q) unexpectedly succeeded", input)
 		}
+	}
+}
+
+func TestParseDottedKeysAndNestedHeaders(t *testing.T) {
+	doc, err := Parse("profile.enabled = [\"demo#1.0\"]\ninline = { c.d = 2 }\n[a.b]\nx = 1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, ok := doc["profile"].(map[string]any)
+	if !ok || !reflect.DeepEqual(profile["enabled"], []any{"demo#1.0"}) {
+		t.Fatalf("dotted profile = %#v", doc["profile"])
+	}
+	b, ok := doc["a"].(map[string]any)["b"].(map[string]any)
+	if !ok || b["x"] != int64(1) {
+		t.Fatalf("[a.b] table = %#v", doc["a"])
+	}
+	inline := doc["inline"].(map[string]any)
+	if got, ok := inline["c"].(map[string]any)["d"]; !ok || got != int64(2) {
+		t.Fatalf("dotted inline key = %#v", inline)
+	}
+}
+
+func TestParseSubtableOfArrayOfTables(t *testing.T) {
+	doc, err := Parse("[[arr]]\nname = \"one\"\n[arr.meta]\nrank = 1\n[[arr]]\nname = \"two\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := doc["arr"].([]any)
+	first := entries[0].(map[string]any)
+	meta, ok := first["meta"].(map[string]any)
+	if !ok || meta["rank"] != int64(1) {
+		t.Fatalf("subtable of first array element = %#v", first)
+	}
+	if second := entries[1].(map[string]any); second["name"] != "two" {
+		t.Fatalf("second array element = %#v", second)
+	}
+}
+
+func TestParseRejectsDottedKeyConflicts(t *testing.T) {
+	for _, input := range []string{
+		"a = 1\na.b = 2\n",
+		"a.b = 1\na.b = 2\n",
+		"x = { a = 1, a.b = 2 }\n",
+	} {
+		if _, err := Parse(input); err == nil {
+			t.Errorf("Parse(%q) unexpectedly succeeded", input)
+		}
+	}
+}
+
+func TestParseDatetimeBareValues(t *testing.T) {
+	doc, err := Parse("stamp = 1979-05-27T07:32:00Z\nday = 1979-05-27\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp, ok := doc["stamp"].(time.Time)
+	if !ok || stamp.Year() != 1979 || stamp.Month() != time.May || stamp.Day() != 27 {
+		t.Fatalf("datetime = %#v (%T)", doc["stamp"], doc["stamp"])
+	}
+	if _, ok := doc["day"].(time.Time); !ok {
+		t.Fatalf("date = %#v (%T)", doc["day"], doc["day"])
+	}
+}
+
+// Documented subset limitations (INT-13): quoted keys and multiline
+// strings are rejected with an error naming the construct.
+func TestParseRejectsDocumentedLimitations(t *testing.T) {
+	if _, err := Parse("\"a b\" = 1\n"); err == nil || !strings.Contains(err.Error(), "unsupported quoted TOML key") {
+		t.Errorf("quoted key error = %v, want unsupported-quoted-key error", err)
+	}
+	if _, err := Parse("x = \"\"\"hi\nthere\"\"\"\n"); err == nil {
+		t.Error("multiline string unexpectedly succeeded")
 	}
 }

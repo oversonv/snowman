@@ -164,3 +164,70 @@ func TestLoadSettingsReadOnlyWarnsLegacyChannelDroppedByMerge(t *testing.T) {
 		t.Fatalf("missing warning for legacy channel dropped by merge: %q", warning)
 	}
 }
+
+// INT-13: a profile/settings file with a key from a newer snowman must
+// load (read-only path included) with a warning, not a fatal error.
+func TestLoadSettingsReadOnlyWarnsUnknownProfileKey(t *testing.T) {
+	paths := duplicateTestPaths(t)
+	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo", Distribution: "stable", Component: "main", Architecture: "amd64"}}
+	if err := WriteChannels(paths.Channels, channels); err != nil {
+		t.Fatal(err)
+	}
+	profilePath, err := ProfilePath(paths, "default.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "[profile]\nenabled = [\"demo#1.0\"]\nfuture_option = true\n"
+	if err := os.WriteFile(profilePath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var loaded domain.Settings
+	warning, err := captureStderr(t, func() error {
+		var loadErr error
+		loaded, loadErr = LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only load with unknown profile key: %v", err)
+	}
+	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "demo#1.0" {
+		t.Fatalf("enabled should survive unknown key: %#v", loaded.Enabled)
+	}
+	if !strings.Contains(warning, "unknown TOML field") || !strings.Contains(warning, "future_option") {
+		t.Fatalf("missing unknown-key warning: %q", warning)
+	}
+}
+
+func TestLoadSettingsReadOnlyWarnsUnknownLegacySettingsKey(t *testing.T) {
+	paths := duplicateTestPaths(t)
+	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo", Distribution: "stable", Component: "main", Architecture: "amd64"}}
+	if err := WriteChannels(paths.Channels, channels); err != nil {
+		t.Fatal(err)
+	}
+	legacy := "channels = []\nenabled = []\nfuture_opt = \"x\"\n"
+	if err := os.WriteFile(paths.Settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	profilePath, err := ProfilePath(paths, "default.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profilePath, []byte(settingsformat.EncodeProfileTOML([]string{})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var loaded domain.Settings
+	warning, err := captureStderr(t, func() error {
+		var loadErr error
+		loaded, loadErr = LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only load with unknown legacy settings key: %v", err)
+	}
+	if len(loaded.Channels) != 1 {
+		t.Fatalf("channels should survive unknown legacy key: %#v", loaded.Channels)
+	}
+	if !strings.Contains(warning, "unknown TOML field") || !strings.Contains(warning, "future_opt") {
+		t.Fatalf("missing unknown-key warning: %q", warning)
+	}
+}

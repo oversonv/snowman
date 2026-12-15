@@ -1,13 +1,21 @@
 // Package toml implements the TOML value and table subset used by Snowman.
 // It intentionally has no third-party dependencies. Supported values are
-// strings, booleans, numbers, arrays, and inline tables; documents may contain
-// ordinary tables and array-of-table declarations.
+// strings (basic and literal, single-line), booleans, numbers, datetimes,
+// arrays, and inline tables; documents may contain ordinary tables,
+// array-of-table declarations, and dotted bare keys/headers (a.b, [a.b]).
+//
+// Documented limitations (INT-13): multiline (triple-quoted) strings
+// and quoted keys ("a b" = ...) are not supported and fail with a parse
+// error naming the construct. No snowman-generated file uses them; if a
+// future schema needs free-text values, add multiline support then rather
+// than speculatively widening this line-oriented parser.
 package toml
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -40,11 +48,17 @@ func Parse(input string) (map[string]any, error) {
 					return nil, atLine(lineNumber, "malformed array-table header")
 				}
 				name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "[["), "]]"))
-				if !validKey(name) {
+				segments, segmentsOK := splitKey(name)
+				if !segmentsOK {
 					return nil, atLine(lineNumber, "unsupported array-table name %q", name)
 				}
+				parent, err := descendTable(root, segments, true)
+				if err != nil {
+					return nil, atLine(lineNumber, "%v", err)
+				}
+				leaf := segments[len(segments)-1]
 				var entries []any
-				if existing, ok := root[name]; ok {
+				if existing, ok := parent[leaf]; ok {
 					var valid bool
 					entries, valid = existing.([]any)
 					if !valid || len(entries) == 0 {
@@ -52,7 +66,7 @@ func Parse(input string) (map[string]any, error) {
 					}
 				}
 				table := make(map[string]any)
-				root[name] = append(entries, table)
+				parent[leaf] = append(entries, table)
 				current = table
 				inTable = true
 				continue
@@ -61,14 +75,20 @@ func Parse(input string) (map[string]any, error) {
 				return nil, atLine(lineNumber, "malformed table header")
 			}
 			name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"))
-			if !validKey(name) {
+			segments, segmentsOK := splitKey(name)
+			if !segmentsOK {
 				return nil, atLine(lineNumber, "unsupported table name %q", name)
 			}
-			if _, exists := root[name]; exists {
+			parent, err := descendTable(root, segments, true)
+			if err != nil {
+				return nil, atLine(lineNumber, "%v", err)
+			}
+			leaf := segments[len(segments)-1]
+			if _, exists := parent[leaf]; exists {
 				return nil, atLine(lineNumber, "table %q is declared more than once", name)
 			}
 			table := make(map[string]any)
-			root[name] = table
+			parent[leaf] = table
 			current = table
 			inTable = false
 			continue
@@ -86,31 +106,88 @@ func Parse(input string) (map[string]any, error) {
 			}
 		}
 		key, rawValue, ok := splitAssignment(statement)
-		if !ok || !validKey(key) {
+		segments, segmentsOK := splitKey(key)
+		if !ok || !segmentsOK {
+			if strings.ContainsAny(key, "\"'") {
+				return nil, atLine(lineNumber, "unsupported quoted TOML key %q; use bare keys", key)
+			}
 			return nil, atLine(lineNumber, "expected key = value")
 		}
 		// Snowman's historic channels format treats enabled/channels declarations
 		// following [[channels]] blocks as document-level settings. Preserve that
 		// compatibility convention rather than attaching those keys to the last
 		// channel table.
-		if inTable && (key == "enabled" || key == "channels") {
+		if inTable && len(segments) == 1 && (segments[0] == "enabled" || segments[0] == "channels") {
 			current = root
 			inTable = false
 		}
-		if _, exists := current[key]; exists {
+		parent, err := descendTable(current, segments, false)
+		if err != nil {
+			return nil, atLine(lineNumber, "%v", err)
+		}
+		leaf := segments[len(segments)-1]
+		if _, exists := parent[leaf]; exists {
 			return nil, atLine(lineNumber, "duplicate key %q", key)
 		}
 		value, err := parseValue(rawValue)
 		if err != nil {
 			return nil, atLine(lineNumber, "%v", err)
 		}
-		current[key] = value
+		parent[leaf] = value
 	}
 	return root, nil
 }
 
 func atLine(line int, format string, args ...any) error {
 	return fmt.Errorf("TOML line %d: %s", line, fmt.Sprintf(format, args...))
+}
+
+// splitKey splits a bare or dotted-bare key (a, a.b.c) into segments.
+// Quoted segments are not supported (see package comment).
+func splitKey(key string) ([]string, bool) {
+	parts := strings.Split(key, ".")
+	for i, part := range parts {
+		parts[i] = strings.TrimSpace(part)
+		if !validKey(parts[i]) {
+			return nil, false
+		}
+	}
+	return parts, true
+}
+
+// descendTable walks all but the last segment of segments from root,
+// creating intermediate tables as needed, and returns the parent table
+// for the leaf segment. When allowArrayOfTables is set (table headers),
+// an intermediate array-of-tables descends into its last element, per
+// TOML semantics for subtables of [[array]] elements; dotted assignments
+// pass false so they cannot silently mutate an array value.
+func descendTable(root map[string]any, segments []string, allowArrayOfTables bool) (map[string]any, error) {
+	current := root
+	for _, segment := range segments[:len(segments)-1] {
+		existing, ok := current[segment]
+		if !ok {
+			table := make(map[string]any)
+			current[segment] = table
+			current = table
+			continue
+		}
+		switch value := existing.(type) {
+		case map[string]any:
+			current = value
+		case []any:
+			if !allowArrayOfTables || len(value) == 0 {
+				return nil, fmt.Errorf("key %q conflicts with an existing non-table value", segment)
+			}
+			last, ok := value[len(value)-1].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("key %q conflicts with an existing non-table value", segment)
+			}
+			current = last
+		default:
+			return nil, fmt.Errorf("key %q conflicts with an existing non-table value", segment)
+		}
+	}
+	return current, nil
 }
 
 func validKey(key string) bool {
@@ -369,18 +446,24 @@ func (p *valueParser) inlineTable(depth int) (map[string]any, error) {
 			return nil, fmt.Errorf("expected key = value in TOML inline table")
 		}
 		key := strings.TrimSpace(string(p.runes[start:p.pos]))
-		if !validKey(key) {
+		segments, segmentsOK := splitKey(key)
+		if !segmentsOK {
 			return nil, fmt.Errorf("invalid TOML inline-table key %q", key)
 		}
 		p.pos++
-		if _, exists := values[key]; exists {
+		parent, err := descendTable(values, segments, false)
+		if err != nil {
+			return nil, err
+		}
+		leaf := segments[len(segments)-1]
+		if _, exists := parent[leaf]; exists {
 			return nil, fmt.Errorf("duplicate TOML inline-table key %q", key)
 		}
 		value, err := p.value(depth)
 		if err != nil {
 			return nil, err
 		}
-		values[key] = value
+		parent[leaf] = value
 		p.space()
 		if p.take('}') {
 			return values, nil
@@ -414,6 +497,22 @@ func (p *valueParser) bareValue() (any, error) {
 	}
 	if number, err := strconv.ParseFloat(strings.ReplaceAll(token, "_", ""), 64); err == nil {
 		return number, nil
+	}
+	// Datetimes appear in hand-written/foreign files as metadata values
+	// (e.g. a future `updated = ...` key). Parse them to time.Time so a
+	// known string field still rejects them by type, while unknown keys
+	// carrying them can be warned about and ignored by the caller.
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+		"15:04:05.999999999",
+		"15:04:05",
+	} {
+		if when, err := time.Parse(layout, token); err == nil {
+			return when, nil
+		}
 	}
 	return nil, fmt.Errorf("unsupported or invalid bare TOML value %q", token)
 }

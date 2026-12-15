@@ -123,9 +123,7 @@ func ParseSettingsTOML(input string) (domain.Settings, error) {
 	if err != nil {
 		return settings, err
 	}
-	if err := tomlRejectUnknownKeys(doc, "channels", "enabled"); err != nil {
-		return settings, err
-	}
+	tomlWarnUnknownKeys(doc, "settings document", "channels", "enabled")
 	if rawChannels, exists := doc["channels"]; exists {
 		entries, ok := rawChannels.([]any)
 		if !ok {
@@ -136,9 +134,7 @@ func ParseSettingsTOML(input string) (domain.Settings, error) {
 			if !ok {
 				return settings, fmt.Errorf("each channel must be a TOML table")
 			}
-			if err := tomlRejectUnknownKeys(fields, "name", "url", "distribution", "component", "architecture", "keyring"); err != nil {
-				return settings, err
-			}
+			tomlWarnUnknownKeys(fields, "channel entry", "name", "url", "distribution", "component", "architecture", "keyring")
 			name, nameOK := tomlString(fields, "name")
 			repoURL, urlOK := tomlString(fields, "url")
 			if !nameOK || !urlOK {
@@ -179,16 +175,12 @@ func ParseProfileTOML(input string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tomlRejectUnknownKeys(doc, "profile"); err != nil {
-		return nil, err
-	}
+	tomlWarnUnknownKeys(doc, "profile document", "profile")
 	profile, ok := doc["profile"].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("profile.enabled must be a TOML array")
 	}
-	if err := tomlRejectUnknownKeys(profile, "enabled"); err != nil {
-		return nil, err
-	}
+	tomlWarnUnknownKeys(profile, "[profile] table", "enabled")
 	enabled, ok := tomlStringArray(profile["enabled"])
 	if !ok {
 		return nil, fmt.Errorf("profile.enabled must be a TOML array")
@@ -219,17 +211,34 @@ func DefaultSettings() domain.Settings {
 	return domain.Settings{Channels: channels, Enabled: []string{}}
 }
 
-func tomlRejectUnknownKeys(values map[string]any, allowed ...string) error {
+// tomlWarnUnknownKeys reports unknown TOML keys and lets parsing continue
+// without them (INT-13). Settings and profile files are hand-edited and
+// copied between installs, so a file written by a newer snowman (new key)
+// must not brick an older binary on every command, including read-only
+// ones; a typo'd key is still surfaced by name. This deliberately differs
+// from store.json (INT-08), which is machine-owned, schema-versioned
+// database state where rejecting unknown fields prevents silent data loss
+// on downgrade; here the warning is the guard, and the key is dropped when
+// this binary rewrites the file. Known keys with wrong types stay fatal in
+// the callers below. Warnings go to stderr from this package (as the
+// duplicate-channel warning in NormalizeSettings already does) because
+// config's reportWarning cannot be used without an import cycle, and the
+// parse entry points have no warning callback.
+func tomlWarnUnknownKeys(values map[string]any, context string, allowed ...string) {
 	known := make(map[string]bool, len(allowed))
 	for _, key := range allowed {
 		known[key] = true
 	}
+	unknown := make([]string, 0)
 	for key := range values {
 		if !known[key] {
-			return fmt.Errorf("unknown TOML field %q", key)
+			unknown = append(unknown, key)
 		}
 	}
-	return nil
+	sort.Strings(unknown)
+	for _, key := range unknown {
+		fmt.Fprintf(os.Stderr, "warning: unknown TOML field %q in %s ignored; it may be from a newer snowman or a typo\n", key, context)
+	}
 }
 
 func tomlString(values map[string]any, key string) (string, bool) {
