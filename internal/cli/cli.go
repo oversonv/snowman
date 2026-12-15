@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/oversonv/snowman/internal/app"
+	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -518,6 +519,10 @@ func profileDisplayName(name string) string {
 
 // RunCLI executes the Snowman command-line interface and returns its process exit code.
 func RunCLI(argv []string) int {
+	// QUAL-11: route config-layer warnings through the CLI renderer so
+	// there is one warning implementation (color/TTY detection, stderr),
+	// rather than config's duplicated fallback writer.
+	defer config.SetWarningSink(reportWarning)()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Dispatchers already report errors (including context.Canceled ->

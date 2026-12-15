@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -16,7 +17,41 @@ import (
 	pkgversion "github.com/oversonv/snowman/internal/version"
 )
 
+// warningSink, when set via SetWarningSink, receives every config-layer
+// warning instead of the default stderr writer below. The CLI installs
+// its own reportWarning (internal/cli/output.go) for the duration of an
+// invocation so there is a single warning renderer; embedding callers
+// and tests may install their own sink to capture warnings without
+// swapping the process-global os.Stderr (QUAL-11 pocket 1). The default
+// writer is unchanged byte-for-byte for callers that install nothing.
+var (
+	warningSinkMu sync.Mutex
+	warningSink   func(string)
+)
+
+// SetWarningSink installs sink as the recipient of config-layer warnings
+// and returns a function that restores the previously installed sink
+// (or the default stderr writer). A nil sink restores the default.
+func SetWarningSink(sink func(string)) (restore func()) {
+	warningSinkMu.Lock()
+	previous := warningSink
+	warningSink = sink
+	warningSinkMu.Unlock()
+	return func() {
+		warningSinkMu.Lock()
+		warningSink = previous
+		warningSinkMu.Unlock()
+	}
+}
+
 func reportWarning(message string) {
+	warningSinkMu.Lock()
+	sink := warningSink
+	warningSinkMu.Unlock()
+	if sink != nil {
+		sink(message)
+		return
+	}
 	if stderrColorsEnabled() {
 		_, _ = os.Stderr.WriteString("\033[33mwarning\033[0m: " + message + "\n")
 		return
