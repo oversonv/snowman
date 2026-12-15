@@ -30,7 +30,32 @@ const (
 	MaxDebControlSize = int64(8 << 20)
 	maxDebControlSize = MaxDebControlSize
 	maxDebPayloadSize = int64(512 << 20)
+	// maxDecompressedDataTarSize bounds the on-disk spool of the
+	// decompressed data.tar. Regular-file payload bytes are already
+	// capped at maxDebPayloadSize during validation, so this allows
+	// up to the same amount again (plus a small slack) for tar headers,
+	// padding and extended headers, and nothing more.
+	maxDecompressedDataTarSize = 2*maxDebPayloadSize + (8 << 20)
 )
+
+var errDataTarSpoolLimit = errors.New("decompressed data.tar exceeds size limit")
+
+// spoolLimitWriter counts bytes written to the data.tar spool and
+// refuses to write past limit.
+type spoolLimitWriter struct {
+	w       io.Writer
+	limit   int64
+	written int64
+}
+
+func (w *spoolLimitWriter) Write(p []byte) (int, error) {
+	if w.written+int64(len(p)) > w.limit {
+		return 0, errDataTarSpoolLimit
+	}
+	n, err := w.w.Write(p)
+	w.written += int64(n)
+	return n, err
+}
 
 type ArMember struct {
 	Name string
@@ -59,7 +84,8 @@ func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
 
 // ToZipToWriter converts a .deb to the internal zip layout streaming to out.
 // Nothing proportional to the payload size is held in memory: the data tar
-// is decompressed and consumed entry by entry, twice.
+// is decompressed exactly once into a temporary spool file (bounded by
+// maxDecompressedDataTarSize) and later passes re-read that spool.
 func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 	members, err := ReadDebAr(raw)
 	if err != nil {
@@ -128,6 +154,20 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 	controlRaw = nil
 	control = nil
 	raw = nil
+	// Spool the decompressed data.tar to a temp file during the
+	// validation pass below, so the payload is decompressed exactly
+	// once (one xz subprocess for xz debs). Later passes re-read the
+	// spool from the page cache instead of respawning the decompressor
+	// — formerly once more for the copy pass and once per hardlink.
+	spool, err := os.CreateTemp("", "snowman-deb-data-*.tar")
+	if err != nil {
+		return fmt.Errorf("create decompressed data.tar spool: %w", err)
+	}
+	defer func() {
+		spool.Close()
+		os.Remove(spool.Name())
+	}()
+	spoolWriter := &spoolLimitWriter{w: spool, limit: maxDecompressedDataTarSize}
 	type payloadMeta struct {
 		mode   uint32
 		isDir  bool
@@ -142,7 +182,10 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			return nil, nil, nil, 0, err
 		}
 		defer stream.Close()
-		tr := tar.NewReader(stream)
+		// Tee every decompressed byte into the spool as the tar
+		// reader consumes it: this one decompression serves both
+		// validation here and all later passes over the spool file.
+		tr := tar.NewReader(io.TeeReader(stream, spoolWriter))
 		metas := map[string]payloadMeta{}
 		var order []string
 		hardlinks := map[string]string{}
@@ -153,6 +196,9 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 				break
 			}
 			if err != nil {
+				if errors.Is(err, errDataTarSpoolLimit) {
+					return nil, nil, nil, 0, errDataTarSpoolLimit
+				}
 				return nil, nil, nil, 0, fmt.Errorf("invalid data.tar archive: %w", err)
 			}
 			name, err := normalizeDebPayloadPath(header.Name)
@@ -194,6 +240,9 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 				hasher := sha256.New()
 				written, err := io.Copy(hasher, io.LimitReader(tr, header.Size+1))
 				if err != nil {
+					if errors.Is(err, errDataTarSpoolLimit) {
+						return nil, nil, nil, 0, errDataTarSpoolLimit
+					}
 					return nil, nil, nil, 0, err
 				}
 				if written != header.Size {
@@ -231,13 +280,19 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 				return nil, nil, nil, 0, fmt.Errorf("unsupported special Debian payload entry %q (type %d)", name, header.Typeflag)
 			}
 		}
+		// Capture any trailing record padding the tar reader did not
+		// pull. Errors here (e.g. a gzip footer past the tar EOF
+		// marker, or the spool limit on trailing bytes) do not affect
+		// the spool: the EOF zero blocks are already teed in above,
+		// and re-reads stop there exactly as the live stream did.
+		_, _ = io.Copy(spoolWriter, stream)
 		for linkName, targetName := range hardlinks {
 			target, ok := metas[targetName]
 			if !ok || target.isDir || target.isLink {
 				return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file", targetName)
 			}
-			// Each hardlink is materialized as a full copy in the third
-			// pass, so charge the target size against the payload budget
+			// Each hardlink is materialized as a full copy, so charge
+			// the target size against the payload budget
 			// here, before any zip output is written.
 			if target.size > maxDebPayloadSize-total {
 				return nil, nil, nil, 0, fmt.Errorf("Debian payload exceeds size limit")
@@ -306,12 +361,27 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 	if err := write("checksums.sha256", []byte(checksums.String()), 0o644); err != nil {
 		return err
 	}
-	stream, err := decompressStream(ctx, dataArchive, dataName)
-	if err != nil {
-		return err
+	// Distinct hardlink targets are spooled to temp files during this
+	// copy pass (while their bytes stream past anyway), so materializing
+	// hardlinks afterwards needs no further tar scan at all. Total
+	// spooled bytes are bounded by the distinct targets' sizes, already
+	// charged against maxDebPayloadSize in collectMeta.
+	neededTargets := map[string]bool{}
+	for _, targetName := range hardlinks {
+		neededTargets[targetName] = true
 	}
-	defer stream.Close()
-	tr := tar.NewReader(stream)
+	targetSpools := map[string]*os.File{}
+	defer func() {
+		for _, f := range targetSpools {
+			name := f.Name()
+			f.Close()
+			os.Remove(name)
+		}
+	}()
+	if _, err := spool.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("seek decompressed data.tar spool: %w", err)
+	}
+	tr := tar.NewReader(spool)
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
@@ -351,7 +421,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			continue
 		}
 		if header.Typeflag == tar.TypeLink {
-			// Hardlink contents are materialized in a third pass below.
+			// Hardlink contents are materialized from target spools below.
 			continue
 		}
 		zipHeader := &zip.FileHeader{Name: stored, Method: zip.Deflate}
@@ -374,56 +444,54 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(w, tr); err != nil {
+		var copyDest io.Writer = w
+		if neededTargets[stored] {
+			targetSpool, exists := targetSpools[stored]
+			if !exists {
+				targetSpool, err = os.CreateTemp("", "snowman-deb-hardlink-*")
+				if err != nil {
+					return fmt.Errorf("create hardlink target spool: %w", err)
+				}
+				targetSpools[stored] = targetSpool
+			}
+			copyDest = io.MultiWriter(w, targetSpool)
+		}
+		if _, err := io.Copy(copyDest, tr); err != nil {
 			return err
 		}
 	}
-	// Third pass: materialize hardlinks as copies of their targets.
-	for linkName, targetName := range hardlinks {
-		linkStream, err := decompressStream(ctx, dataArchive, dataName)
+	// Materialize hardlinks as copies of their targets from the
+	// per-target spools captured during the copy pass above: no
+	// further decompression or tar scan per hardlink. Link order is
+	// sorted for determinism (previously map-iteration order).
+	missingTargets := []string{}
+	for targetName := range neededTargets {
+		if _, ok := targetSpools[targetName]; !ok {
+			missingTargets = append(missingTargets, targetName)
+		}
+	}
+	if len(missingTargets) > 0 {
+		sort.Strings(missingTargets)
+		return fmt.Errorf("Debian hardlink target %q not found in payload", missingTargets[0])
+	}
+	linkNames := make([]string, 0, len(hardlinks))
+	for linkName := range hardlinks {
+		linkNames = append(linkNames, linkName)
+	}
+	sort.Strings(linkNames)
+	for _, linkName := range linkNames {
+		targetSpool := targetSpools[hardlinks[linkName]]
+		if _, err := targetSpool.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("seek hardlink target spool: %w", err)
+		}
+		zipHeader := &zip.FileHeader{Name: linkName, Method: zip.Deflate}
+		zipHeader.SetMode(fileModeForZip(metas[linkName].mode))
+		w, err := zw.CreateHeader(zipHeader)
 		if err != nil {
 			return err
 		}
-		linkTar := tar.NewReader(linkStream)
-		found := false
-		for {
-			header, err := linkTar.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				linkStream.Close()
-				return fmt.Errorf("invalid data.tar archive: %w", err)
-			}
-			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-				continue
-			}
-			entryName, err := normalizeDebPayloadPath(header.Name)
-			if err != nil {
-				linkStream.Close()
-				return err
-			}
-			storedName, err := mapDebPayloadPath(entryName)
-			if err != nil || storedName != targetName {
-				continue
-			}
-			zipHeader := &zip.FileHeader{Name: linkName, Method: zip.Deflate}
-			zipHeader.SetMode(fileModeForZip(metas[linkName].mode))
-			w, err := zw.CreateHeader(zipHeader)
-			if err != nil {
-				linkStream.Close()
-				return err
-			}
-			if _, err := io.Copy(w, linkTar); err != nil {
-				linkStream.Close()
-				return err
-			}
-			found = true
-			break
-		}
-		linkStream.Close()
-		if !found {
-			return fmt.Errorf("Debian hardlink target %q not found in payload", targetName)
+		if _, err := io.Copy(w, targetSpool); err != nil {
+			return err
 		}
 	}
 	for _, scriptName := range maintainerScripts {

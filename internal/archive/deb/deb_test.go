@@ -236,6 +236,80 @@ func TestDebHardlinkPayloadExceedsSizeLimit(t *testing.T) {
 		t.Fatalf("unexpected materialized contents: %v", found)
 	}
 }
+func TestDebManyHardlinksMaterializeFromSingleDecompression(t *testing.T) {
+	control := "Package: manylinks\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
+	targetA := []byte("target-a-contents")
+	targetB := []byte("target-b-contents-late")
+	// 50 hardlinks to 2 distinct targets, interleaved so some links
+	// precede their (late) target in tar order. Conversion previously
+	// re-decompressed the data tar once per hardlink; it must now
+	// succeed from the single decompression spool, with every link
+	// materialized as a full copy of its target.
+	entries := []debFixtureEntry{{Name: "./usr/bin/target-a", Data: targetA, Mode: 0o755}}
+	for i := 0; i < 25; i++ {
+		entries = append(entries, debFixtureEntry{
+			Name:     fmt.Sprintf("./usr/bin/link-a-%02d", i),
+			Linkname: "./usr/bin/target-a",
+			Mode:     0o755,
+			Type:     tar.TypeLink,
+		})
+	}
+	for i := 0; i < 25; i++ {
+		entries = append(entries, debFixtureEntry{
+			Name:     fmt.Sprintf("./usr/bin/link-b-%02d", i),
+			Linkname: "./usr/bin/target-b",
+			Mode:     0o644,
+			Type:     tar.TypeLink,
+		})
+	}
+	entries = append(entries, debFixtureEntry{Name: "./usr/bin/target-b", Data: targetB, Mode: 0o755})
+	entries = append(entries, debFixtureEntry{Name: "./usr/share/doc/readme", Data: []byte("readme"), Mode: 0o644})
+	for _, compression := range []string{"", "gz", "xz"} {
+		t.Run("compression="+compression, func(t *testing.T) {
+			deb := makeDebFixture(t, control, entries, compression)
+			got, err := ToZip(context.Background(), deb)
+			if err != nil {
+				t.Fatalf("hardlink-heavy conversion failed: %v", err)
+			}
+			zr, err := zip.NewReader(bytes.NewReader(got), int64(len(got)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := map[string]string{}
+			for _, f := range zr.File {
+				if !strings.HasPrefix(f.Name, "payload/") {
+					continue
+				}
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var buf bytes.Buffer
+				if _, err := buf.ReadFrom(rc); err != nil {
+					t.Fatal(err)
+				}
+				rc.Close()
+				found[f.Name] = buf.String()
+			}
+			if found["payload/bin/target-a"] != string(targetA) || found["payload/bin/target-b"] != string(targetB) {
+				t.Fatalf("target contents wrong: %q %q", found["payload/bin/target-a"], found["payload/bin/target-b"])
+			}
+			for i := 0; i < 25; i++ {
+				aName := fmt.Sprintf("payload/bin/link-a-%02d", i)
+				bName := fmt.Sprintf("payload/bin/link-b-%02d", i)
+				if found[aName] != string(targetA) {
+					t.Fatalf("%s = %q, want target-a contents", aName, found[aName])
+				}
+				if found[bName] != string(targetB) {
+					t.Fatalf("%s = %q, want target-b contents", bName, found[bName])
+				}
+			}
+			if len(found) != 53 {
+				t.Fatalf("payload entries = %d, want 53 (2 targets + 50 links + readme): %v", len(found), found)
+			}
+		})
+	}
+}
 func TestDebCompressionReaderLimit(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 1024)
 	var buf bytes.Buffer
