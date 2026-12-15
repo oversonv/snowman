@@ -159,3 +159,23 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
+  # QUAL-07: newest-Go leg. The jobs above pin 1.20.x, which authoritatively
+  # guards the go.mod floor but makes 1.21+ deprecation/behaviour breakage
+  # invisible until a deliberate floor bump. This leg compiles and tests on
+  # the latest stable Go so that breakage surfaces here instead. 'latest'
+  # floats intentionally (that is the point of the leg); the script step
+  # guards the floor on this newer toolchain, where neither the compiler
+  # nor vet's stdversion analyzer (which skips modules below go1.21)
+  # rejects post-1.20 stdlib symbols. Existing 1.20.x jobs are unchanged.
+  testlatest:
+    name: Test (latest Go)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: 'latest'
+      - name: Go 1.20 floor check (QUAL-07)
+        run: sh scripts/check-go120-floor.sh
+      - run: go vet ./...
+      - run: go test ./...

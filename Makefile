@@ -19,18 +19,25 @@
 #   make fuzz          10s fuzz smoke x3 (CI fuzz job)
 #   make check-release scripts/check-release-version.sh without a tag
 #                      (snowman.json vs README badge; QUAL-06)
+#   make floor-check   scripts/check-go120-floor.sh (QUAL-07): fail fast on
+#                      post-Go-1.20 stdlib packages/symbols, which a newer
+#                      local toolchain silently accepts. Run it before
+#                      pushing; CI's 1.20.x legs remain the authoritative
+#                      floor check. Deliberately not part of `check` above
+#                      (existing targets unchanged); run it explicitly.
 #
 # Platform honesty: race and fuzz are unsupported on android/arm64 (the dev
 # device). Those targets print an explicit SKIP line there instead of
 # silently passing. Toolchain notes mirror ci.yml: staticcheck@v0.8.2 needs
 # Go >= 1.26 and govulncheck@v1.2.0 needs Go >= 1.25 for the *tool* (go run
 # fetches a newer toolchain automatically under GOTOOLCHAIN=auto); shipped
-# and tested code stays on the go 1.20 floor in go.mod (QUAL-07 owns any
-# CI version-matrix change -- this file deliberately does not).
+# and tested code stays on the go 1.20 floor in go.mod, guarded locally by
+# `make floor-check` and in CI by the 1.20.x legs plus the latest-Go leg
+# (QUAL-07; see scripts/check-go120-floor.sh).
 
 COVERAGE_MIN ?= 42.0
 
-.PHONY: all check test cover vet fmt-check lint vuln race fuzz check-release
+.PHONY: all check test cover vet fmt-check lint vuln race fuzz check-release floor-check
 
 all: check
 
@@ -78,3 +85,6 @@ fuzz:
 
 check-release:
 	sh scripts/check-release-version.sh
+
+floor-check:
+	sh scripts/check-go120-floor.sh
