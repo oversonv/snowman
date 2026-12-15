@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -87,6 +88,18 @@ type PackagePlan struct {
 	ParallelDownload   bool
 	Opts               ExecutionOptions
 	resolveStartOnce   *sync.Once
+	// undo is the PERF-09 rollback journal: non-nil only while a
+	// dependency-alternative attempt is in flight (see planUndoJournal).
+	undo *planUndoJournal
+	// artifactIndex indexes db.Artifacts by normalized name (PERF-09),
+	// built lazily once per db.Artifacts map identity/length. The db is
+	// treated as immutable for the duration of a resolve on this plan,
+	// as it already was by the resolver (packages are read, never
+	// written, during resolution).
+	artifactIndex       map[string][]domain.InstalledPackage
+	artifactIndexMapPtr uintptr
+	artifactIndexMapLen int
+	artifactIndexBuilt  bool
 }
 
 func NewPackagePlan() *PackagePlan {
@@ -108,56 +121,173 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *PackagePlan {
 	}
 }
 
-func clonePackagePlan(source *PackagePlan) *PackagePlan {
-	clone := newPackagePlanWithOptions(source.Opts)
-	clone.Indexes = source.Indexes
-	// Share the verification cache like Indexes (VER-01/PERF-02): entries
-	// are write-once per dir within an invocation, so discarding them per
-	// dependency alternative only forces redundant re-hashing.
-	clone.VerifiedDirs = source.VerifiedDirs
-	clone.RemoveArtifacts = append([]domain.InstalledPackage(nil), source.RemoveArtifacts...)
-	for key, value := range source.Artifacts {
-		clone.Artifacts[key] = value
-	}
-	for key, value := range source.DownloadSizes {
-		clone.DownloadSizes[key] = value
-	}
-	for key, value := range source.PendingDownloads {
-		clone.PendingDownloads[key] = value
-	}
-	clone.ParallelDownload = source.ParallelDownload
-	clone.resolveStartOnce = source.resolveStartOnce
-	for key, value := range source.Resolved {
-		clone.Resolved[key] = value
-	}
-	if source.Frozen != nil {
-		clone.Frozen = map[string]string{}
-		for key, value := range source.Frozen {
-			clone.Frozen[key] = value
-		}
-	}
-	clone.ActivateGeneration = source.ActivateGeneration
-	for key, value := range source.Resolving {
-		clone.Resolving[key] = value
-	}
-	for key, value := range source.Replace {
-		clone.Replace[key] = value
-	}
-	return clone
+// planUndoJournal is the PERF-09 replacement for clone-per-alternative
+// snapshots: resolveDependencyGroup attempts now run in place on the plan,
+// and every map write made through the put* helpers records the prior
+// (value, existed) pair under the current checkpoint mark. Rolling back
+// replays records newest-first, restoring overwritten values and deleting
+// added keys — byte-identical to discarding a cloned plan, at O(writes)
+// instead of O(plan size) per attempt.
+//
+// Mutation analysis (verified by grep over all resolve paths): the only
+// plan maps written while resolving are Artifacts, Resolved, Resolving,
+// Replace, DownloadSizes and PendingDownloads — exactly the six journaled
+// here. Frozen, RemoveArtifacts, ActivateGeneration and ParallelDownload
+// are set by top-level callers before resolution and never written during
+// it, so the old clone's copies of them were dead weight. VerifiedDirs and
+// Indexes are intentionally NOT journaled: clones shared them too
+// (VER-01/PERF-02), and their writes are write-once caches whose retention
+// across a failed alternative is the pre-existing behaviour.
+type planUndoEntry[V any] struct {
+	key     string
+	old     V
+	existed bool
 }
 
-func commitResolvedPlan(destination, source *PackagePlan) {
-	destination.Artifacts = source.Artifacts
-	destination.DownloadSizes = source.DownloadSizes
-	destination.PendingDownloads = source.PendingDownloads
-	destination.Resolved = source.Resolved
-	destination.Frozen = source.Frozen
-	destination.ActivateGeneration = source.ActivateGeneration
-	destination.Resolving = source.Resolving
-	destination.Replace = source.Replace
-	destination.Indexes = source.Indexes
-	destination.RemoveArtifacts = source.RemoveArtifacts
-	destination.VerifiedDirs = source.VerifiedDirs
+type planUndoMark struct {
+	artifacts, resolved, resolving, replace, downloadSizes, pending int
+}
+
+type planUndoJournal struct {
+	marks         []planUndoMark
+	artifacts     []planUndoEntry[domain.PackageArtifact]
+	resolved      []planUndoEntry[domain.InstalledPackage]
+	resolving     []planUndoEntry[bool]
+	replace       []planUndoEntry[bool]
+	downloadSizes []planUndoEntry[int64]
+	pending       []planUndoEntry[pendingPackageDownload]
+}
+
+func (p *PackagePlan) undoMark() {
+	if p.undo == nil {
+		p.undo = &planUndoJournal{}
+	}
+	j := p.undo
+	j.marks = append(j.marks, planUndoMark{
+		artifacts: len(j.artifacts), resolved: len(j.resolved),
+		resolving: len(j.resolving), replace: len(j.replace),
+		downloadSizes: len(j.downloadSizes), pending: len(j.pending),
+	})
+}
+
+// undoSuccess pops the top checkpoint, keeping its records so an enclosing
+// attempt can still roll them back. When the outermost mark pops the
+// journal is emptied, bounding retained memory to one resolve.
+func (p *PackagePlan) undoSuccess() {
+	j := p.undo
+	j.marks = j.marks[:len(j.marks)-1]
+	if len(j.marks) == 0 {
+		j.artifacts, j.resolved, j.resolving = j.artifacts[:0], j.resolved[:0], j.resolving[:0]
+		j.replace, j.downloadSizes, j.pending = j.replace[:0], j.downloadSizes[:0], j.pending[:0]
+	}
+}
+
+func rollbackEntries[V any](entries []planUndoEntry[V], from int, m map[string]V) {
+	for i := len(entries) - 1; i >= from; i-- {
+		if entries[i].existed {
+			m[entries[i].key] = entries[i].old
+		} else {
+			delete(m, entries[i].key)
+		}
+	}
+}
+
+// undoRollback restores every journaled write made since the top checkpoint
+// and pops it.
+func (p *PackagePlan) undoRollback() {
+	j := p.undo
+	mark := j.marks[len(j.marks)-1]
+	rollbackEntries(j.artifacts, mark.artifacts, p.Artifacts)
+	rollbackEntries(j.resolved, mark.resolved, p.Resolved)
+	rollbackEntries(j.resolving, mark.resolving, p.Resolving)
+	rollbackEntries(j.replace, mark.replace, p.Replace)
+	rollbackEntries(j.downloadSizes, mark.downloadSizes, p.DownloadSizes)
+	rollbackEntries(j.pending, mark.pending, p.PendingDownloads)
+	j.artifacts = j.artifacts[:mark.artifacts]
+	j.resolved = j.resolved[:mark.resolved]
+	j.resolving = j.resolving[:mark.resolving]
+	j.replace = j.replace[:mark.replace]
+	j.downloadSizes = j.downloadSizes[:mark.downloadSizes]
+	j.pending = j.pending[:mark.pending]
+	j.marks = j.marks[:len(j.marks)-1]
+}
+
+func (p *PackagePlan) undoActive() bool {
+	return p.undo != nil && len(p.undo.marks) > 0
+}
+
+func (p *PackagePlan) putArtifact(key string, value domain.PackageArtifact) {
+	if p.undoActive() {
+		old, ok := p.Artifacts[key]
+		p.undo.artifacts = append(p.undo.artifacts, planUndoEntry[domain.PackageArtifact]{key, old, ok})
+	}
+	p.Artifacts[key] = value
+}
+
+func (p *PackagePlan) putResolved(key string, value domain.InstalledPackage) {
+	if p.undoActive() {
+		old, ok := p.Resolved[key]
+		p.undo.resolved = append(p.undo.resolved, planUndoEntry[domain.InstalledPackage]{key, old, ok})
+	}
+	p.Resolved[key] = value
+}
+
+func (p *PackagePlan) putResolving(key string) {
+	if p.undoActive() {
+		old, ok := p.Resolving[key]
+		p.undo.resolving = append(p.undo.resolving, planUndoEntry[bool]{key, old, ok})
+	}
+	p.Resolving[key] = true
+}
+
+func (p *PackagePlan) putReplace(key string) {
+	if p.undoActive() {
+		old, ok := p.Replace[key]
+		p.undo.replace = append(p.undo.replace, planUndoEntry[bool]{key, old, ok})
+	}
+	p.Replace[key] = true
+}
+
+func (p *PackagePlan) putDownloadSize(key string, value int64) {
+	if p.undoActive() {
+		old, ok := p.DownloadSizes[key]
+		p.undo.downloadSizes = append(p.undo.downloadSizes, planUndoEntry[int64]{key, old, ok})
+	}
+	p.DownloadSizes[key] = value
+}
+
+func (p *PackagePlan) putPendingDownload(key string, value pendingPackageDownload) {
+	if p.undoActive() {
+		old, ok := p.PendingDownloads[key]
+		p.undo.pending = append(p.undo.pending, planUndoEntry[pendingPackageDownload]{key, old, ok})
+	}
+	p.PendingDownloads[key] = value
+}
+
+// artifactCandidates returns db.Artifacts entries with the given normalized
+// name from the plan's once-per-db index, replacing the linear scan of all
+// artifacts on every ResolvePackage call (PERF-09). The fingerprint is the
+// Artifacts map identity plus length; a different map, or in-place growth
+// of the same map, rebuilds. Same-length content swaps of the same map
+// between resolves on one plan are not detected — the resolver already
+// treats db as immutable during a resolve.
+func (p *PackagePlan) artifactCandidates(db domain.Database, key string) []domain.InstalledPackage {
+	if len(db.Artifacts) == 0 {
+		return nil
+	}
+	mapPtr := reflect.ValueOf(db.Artifacts).Pointer()
+	if !p.artifactIndexBuilt || p.artifactIndexMapPtr != mapPtr || p.artifactIndexMapLen != len(db.Artifacts) {
+		index := make(map[string][]domain.InstalledPackage, len(db.Artifacts))
+		for _, candidate := range db.Artifacts {
+			name := gversion.NormalizePackageName(candidate.Name)
+			index[name] = append(index[name], candidate)
+		}
+		p.artifactIndex = index
+		p.artifactIndexMapPtr = mapPtr
+		p.artifactIndexMapLen = len(db.Artifacts)
+		p.artifactIndexBuilt = true
+	}
+	return p.artifactIndex[key]
 }
 
 func verifyStoredPackageCached(paths platform.AppPaths, plan *PackagePlan, p domain.InstalledPackage) error {
@@ -239,7 +369,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			if verifyStoredPackageCached(paths, plan, installed) == nil {
 				useInstalled = true
 			} else {
-				plan.Replace[key] = true
+				plan.putReplace(key)
 			}
 		}
 		if packageFrozen(plan, db, settings, key, installed.Version) && !gversion.Equal(installed.Version, version) {
@@ -254,7 +384,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 		}
 	}
 
-	plan.Resolving[key] = true
+	plan.putResolving(key)
 	var artifact *domain.PackageArtifact
 	var cachedArtifact *domain.InstalledPackage
 	var plannedPkg *domain.InstalledPackage
@@ -262,8 +392,8 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	if useInstalled {
 		dependencies = append(dependencies, installed.Dependencies...)
 	} else {
-		for _, candidate := range db.Artifacts {
-			if gversion.NormalizePackageName(candidate.Name) != key || !gversion.Equal(candidate.Version, version) || !strings.EqualFold(candidate.Hash, entry.SHA256) {
+		for _, candidate := range plan.artifactCandidates(db, key) {
+			if !gversion.Equal(candidate.Version, version) || !strings.EqualFold(candidate.Hash, entry.SHA256) {
 				continue
 			}
 			if verifyStoredPackageCached(paths, plan, candidate) == nil {
@@ -286,15 +416,15 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 				return apperrors.New("invalid_repository", depErr.Error())
 			}
 			dependencies = append(dependencies, parsedDeps...)
-			plan.DownloadSizes[key] = entry.Size
+			plan.putDownloadSize(key, entry.Size)
 			if !plan.Opts.DryRun {
-				plan.PendingDownloads[key] = pendingPackageDownload{
+				plan.putPendingDownload(key, pendingPackageDownload{
 					ChannelURL: channel.URL,
 					Name:       name,
 					Version:    version,
 					Entry:      entry,
 					Repo:       repo,
-				}
+				})
 			}
 			plannedPkg = &domain.InstalledPackage{
 				Name:         name,
@@ -316,7 +446,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 				return apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
 			}
 			artifact = &resolved
-			plan.DownloadSizes[key] = entry.Size
+			plan.putDownloadSize(key, entry.Size)
 			dependencies = append(dependencies, resolved.Manifest.Dependencies...)
 		}
 	}
@@ -334,14 +464,14 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	}
 	delete(plan.Resolving, key)
 	if artifact != nil {
-		plan.Artifacts[key] = *artifact
-		plan.Resolved[key] = installedPackageFromArtifact(*artifact)
+		plan.putArtifact(key, *artifact)
+		plan.putResolved(key, installedPackageFromArtifact(*artifact))
 	} else if cachedArtifact != nil {
-		plan.Resolved[key] = *cachedArtifact
+		plan.putResolved(key, *cachedArtifact)
 	} else if plannedPkg != nil {
-		plan.Resolved[key] = *plannedPkg
+		plan.putResolved(key, *plannedPkg)
 	} else if useInstalled {
-		plan.Resolved[key] = installed
+		plan.putResolved(key, installed)
 	}
 	if resolved, ok := plan.Resolved[key]; ok {
 		if entry.Description != "" {
@@ -350,7 +480,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			resolved.Size = entry.Size
 			resolved.Provides = entry.Provides
 		}
-		plan.Resolved[key] = resolved
+		plan.putResolved(key, resolved)
 	}
 	if plan.Opts.OnResolveStep != nil {
 		plan.Opts.OnResolveStep(name, version)
@@ -522,15 +652,16 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 		}
 		if installed, exists := db.Packages[key]; exists {
 			if satisfied, checkErr := gversion.Satisfies(installed.Version, constraint); checkErr == nil && satisfied && verifyStoredPackageCached(paths, plan, installed) == nil {
-				candidatePlan := clonePackagePlan(plan)
-				if closureErr := ensureInstalledDependencies(paths, settings, db, candidatePlan, installed, installed.Source, allowDowngrade); closureErr == nil {
+				plan.undoMark()
+				if closureErr := ensureInstalledDependencies(paths, settings, db, plan, installed, installed.Source, allowDowngrade); closureErr == nil {
 					// Keep reused dependencies in the resulting profile closure. Merely
 					// checking an installed package here made re-installing an existing
 					// root silently drop its transitive dependencies from the closure.
-					candidatePlan.Resolved[key] = installed
-					commitResolvedPlan(plan, candidatePlan)
+					plan.putResolved(key, installed)
+					plan.undoSuccess()
 					return nil
 				} else {
+					plan.undoRollback()
 					lastErr = closureErr
 				}
 			}
@@ -556,12 +687,13 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 		if selectedEntry.Package != "" && gversion.NormalizePackageName(selectedEntry.Package) != gversion.NormalizePackageName(name) {
 			resolveName = selectedEntry.Package
 		}
-		candidatePlan := clonePackagePlan(plan)
-		if resolveErr := ResolvePackage(paths, settings, db, candidatePlan, repo, resolveName, resolvedVersion, allowDowngrade); resolveErr != nil {
+		plan.undoMark()
+		if resolveErr := ResolvePackage(paths, settings, db, plan, repo, resolveName, resolvedVersion, allowDowngrade); resolveErr != nil {
+			plan.undoRollback()
 			lastErr = resolveErr
 			continue
 		}
-		commitResolvedPlan(plan, candidatePlan)
+		plan.undoSuccess()
 		return nil
 	}
 	if lastErr != nil {
@@ -575,7 +707,7 @@ func ensureInstalledDependencies(paths platform.AppPaths, settings domain.Settin
 	if plan.Resolving[key] {
 		return apperrors.New("dependency_cycle", installed.Name)
 	}
-	plan.Resolving[key] = true
+	plan.putResolving(key)
 	defer func() {
 		delete(plan.Resolving, key)
 	}()
