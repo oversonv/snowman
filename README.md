@@ -64,7 +64,7 @@ pkg install gpgv xz
 snowman env search neofetch
 snowman env install termux#neofetch#latest
 snowman env list
-snowman self-update
+snowman system self-update
 ```
 
 **Linux** — the `debian` channel (`https://deb.debian.org/debian`, distribution `stable`, component `main`, keyring `/usr/share/keyrings/debian-archive-keyring.gpg`) is configured by default:
@@ -121,6 +121,8 @@ Run `snowman --help` or `snowman help GROUP` for the full command list.
 - `store gc`, `system doctor|clean|self-update`, top-level `help`, `version`, `doctor`, `clean`, `completion`
 
 Full-word top-level shortcuts for `env` actions are accepted too (e.g. `snowman install termux#neofetch#latest` is the same as `snowman env install ...`). Since v1.3.12 there are **no one/two-letter aliases** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` were removed) — only full action words work.
+
+**Deprecated (removal in the next major version):** the top-level `env` shortcuts (`install`, `remove`, `list`, …), bare `doctor`/`clean`/`self-update`/`shellenv`, and the duplicates `env show`/`env rdepends` still work but print a deprecation warning naming the canonical grouped form (`env install`, `system doctor`, `env info`, …) — please switch scripts to the grouped forms; the deprecated forms will be removed in the next major version.
 
 Shell completions are available with `snowman completion bash|zsh|fish`. Supported read-only queries also accept `--json`.
 
@@ -180,7 +182,7 @@ pkg install gpgv xz
 snowman env search neofetch
 snowman env install termux#neofetch#latest
 snowman env list
-snowman self-update
+snowman system self-update
 ```
 
 **Linux** — канал `debian` (`https://deb.debian.org/debian`, дистрибутив `stable`, компонент `main`, ключ `/usr/share/keyrings/debian-archive-keyring.gpg`) настроен по умолчанию:
@@ -237,6 +239,8 @@ Snowman — **не полноценная замена `dpkg`**. Он подде
 - `store gc`, `system doctor|clean|self-update`, верхний уровень: `help`, `version`, `doctor`, `clean`, `completion`
 
 Работают и полнословные сокращения верхнего уровня для действий `env` (например, `snowman install termux#neofetch#latest` — то же, что `snowman env install ...`). С версии 1.3.12 **одно- и двухбуквенных алиасов нет** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` удалены) — принимаются только полные слова действий.
+
+**Устарело (удаление в следующей мажорной версии):** сокращения верхнего уровня для `env` (`install`, `remove`, `list`, …), голые `doctor`/`clean`/`self-update`/`shellenv` и дубли `env show`/`env rdepends` по-прежнему работают, но печатают предупреждение об устаревании с канонической групповой формой (`env install`, `system doctor`, `env info`, …) — перенесите скрипты на групповые формы; устаревшие формы будут удалены в следующей мажорной версии.
 
 Генерация автодополнения: `snowman completion bash|zsh|fish`. Поддерживаемые read-only запросы также принимают `--json`.
 
