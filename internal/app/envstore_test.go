@@ -94,6 +94,66 @@ func TestDeleteUnreferencedRemovedArtifactsDeletesUnreferenced(t *testing.T) {
 	}
 }
 
+// Regression (police ENV-STORE must-fix): a legacy-origin DB keeps the
+// removed package's own Packages record (load copies Packages→Artifacts
+// but never clears Packages). That record must not pin its own Dir, or
+// physical deletion never happens. A DIFFERENT package's legacy Packages
+// record still pins its Dir.
+func TestDeleteUnreferencedRemovedArtifactsLegacyPackagesSelfPin(t *testing.T) {
+	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	shared := envStorePkg("shared", "1.0.0", "a")
+	other := envStorePkg("other", "1.0.0", "d")
+	writeEnvStoreDir(t, paths, shared)
+	writeEnvStoreDir(t, paths, other)
+	db := store.EmptyDatabase()
+	db.Artifacts[shared.Dir] = shared
+	db.Artifacts[other.Dir] = other
+	// Legacy-origin shape: both Packages records present, no closure
+	// references either Dir.
+	db.Packages["shared"] = shared
+	db.Packages["other"] = other
+	db.ProfileClosures["default.toml"] = map[string]string{}
+	if err := store.SaveDatabase(paths.Database, db); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate target Dir (same artifact listed twice) must be handled
+	// once, without error.
+	if err := deleteUnreferencedRemovedArtifacts(paths, []domain.InstalledPackage{shared, shared}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, shared.Dir)); !os.IsNotExist(err) {
+		t.Fatalf("legacy Packages record must not self-pin: dir still present, stat err=%v", err)
+	}
+	reloaded, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.Artifacts[shared.Dir]; ok {
+		t.Fatal("target Artifacts record must be gone")
+	}
+	for key, pkg := range reloaded.Packages {
+		if pkg.Dir == shared.Dir {
+			t.Fatalf("target Packages entry %q must be gone", key)
+		}
+	}
+	// Companion: the non-target legacy record still pins its package.
+	if _, err := os.Stat(filepath.Join(paths.Store, other.Dir)); err != nil {
+		t.Fatalf("non-target legacy package dir must survive: %v", err)
+	}
+	if _, ok := reloaded.Artifacts[other.Dir]; !ok {
+		t.Fatal("non-target Artifacts record must survive")
+	}
+	foundOther := false
+	for _, pkg := range reloaded.Packages {
+		if pkg.Dir == other.Dir {
+			foundOther = true
+		}
+	}
+	if !foundOther {
+		t.Fatal("non-target Packages record must survive")
+	}
+}
+
 func TestDeleteUnreferencedRemovedArtifactsRefusesUnsafeDir(t *testing.T) {
 	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
 	if err := store.SaveDatabase(paths.Database, store.EmptyDatabase()); err != nil {

@@ -123,10 +123,21 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 // closure (or legacy Packages record) still references them.
 //
 // The reference set is the union of the post-commit database's
-// ProfileClosures values plus db.Packages[].Dir legacy references.
-// Generations deliberately do NOT pin: a rollback to a generation that
-// references a deleted artifact surfaces the normal missing-artifact
-// closure error/repair path instead of silently retaining the artifact.
+// ProfileClosures values plus db.Packages[].Dir legacy references —
+// EXCLUDING Dirs of the targets being removed: a legacy-origin DB
+// keeps each package's own Packages record (load copies Packages into
+// Artifacts but never clears Packages), so counting target Dirs would
+// let a package pin itself and physical deletion would never happen.
+// Other (non-target) packages' legacy Dirs still pin. Generations
+// deliberately do NOT pin: a rollback to a generation that references
+// a deleted artifact surfaces the normal missing-artifact closure
+// error/repair path instead of silently retaining the artifact.
+//
+// Ordering: unsafe-Dir/lstat validation for every deletable target
+// happens before any mutation, then records are pruned and saved
+// BEFORE RemoveAll. If RemoveAll then fails, the worst residue is
+// orphan files on disk (reclaimable by store gc) rather than phantom
+// DB records for deleted dirs resurfacing in env list/files.
 //
 // commitPackagePlan may already have deleted some of these artifacts
 // (when no retained generation referenced them either); this pass is
@@ -139,6 +150,10 @@ func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domai
 	if err != nil {
 		return apperrors.Wrap("io_error", "reload database after env remove", err)
 	}
+	targetDirs := map[string]bool{}
+	for _, installed := range removed {
+		targetDirs[installed.Dir] = true
+	}
 	referenced := map[string]bool{}
 	for _, closure := range db.ProfileClosures {
 		for _, dir := range closure {
@@ -146,7 +161,9 @@ func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domai
 		}
 	}
 	for _, pkg := range db.Packages {
-		if pkg.Dir != "" {
+		// Legacy Dirs pin only for NON-target packages; a target's own
+		// legacy Packages record must not pin itself (see doc comment).
+		if pkg.Dir != "" && !targetDirs[pkg.Dir] {
 			referenced[pkg.Dir] = true
 		}
 	}
@@ -157,46 +174,54 @@ func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domai
 		}
 		return targets[i].Name < targets[j].Name
 	})
-	changed := false
+	// Validate and collect deletable targets before mutating anything,
+	// deduplicated by Dir (two targets may name the same artifact).
+	type deletion struct {
+		installed domain.InstalledPackage
+	}
+	var deletable []deletion
+	seenDirs := map[string]bool{}
 	for _, installed := range targets {
 		dir := installed.Dir
+		if seenDirs[dir] {
+			continue
+		}
+		seenDirs[dir] = true
 		if referenced[dir] {
 			continue
 		}
 		if filepath.Base(dir) != dir {
 			return apperrors.New("io_error", fmt.Sprintf("refusing to physically remove package %s with unsafe store dir %q", gversion.FormatPackageVersion(installed.Name, installed.Version), dir))
 		}
-		_, recordInArtifacts := db.Artifacts[dir]
-		recordInPackages := false
-		for _, pkg := range db.Packages {
-			if pkg.Dir == dir {
-				recordInPackages = true
-				break
-			}
-		}
-		_, statErr := os.Lstat(filepath.Join(paths.Store, dir))
-		dirExisted := statErr == nil
-		if statErr != nil && !os.IsNotExist(statErr) {
+		if _, statErr := os.Lstat(filepath.Join(paths.Store, dir)); statErr != nil && !os.IsNotExist(statErr) {
 			return apperrors.Wrap("io_error", fmt.Sprintf("inspect store artifact for package %s", gversion.FormatPackageVersion(installed.Name, installed.Version)), statErr)
 		}
-		if err := os.RemoveAll(filepath.Join(paths.Store, dir)); err != nil {
-			return apperrors.Wrap("io_error", fmt.Sprintf("physically remove package %s from store", gversion.FormatPackageVersion(installed.Name, installed.Version)), err)
-		}
-		if recordInArtifacts {
+		deletable = append(deletable, deletion{installed: installed})
+	}
+	// Prune DB records and persist BEFORE RemoveAll (see doc comment):
+	// a later RemoveAll failure leaves orphan files, not phantom records.
+	changed := false
+	for _, d := range deletable {
+		dir := d.installed.Dir
+		if _, ok := db.Artifacts[dir]; ok {
 			delete(db.Artifacts, dir)
+			changed = true
 		}
 		for key, pkg := range db.Packages {
 			if pkg.Dir == dir {
 				delete(db.Packages, key)
+				changed = true
 			}
-		}
-		if dirExisted || recordInArtifacts || recordInPackages {
-			changed = true
 		}
 	}
 	if changed {
 		if err := store.SaveDatabase(paths.Database, db); err != nil {
-			return apperrors.Wrap("io_error", "save database after physically removing packages from store", err)
+			return apperrors.Wrap("io_error", "save database before physically removing packages from store", err)
+		}
+	}
+	for _, d := range deletable {
+		if err := os.RemoveAll(filepath.Join(paths.Store, d.installed.Dir)); err != nil {
+			return apperrors.Wrap("io_error", fmt.Sprintf("physically remove package %s from store", gversion.FormatPackageVersion(d.installed.Name, d.installed.Version)), err)
 		}
 	}
 	return nil
