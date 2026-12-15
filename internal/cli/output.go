@@ -402,9 +402,10 @@ func renderSearchResults(results []SearchResult) {
 		fmt.Println(styleUsage("No matching packages found.", colorUsageLightGray, colored))
 		return
 	}
-	// Grouped listing in help colors: blue "<Channel> channel:"
-	// headings, then one bright `name#version` line per package
-	// (name cyan like help commands, [installed] gray).
+	// Grouped listing like `pkg search`, colored like info.py:
+	// blue "<Channel> channel:" headings, then one `name#version`
+	// line per package at column zero in bright cyan (96), with a
+	// gray [installed] suffix. No indentation/alignment.
 	order := []string{}
 	byChannel := map[string][]SearchResult{}
 	for _, item := range results {
@@ -416,8 +417,7 @@ func renderSearchResults(results []SearchResult) {
 	for _, channel := range order {
 		fmt.Println(styleUsage(channelHeading(channel), colorUsageHeading, colored))
 		for _, item := range byChannel[channel] {
-			// Regular-weight cyan/white (no bright/bold codes).
-			line := "  " + styleUsage(item.Name, colorUsageCyanPlain, colored) + styleUsage("#"+item.Version, colorUsageGray, colored)
+			line := styleUsage(item.Name+"#"+item.Version, colorUsageCyan, colored)
 			if item.Installed {
 				line += " " + styleUsage("[installed]", colorUsageGray, colored)
 			}

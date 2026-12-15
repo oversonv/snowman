@@ -17,7 +17,7 @@ func TestRenderSearchResultsGroupedByChannel(t *testing.T) {
 		})
 		return 0
 	})
-	want := "Termux channel:\n  python#3.15.2\n  ripgrep#14.1.0 [installed]\nSnowpkg channel:\n  iat#0.1.7\n"
+	want := "Termux channel:\npython#3.15.2\nripgrep#14.1.0 [installed]\nSnowpkg channel:\niat#0.1.7\n"
 	if out != want {
 		t.Fatalf("search listing = %q, want %q", out, want)
 	}
