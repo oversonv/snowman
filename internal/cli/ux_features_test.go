@@ -32,9 +32,23 @@ func TestSimplifiedSpecParsers(t *testing.T) {
 		}
 	}
 
-	name, ver, err = versionpkg.ParseStoredPackageVersion("neofetch==7.1.0")
+	// LEG-03: the canonical stored grammar is strict #-only; the legacy
+	// name==version form is migrated only at ingest boundaries via
+	// CanonicalizeStoredSpec.
+	if _, _, err := versionpkg.ParseStoredPackageVersion("neofetch==7.1.0"); err == nil {
+		t.Fatal("ParseStoredPackageVersion accepted legacy name==version spec")
+	}
+	name, ver, err = versionpkg.ParseStoredPackageVersion("neofetch#7.1.0")
 	if err != nil || name != "neofetch" || ver != "7.1.0" || versionpkg.FormatPackageVersion(name, ver) != "neofetch#7.1.0" {
-		t.Fatalf("legacy stored spec was not normalized: (%q,%q,%v)", name, ver, err)
+		t.Fatalf("canonical stored spec was not parsed: (%q,%q,%v)", name, ver, err)
+	}
+	canonical, migrated, err := versionpkg.CanonicalizeStoredSpec("neofetch==7.1.0")
+	if err != nil || canonical != "neofetch#7.1.0" || !migrated {
+		t.Fatalf("legacy stored spec was not migrated: (%q,%t,%v)", canonical, migrated, err)
+	}
+	canonical, migrated, err = versionpkg.CanonicalizeStoredSpec("neofetch#7.1.0")
+	if err != nil || canonical != "neofetch#7.1.0" || migrated {
+		t.Fatalf("canonical stored spec was rewritten: (%q,%t,%v)", canonical, migrated, err)
 	}
 
 	rName, rVer, err := versionpkg.ParseRemoveSpec("neofetch#latest")

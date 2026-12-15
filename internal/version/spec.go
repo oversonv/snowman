@@ -87,19 +87,23 @@ func parsePackageVersionWithLatest(spec string, allowLatest bool) (string, strin
 	return name, ver, nil
 }
 
-// ParseStoredPackageVersion parses the canonical <name>#<version> form and the
-// legacy <name>==<version> entries written by older Snowman releases.
-func ParseStoredPackageVersion(spec string) (string, string, error) {
+// parseStoredPackageVersion parses a stored <name>#<version> spec. When
+// allowLegacy is set it also accepts the pre-1.0.1 <name>==<version> form;
+// that tolerance exists solely for CanonicalizeStoredSpec's ingest-time
+// migration and must not leak into the canonical stored grammar.
+func parseStoredPackageVersion(spec string, allowLegacy bool) (string, string, error) {
 	name, ver, found := strings.Cut(spec, specSeparator)
 	if found && !strings.Contains(ver, specSeparator) {
 		if name == "" || ver == "" {
 			return "", "", apperrors.New("invalid_env_remove_format", spec)
 		}
-	} else {
+	} else if allowLegacy {
 		name, ver, found = strings.Cut(spec, "==")
 		if !found || name == "" || ver == "" || strings.Contains(ver, "==") {
 			return "", "", apperrors.New("invalid_env_remove_format", spec)
 		}
+	} else {
+		return "", "", apperrors.New("invalid_env_remove_format", spec)
 	}
 	if err := ValidatePackageName(name); err != nil {
 		return "", "", err
@@ -110,6 +114,29 @@ func ParseStoredPackageVersion(spec string) (string, string, error) {
 		}
 	}
 	return name, ver, nil
+}
+
+// ParseStoredPackageVersion parses the canonical stored <name>#<version>
+// form only. The legacy <name>==<version> form is rejected here; ingest
+// boundaries migrate it via CanonicalizeStoredSpec.
+func ParseStoredPackageVersion(spec string) (string, string, error) {
+	return parseStoredPackageVersion(spec, false)
+}
+
+// CanonicalizeStoredSpec migrates a stored enabled spec to the canonical
+// <name>#<version> form, accepting the legacy <name>==<version> form
+// written by pre-1.0.1 Snowman releases. It reports whether the spec was
+// rewritten. Callers must confine it to ingest/migration points (profile
+// or legacy-settings load normalization, sealed generation-manifest
+// comparison); everything downstream consumes ParseStoredPackageVersion's
+// strict grammar. Removal of the legacy branch is a one-place change here.
+func CanonicalizeStoredSpec(spec string) (string, bool, error) {
+	name, ver, err := parseStoredPackageVersion(spec, true)
+	if err != nil {
+		return "", false, err
+	}
+	canonical := FormatPackageVersion(name, ver)
+	return canonical, canonical != spec, nil
 }
 
 // ParseInstallSpec parses the strict <repo>#<name>#<version> form.

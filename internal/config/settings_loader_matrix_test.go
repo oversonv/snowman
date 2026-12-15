@@ -200,6 +200,49 @@ func TestLoaderMatrixReadOnlyLegacyEnabledDroppedWarns(t *testing.T) {
 	}
 }
 
+// LEG-03: a legacy name==version enabled entry in the profile file is
+// migrated to canonical form in memory on load (both loader paths funnel
+// through NormalizeSettings) with a warning naming both forms, and the
+// read-only path leaves the file untouched.
+func TestLoaderMatrixLegacyEnabledSyntaxMigratesWithWarning(t *testing.T) {
+	paths := matrixPaths(t, true)
+	if err := WriteChannels(paths.Channels, []domain.Channel{matrixChannel("main", "https://example.org/repo")}); err != nil {
+		t.Fatal(err)
+	}
+	writeMatrixProfile(t, paths, "default.toml", []string{"demo==1.0"})
+	profilePath, err := ProfilePath(paths, "default.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var loaded domain.Settings
+	warning, err := captureStderr(t, func() error {
+		var loadErr error
+		loaded, loadErr = LoadSettingsWithOptions(paths, true)
+		return loadErr
+	})
+	if err != nil {
+		t.Fatalf("read-only load: %v", err)
+	}
+	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "demo#1.0" {
+		t.Fatalf("enabled = %#v, want [demo#1.0]", loaded.Enabled)
+	}
+	if !strings.Contains(warning, `legacy enabled entry "demo==1.0" migrated to "demo#1.0"`) {
+		t.Fatalf("missing legacy-migration warning: %q", warning)
+	}
+	after, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("read-only load rewrote the profile file: %q", after)
+	}
+}
+
 func TestLoaderMatrixCorruptedProfileErrorsBothPaths(t *testing.T) {
 	paths := matrixPaths(t, true)
 	if err := WriteChannels(paths.Channels, []domain.Channel{matrixChannel("main", "https://example.org/repo")}); err != nil {

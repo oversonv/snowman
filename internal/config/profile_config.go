@@ -171,7 +171,14 @@ func warnConflictingProfilePackages(profile string, enabled []string) {
 	versionsByPackage := map[string][]string{}
 	duplicatesByPackage := map[string][]string{}
 	for _, spec := range enabled {
-		name, version, err := pkgversion.ParseStoredPackageVersion(spec)
+		// Ingest boundary (LEG-03): parse tolerantly so a legacy
+		// name==version entry still participates in conflict warnings
+		// before NormalizeSettings migrates it.
+		canonical, _, err := pkgversion.CanonicalizeStoredSpec(spec)
+		if err != nil {
+			continue
+		}
+		name, version, err := pkgversion.ParseStoredPackageVersion(canonical)
 		if err != nil {
 			continue
 		}
