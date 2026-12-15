@@ -21,11 +21,15 @@ import (
 const resetColor = "\033[0m"
 
 const (
-	colorProgressWhite   = "37"
-	colorUsageBlue       = "38;5;75"
-	colorUsageBlueBold   = "1;38;5;75"
-	colorUsageWhiteBold  = "1"
-	colorUsageLightGray  = "2"
+	colorProgressWhite  = "37"
+	colorUsageBlue      = "38;5;75"
+	colorUsageBlueBold  = "1;38;5;75"
+	colorUsageWhiteBold = "1"
+	colorUsageLightGray = "2"
+	// colorErrorPrefix is the light gray (154,165,177 — same gray as
+	// the installer UI) used for the "error:" prefix: visible but not
+	// alarm-red and not washed-out white.
+	colorErrorPrefix     = "38;2;154;165;177"
 	colorUsageHeading    = "34"
 	colorUsageCyan       = "96"
 	colorUsageBright     = "97"
@@ -351,7 +355,7 @@ func reportError(ctx context.Context, err error) int {
 		appErr = &apperrors.AppError{Code: apperrors.CodeInternalError, Detail: err.Error()}
 	}
 	if terminalColorsEnabled(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "\033[%smerror:%s \033[%sm%s%s\n", colorUsageHeading, resetColor, colorUsageGray, appErr.UserMessage(), resetColor)
+		fmt.Fprintf(os.Stderr, "\033[%smerror:%s \033[%sm%s%s\n", colorErrorPrefix, resetColor, colorUsageGray, appErr.UserMessage(), resetColor)
 	} else {
 		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.UserMessage())
 	}

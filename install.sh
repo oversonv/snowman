@@ -147,7 +147,9 @@ shimmer_end() {
 
 fail() {
 	ui_abort
-	printf 'error: %s\n' "$*" >&2
+	# Light-gray "error:" prefix on terminals (same 154,165,177 gray
+	# as the Go CLI), plain otherwise.
+	printf '%s %s\n' "$(paint 'error:' "$UI_GRAY")" "$*" >&2
 	exit 1
 }
 
