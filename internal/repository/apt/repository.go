@@ -330,12 +330,28 @@ func fetchOnce(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	return buf.Bytes(), nil
 }
 
+// cachedIndexFile is one compressed Packages index exactly as fetched from
+// the repository, so a cache hit can hash-check it against the signed
+// Release SHA256 entry for Path before parsing it.
+type cachedIndexFile struct {
+	Path         string `json:"path"`
+	Kind         string `json:"kind"`
+	Architecture string `json:"architecture,omitempty"`
+	Data         []byte `json:"data"`
+}
+
 type cachedRepositoryIndex struct {
 	ChannelURL string                                         `json:"channel_url"`
 	Keyring    string                                         `json:"keyring,omitempty"`
 	FetchedAt  time.Time                                      `json:"fetched_at"`
 	Debian     bool                                           `json:"debian"`
 	Packages   map[string]map[string]domain.RepositoryVersion `json:"packages"`
+	// Verification material (SEC-02): the signed Release and the exact
+	// Packages bytes it covers. Absent in legacy caches, which are misses.
+	ReleaseKind      string            `json:"release_kind,omitempty"`
+	SignedRelease    []byte            `json:"signed_release,omitempty"`
+	ReleaseSignature []byte            `json:"release_signature,omitempty"`
+	IndexFiles       []cachedIndexFile `json:"index_files,omitempty"`
 }
 
 // BuildProvidesIndex populates the Provides lookup map on index.
@@ -384,6 +400,13 @@ func repositoryDiskCachePath(cacheDir string, channel domain.Channel) string {
 }
 
 // LoadRepositoryIndexFromDiskCache loads a cached index if present and fresh.
+// SEC-02: the cached JSON Packages entries are never trusted on their own.
+// A hit requires the verification material stored at fetch time: the cached
+// signed Release is re-verified with gpgv, its freshness is re-checked, each
+// cached Packages file is hash/size-checked against the signed Release
+// SHA256 entry, and the index is re-parsed from those bytes. Legacy caches
+// without verification material, and any tampered cache, are misses (the
+// caller refetches and re-verifies over the network).
 func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (domain.RepositoryIndex, bool) {
 	if cacheDir == "" {
 		return domain.RepositoryIndex{}, false
@@ -396,39 +419,149 @@ func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (
 	if err := json.Unmarshal(raw, &cached); err != nil {
 		return domain.RepositoryIndex{}, false
 	}
-	if cached.ChannelURL != channel.URL || cached.Keyring != ChannelKeyringPath(channel) || time.Since(cached.FetchedAt) > RepositoryCacheTTL {
+	now := time.Now()
+	if cached.ChannelURL != channel.URL || cached.Keyring != ChannelKeyringPath(channel) || cached.FetchedAt.IsZero() || cached.FetchedAt.After(now.Add(10*time.Minute)) || now.Sub(cached.FetchedAt) > RepositoryCacheTTL {
 		return domain.RepositoryIndex{}, false
 	}
-	index := domain.RepositoryIndex{
-		Packages: cached.Packages,
-		Debian:   cached.Debian,
+	index, ok := verifyCachedIndex(channel, cached, now)
+	if !ok {
+		return domain.RepositoryIndex{}, false
 	}
-	if index.Packages == nil {
-		index.Packages = map[string]map[string]domain.RepositoryVersion{}
-	}
-	BuildProvidesIndex(&index)
 	return index, true
 }
 
+// verifyCachedIndex re-verifies cached verification material against the
+// channel keyring and rebuilds the index from the hash-checked Packages
+// bytes. cached.Packages is deliberately ignored.
+func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now time.Time) (domain.RepositoryIndex, bool) {
+	channel = DefaultChannel(channel)
+	if !ValidToken(channel.Distribution) || !ValidToken(channel.Component) || !ValidDebianArchitecture(channel.Architecture) {
+		return domain.RepositoryIndex{}, false
+	}
+	if len(cached.SignedRelease) == 0 || len(cached.SignedRelease) > 8<<20 || len(cached.IndexFiles) == 0 || len(cached.IndexFiles) > 4 {
+		return domain.RepositoryIndex{}, false
+	}
+	ctx := context.Background()
+	var releaseRaw []byte
+	switch cached.ReleaseKind {
+	case "inrelease":
+		if err := VerifyAPTInReleaseSignature(ctx, cached.SignedRelease, channel); err != nil {
+			return domain.RepositoryIndex{}, false
+		}
+		extracted, err := extractClearsignedPayload(cached.SignedRelease)
+		if err != nil {
+			return domain.RepositoryIndex{}, false
+		}
+		releaseRaw = extracted
+	case "release":
+		if len(cached.ReleaseSignature) == 0 || len(cached.ReleaseSignature) > 1<<20 {
+			return domain.RepositoryIndex{}, false
+		}
+		if err := VerifyAPTReleaseSignature(ctx, cached.SignedRelease, cached.ReleaseSignature, channel); err != nil {
+			return domain.RepositoryIndex{}, false
+		}
+		releaseRaw = cached.SignedRelease
+	default:
+		return domain.RepositoryIndex{}, false
+	}
+	release, err := ParseAPTRelease(string(releaseRaw))
+	if err != nil || ValidateReleaseFreshness(release, now) != nil {
+		return domain.RepositoryIndex{}, false
+	}
+	if len(release.Components) > 0 && !containsString(release.Components, channel.Component) {
+		return domain.RepositoryIndex{}, false
+	}
+	if len(release.Architectures) > 0 && !containsString(release.Architectures, channel.Architecture) {
+		return domain.RepositoryIndex{}, false
+	}
+	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}, Debian: true}
+	loadedNative := false
+	seenArch := map[string]bool{}
+	for _, file := range cached.IndexFiles {
+		if file.Architecture == "" || !ValidDebianArchitecture(file.Architecture) || seenArch[file.Architecture] {
+			return domain.RepositoryIndex{}, false
+		}
+		seenArch[file.Architecture] = true
+		digest, listed := release.SHA256[file.Path]
+		if !listed || int64(len(file.Data)) != digest.Size || int64(len(file.Data)) > maxAPTIndexCompressed {
+			return domain.RepositoryIndex{}, false
+		}
+		sum := sha256.Sum256(file.Data)
+		if hex.EncodeToString(sum[:]) != digest.SHA256 {
+			return domain.RepositoryIndex{}, false
+		}
+		switch file.Kind {
+		case "gz", "bz2", "plain", "xz":
+		default:
+			return domain.RepositoryIndex{}, false
+		}
+		decoded, err := decompressAPTIndex(ctx, file.Data, file.Kind)
+		if err != nil {
+			return domain.RepositoryIndex{}, false
+		}
+		entries, err := ParseAPTPackages(decoded)
+		if err != nil {
+			return domain.RepositoryIndex{}, false
+		}
+		if err := mergeAPTEntries(&result, entries, channel.Architecture); err != nil {
+			return domain.RepositoryIndex{}, false
+		}
+		if file.Architecture == channel.Architecture {
+			loadedNative = true
+		}
+	}
+	if !loadedNative {
+		return domain.RepositoryIndex{}, false
+	}
+	BuildProvidesIndex(&result)
+	return result, true
+}
+
 // SaveRepositoryIndexToDiskCache persists a repository index to disk.
+// Note: this writes no verification material, so LoadRepositoryIndexFromDiskCache
+// treats such an entry as a miss and refetches (SEC-02). Verified fetches go
+// through saveVerifiedRepositoryIndexToDiskCache from LoadRepositoryIndex.
 func SaveRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, index domain.RepositoryIndex) {
-	if cacheDir == "" {
-		return
-	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return
-	}
-	payload, err := json.Marshal(cachedRepositoryIndex{
+	saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
 		ChannelURL: channel.URL,
 		Keyring:    ChannelKeyringPath(channel),
 		FetchedAt:  time.Now().UTC(),
 		Debian:     index.Debian,
 		Packages:   index.Packages,
 	})
+}
+
+func saveVerifiedRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, index domain.RepositoryIndex, material *verifiedIndexMaterial) {
+	if material == nil {
+		return
+	}
+	saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
+		ChannelURL:       channel.URL,
+		Keyring:          ChannelKeyringPath(channel),
+		FetchedAt:        time.Now().UTC(),
+		Debian:           index.Debian,
+		Packages:         index.Packages,
+		ReleaseKind:      material.Kind,
+		SignedRelease:    material.SignedRelease,
+		ReleaseSignature: material.ReleaseSignature,
+		IndexFiles:       material.Files,
+	})
+}
+
+func saveCachedRepositoryIndex(cacheDir string, channel domain.Channel, cached cachedRepositoryIndex) {
+	if cacheDir == "" {
+		return
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return
+	}
+	// Tighten a pre-existing cache dir (legacy caches were created 0755).
+	_ = os.Chmod(cacheDir, 0o700)
+	payload, err := json.Marshal(cached)
 	if err != nil {
 		return
 	}
-	_ = platform.AtomicWriteFile(repositoryDiskCachePath(cacheDir, channel), payload, 0o644)
+	_ = platform.AtomicWriteFile(repositoryDiskCachePath(cacheDir, channel), payload, 0o600)
 }
 
 // LoadRepositoryIndex loads a repository index, consulting and updating the disk cache per opts.
@@ -438,12 +571,12 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 			return index, nil
 		}
 	}
-	index, err := LoadAPTIndex(ctx, channel)
+	index, material, err := loadAPTIndexVerified(ctx, channel)
 	if err != nil {
 		return domain.RepositoryIndex{}, err
 	}
 	if opts.CacheDir != "" && !opts.DryRun {
-		SaveRepositoryIndexToDiskCache(opts.CacheDir, channel, index)
+		saveVerifiedRepositoryIndexToDiskCache(opts.CacheDir, channel, index, material)
 	}
 	return index, nil
 }

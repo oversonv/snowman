@@ -76,17 +76,27 @@ func TestParseArgumentsNewFlags(t *testing.T) {
 }
 
 func TestRepositoryDiskCacheAndProvides(t *testing.T) {
+	// SEC-02: an unsigned, fabricated cache entry must never be trusted.
+	// The index under test now comes from a signed fixture repository
+	// (testAPTRepository, apt_fixture_test.go), fetched and gpgv-verified
+	// through LoadRepositoryIndex, which populates the disk cache with
+	// verification material.
 	cacheDir := t.TempDir()
-	ch := Channel{Name: "main", URL: "https://example.invalid/apt"}
-	idx := RepositoryIndex{
+	packages := []string{
+		"Package: gawk\nVersion: 5.3.0\nArchitecture: aarch64\nFilename: pool/gawk.deb\nSize: 12345\nSHA256: " + strings.Repeat("a", 64) + "\nProvides: awk\nDescription: GNU awk pattern scanning language\n",
+	}
+	server := testAPTRepository(t, "aarch64", packages)
+	ch := Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}
+
+	seeded := RepositoryIndex{
 		Debian: true,
 		Packages: map[string]map[string]RepositoryVersion{
 			"gawk": {
 				"5.3.0": {
 					Package:     "gawk",
 					Version:     "5.3.0",
-					File:        "pool/gawk.deb",
-					SHA256:      strings.Repeat("a", 64),
+					File:        "pool/evil.deb",
+					SHA256:      strings.Repeat("e", 64),
 					Provides:    "awk",
 					Description: "GNU awk pattern scanning language",
 					Debian:      true,
@@ -94,18 +104,33 @@ func TestRepositoryDiskCacheAndProvides(t *testing.T) {
 			},
 		},
 	}
-	apt.BuildProvidesIndex(&idx)
+	apt.SaveRepositoryIndexToDiskCache(cacheDir, ch, seeded)
+	if _, ok := apt.LoadRepositoryIndexFromDiskCache(cacheDir, ch); ok {
+		t.Fatal("unsigned seeded cache was trusted as a disk cache hit")
+	}
+
+	idx, err := apt.LoadRepositoryIndex(context.Background(), ch, apt.CacheOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if providers := idx.Provides["awk"]; len(providers) != 1 || providers[0] != "gawk" {
 		t.Fatalf("unexpected Provides index: %#v", idx.Provides)
 	}
+	if entry := idx.Packages["gawk"]["5.3.0"]; entry.File != "pool/gawk.deb" || entry.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("verified fetch did not return signed fixture entry: %#v", entry)
+	}
 
-	apt.SaveRepositoryIndexToDiskCache(cacheDir, ch, idx)
+	// The verified cache must hit offline, with the same packages/provides.
+	server.Close()
 	loaded, ok := apt.LoadRepositoryIndexFromDiskCache(cacheDir, ch)
 	if !ok {
-		t.Fatal("expected disk cache hit")
+		t.Fatal("expected disk cache hit for verified cache")
 	}
-	if len(loaded.Packages["gawk"]) != 1 || len(loaded.Provides["awk"]) != 1 {
+	if entry := loaded.Packages["gawk"]["5.3.0"]; len(loaded.Packages["gawk"]) != 1 || entry.File != "pool/gawk.deb" || entry.SHA256 != strings.Repeat("a", 64) {
 		t.Fatalf("cached index mismatch: %#v", loaded)
+	}
+	if providers := loaded.Provides["awk"]; len(providers) != 1 || providers[0] != "gawk" {
+		t.Fatalf("cached Provides index mismatch: %#v", loaded.Provides)
 	}
 }
 

@@ -1,0 +1,136 @@
+package apt
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/oversonv/snowman/internal/domain"
+)
+
+// SEC-02 regression: a verified fetch populates the disk cache; hand-editing
+// the cached Packages entries (attacker filename+sha256, still within TTL)
+// must not be trusted on a cache hit.
+func TestDiskCacheRejectsTamperedPackagesEntries(t *testing.T) {
+	packages := []string{
+		"Package: demo\nVersion: 1.0-1\nArchitecture: aarch64\nFilename: pool/main/d/demo/demo_1.0-1_aarch64.deb\nSize: 800\nSHA256: " + strings.Repeat("a", 64) + "\n",
+	}
+	server := testAPTRepository(t, "aarch64", packages)
+	defer server.Close()
+	channel := domain.Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}
+	cacheDir := t.TempDir()
+
+	fresh, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := fresh.Packages["demo"]["1.0-1"]
+	if orig.File == "" || orig.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("unexpected fresh entry: %#v", orig)
+	}
+
+	// Tamper with the cached JSON exactly as an attacker with write access
+	// to the cache dir would: substitute attacker file+hash.
+	cachePath := repositoryDiskCachePath(cacheDir, channel)
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	pkgs := doc["packages"].(map[string]any)["demo"].(map[string]any)["1.0-1"].(map[string]any)
+	pkgs["file"] = "pool/evil/evil_1.0-1_aarch64.deb"
+	pkgs["sha256"] = strings.Repeat("e", 64)
+	tampered, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, tampered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded.Packages["demo"]["1.0-1"]
+	if got.File != orig.File || got.SHA256 != orig.SHA256 {
+		t.Fatalf("tampered cache entry was trusted: got file=%q sha256=%q, want original file=%q sha256=%q", got.File, got.SHA256, orig.File, orig.SHA256)
+	}
+}
+
+// SEC-02 regression: a cache file seeded from scratch (legacy format, no
+// verification material — as a poisoned cache from an earlier unverified
+// write would look) must be a miss, never a trusted hit.
+func TestDiskCacheRejectsSeededLegacyCacheWithoutVerificationMaterial(t *testing.T) {
+	packages := []string{
+		"Package: demo\nVersion: 1.0-1\nArchitecture: aarch64\nFilename: pool/main/d/demo/demo_1.0-1_aarch64.deb\nSize: 800\nSHA256: " + strings.Repeat("a", 64) + "\n",
+	}
+	server := testAPTRepository(t, "aarch64", packages)
+	defer server.Close()
+	channel := domain.Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}
+	cacheDir := t.TempDir()
+
+	// Seed a legacy-format cache entry pointing at an attacker package.
+	idx := domain.RepositoryIndex{
+		Debian: true,
+		Packages: map[string]map[string]domain.RepositoryVersion{
+			"demo": {"1.0-1": {Package: "demo", Version: "1.0-1", File: "pool/evil/evil.deb", SHA256: strings.Repeat("e", 64), Size: 1, Architecture: "aarch64", Debian: true}},
+		},
+	}
+	SaveRepositoryIndexToDiskCache(cacheDir, channel, idx)
+	if _, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel); ok {
+		t.Fatal("seeded legacy cache without verification material was trusted as a hit")
+	}
+
+	loaded, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded.Packages["demo"]["1.0-1"]
+	if got.File != "pool/main/d/demo/demo_1.0-1_aarch64.deb" || got.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("expected verified refetch after rejecting seeded cache, got %#v", got)
+	}
+}
+
+// A legitimately verified cache must still serve offline (no network):
+// re-verification runs against the cached signed Release material.
+func TestDiskCacheVerifiedHitWithoutNetwork(t *testing.T) {
+	packages := []string{
+		"Package: demo\nVersion: 1.0-1\nArchitecture: aarch64\nFilename: pool/main/d/demo/demo_1.0-1_aarch64.deb\nSize: 800\nSHA256: " + strings.Repeat("a", 64) + "\n",
+	}
+	server := testAPTRepository(t, "aarch64", packages)
+	channel := domain.Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}
+	cacheDir := t.TempDir()
+	if _, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir}); err != nil {
+		t.Fatal(err)
+	}
+	server.Close() // no network from here on
+
+	loaded, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel)
+	if !ok {
+		t.Fatal("verified cache should hit offline")
+	}
+	got := loaded.Packages["demo"]["1.0-1"]
+	if got.File != "pool/main/d/demo/demo_1.0-1_aarch64.deb" || got.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("offline cache entry mismatch: %#v", got)
+	}
+	info, err := os.Stat(repositoryDiskCachePath(cacheDir, channel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("cache file permissions = %o, want owner-only", info.Mode().Perm())
+	}
+	dirInfo, err := os.Stat(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("cache dir permissions = %o, want owner-only", dirInfo.Mode().Perm())
+	}
+}

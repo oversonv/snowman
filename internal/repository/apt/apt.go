@@ -86,60 +86,91 @@ func DefaultChannel(channel domain.Channel) domain.Channel {
 	return channel
 }
 
+// verifiedIndexMaterial carries the signed Release material and the exact
+// Packages index bytes whose SHA256/Size entries appear in that signed
+// Release. It lets the disk cache re-verify a cached index (gpgv over the
+// cached signed Release, then hash-check of the cached index bytes)
+// instead of trusting the cached JSON entries.
+type verifiedIndexMaterial struct {
+	// Kind is "inrelease" (clearsigned) or "release" (detached signature).
+	Kind string
+	// SignedRelease is the raw InRelease bytes, or the raw Release bytes
+	// when Kind is "release".
+	SignedRelease []byte
+	// ReleaseSignature is the detached Release.gpg bytes (Kind "release" only).
+	ReleaseSignature []byte
+	// Files are the compressed Packages index bytes as fetched, keyed by
+	// their Release-relative path.
+	Files []cachedIndexFile
+}
+
 // LoadAPTIndex fetches, verifies, and parses an APT repository index.
 func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, error) {
+	index, _, err := loadAPTIndexVerified(ctx, channel)
+	return index, err
+}
+
+// loadAPTIndexVerified is LoadAPTIndex plus the verification material needed
+// to re-verify the result offline from the disk cache.
+func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, *verifiedIndexMaterial, error) {
 	channel = DefaultChannel(channel)
 	if channel.URL == "" || !ValidToken(channel.Distribution) || !ValidToken(channel.Component) || !ValidDebianArchitecture(channel.Architecture) {
-		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "APT channel has an invalid URL, distribution, component, or architecture")
+		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "APT channel has an invalid URL, distribution, component, or architecture")
 	}
 	base, err := url.Parse(strings.TrimRight(channel.URL, "/") + "/")
 	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
-		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid APT repository URL")
+		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "invalid APT repository URL")
 	}
 
+	material := &verifiedIndexMaterial{}
 	var releaseRaw []byte
 	inReleasePath := "dists/" + channel.Distribution + "/InRelease"
 	inReleaseURL := base.ResolveReference(&url.URL{Path: inReleasePath}).String()
 	inReleaseRaw, inRelErr := FetchBytesLimited(ctx, inReleaseURL, 8<<20)
 	if inRelErr == nil {
 		if err := VerifyAPTInReleaseSignature(ctx, inReleaseRaw, channel); err != nil {
-			return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
+			return domain.RepositoryIndex{}, nil, apperrors.New("repository_signature", err.Error())
 		}
 		extracted, extractErr := extractClearsignedPayload(inReleaseRaw)
 		if extractErr != nil {
-			return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid InRelease metadata: "+extractErr.Error())
+			return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "invalid InRelease metadata: "+extractErr.Error())
 		}
 		releaseRaw = extracted
+		material.Kind = "inrelease"
+		material.SignedRelease = inReleaseRaw
 	} else if isApplicationError(inRelErr, "not_found") {
 		releasePath := "dists/" + channel.Distribution + "/Release"
 		releaseURL := base.ResolveReference(&url.URL{Path: releasePath}).String()
 		releaseRaw, err = FetchBytesLimited(ctx, releaseURL, 8<<20)
 		if err != nil {
-			return domain.RepositoryIndex{}, err
+			return domain.RepositoryIndex{}, nil, err
 		}
 		signatureURL := releaseURL + ".gpg"
 		signatureRaw, err := FetchBytesLimited(ctx, signatureURL, 1<<20)
 		if err != nil {
-			return domain.RepositoryIndex{}, apperrors.New("repository_signature", "cannot fetch detached Release signature: "+err.Error())
+			return domain.RepositoryIndex{}, nil, apperrors.New("repository_signature", "cannot fetch detached Release signature: "+err.Error())
 		}
 		if err := VerifyAPTReleaseSignature(ctx, releaseRaw, signatureRaw, channel); err != nil {
-			return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
+			return domain.RepositoryIndex{}, nil, apperrors.New("repository_signature", err.Error())
 		}
+		material.Kind = "release"
+		material.SignedRelease = releaseRaw
+		material.ReleaseSignature = signatureRaw
 	} else {
-		return domain.RepositoryIndex{}, inRelErr
+		return domain.RepositoryIndex{}, nil, inRelErr
 	}
 	release, err := ParseAPTRelease(string(releaseRaw))
 	if err != nil {
-		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid Release metadata: "+err.Error())
+		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "invalid Release metadata: "+err.Error())
 	}
 	if err := ValidateReleaseFreshness(release, time.Now()); err != nil {
-		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", err.Error())
+		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", err.Error())
 	}
 	if !containsString(release.Components, channel.Component) && len(release.Components) > 0 {
-		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "component "+channel.Component+" is not published by this distribution")
+		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "component "+channel.Component+" is not published by this distribution")
 	}
 	if len(release.Architectures) > 0 && !containsString(release.Architectures, channel.Architecture) {
-		return domain.RepositoryIndex{}, apperrors.New("unsupported_architecture", channel.Architecture)
+		return domain.RepositoryIndex{}, nil, apperrors.New("unsupported_architecture", channel.Architecture)
 	}
 
 	architectures := []string{channel.Architecture}
@@ -151,46 +182,57 @@ func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.Repositor
 	loadedNative := false
 	for _, arch := range architectures {
 		prefix := channel.Component + "/binary-" + arch + "/Packages"
-		indexRaw, err := fetchAPTIndexAt(ctx, base, channel.Distribution, prefix, release)
+		fetched, indexRaw, err := fetchAPTIndexAt(ctx, base, channel.Distribution, prefix, release)
 		if err != nil {
 			if isApplicationError(err, "not_found") && arch == "all" {
 				continue
 			}
 			if isApplicationError(err, "not_found") && arch == channel.Architecture {
-				return domain.RepositoryIndex{}, apperrors.New("not_found", "APT Packages index for architecture "+arch)
+				return domain.RepositoryIndex{}, nil, apperrors.New("not_found", "APT Packages index for architecture "+arch)
 			}
-			return domain.RepositoryIndex{}, err
+			return domain.RepositoryIndex{}, nil, err
 		}
+		fetched.Architecture = arch
+		material.Files = append(material.Files, fetched)
 		loadedAny = true
 		if arch == channel.Architecture {
 			loadedNative = true
 		}
 		entries, err := ParseAPTPackages(indexRaw)
 		if err != nil {
-			return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid Packages index: "+err.Error())
+			return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "invalid Packages index: "+err.Error())
 		}
-		for _, item := range entries {
-			if item.Architecture != "all" && item.Architecture != channel.Architecture {
-				continue
-			}
-			key := version.NormalizePackageName(item.Package)
-			if result.Packages[key] == nil {
-				result.Packages[key] = map[string]domain.RepositoryVersion{}
-			}
-			if previous, exists := result.Packages[key][item.Version]; exists {
-				if previous.File != item.File || previous.SHA256 != item.SHA256 {
-					return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "conflicting duplicate package entry: "+item.Package+"#"+item.Version)
-				}
-				continue
-			}
-			result.Packages[key][item.Version] = item
+		if err := mergeAPTEntries(&result, entries, channel.Architecture); err != nil {
+			return domain.RepositoryIndex{}, nil, err
 		}
 	}
 	if !loadedAny || !loadedNative {
-		return domain.RepositoryIndex{}, apperrors.New("not_found", "APT Packages indexes for "+channel.Architecture)
+		return domain.RepositoryIndex{}, nil, apperrors.New("not_found", "APT Packages indexes for "+channel.Architecture)
 	}
 	BuildProvidesIndex(&result)
-	return result, nil
+	return result, material, nil
+}
+
+// mergeAPTEntries inserts parsed Packages entries for arch into result,
+// rejecting conflicting duplicates, exactly as the fresh-fetch path did.
+func mergeAPTEntries(result *domain.RepositoryIndex, entries []domain.RepositoryVersion, channelArch string) error {
+	for _, item := range entries {
+		if item.Architecture != "all" && item.Architecture != channelArch {
+			continue
+		}
+		key := version.NormalizePackageName(item.Package)
+		if result.Packages[key] == nil {
+			result.Packages[key] = map[string]domain.RepositoryVersion{}
+		}
+		if previous, exists := result.Packages[key][item.Version]; exists {
+			if previous.File != item.File || previous.SHA256 != item.SHA256 {
+				return apperrors.New("invalid_repository", "conflicting duplicate package entry: "+item.Package+"#"+item.Version)
+			}
+			continue
+		}
+		result.Packages[key][item.Version] = item
+	}
+	return nil
 }
 
 // VerifyAPTInReleaseSignature verifies an inline clearsigned InRelease file using gpgv.
@@ -386,7 +428,7 @@ func collectAPTKeyrings(patterns []string) ([]string, error) {
 	return keyrings, nil
 }
 
-func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix string, release Release) ([]byte, error) {
+func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix string, release Release) (cachedIndexFile, []byte, error) {
 	candidates := []struct {
 		suffix string
 		kind   string
@@ -410,25 +452,25 @@ func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix st
 			if isApplicationError(err, "not_found") {
 				continue
 			}
-			return nil, err
+			return cachedIndexFile{}, nil, err
 		}
 		if int64(len(raw)) != digest.Size {
-			return nil, apperrors.New("invalid_repository", "Packages index size does not match Release metadata: "+relative)
+			return cachedIndexFile{}, nil, apperrors.New("invalid_repository", "Packages index size does not match Release metadata: "+relative)
 		}
 		sum := sha256.Sum256(raw)
 		if hex.EncodeToString(sum[:]) != digest.SHA256 {
-			return nil, apperrors.New("checksum_mismatch", "APT index "+relative)
+			return cachedIndexFile{}, nil, apperrors.New("checksum_mismatch", "APT index "+relative)
 		}
 		decoded, err := decompressAPTIndex(ctx, raw, candidate.kind)
 		if err != nil {
-			return nil, apperrors.New("invalid_repository", "cannot decompress "+relative+": "+err.Error())
+			return cachedIndexFile{}, nil, apperrors.New("invalid_repository", "cannot decompress "+relative+": "+err.Error())
 		}
-		return decoded, nil
+		return cachedIndexFile{Path: relative, Kind: candidate.kind, Data: raw}, decoded, nil
 	}
 	if lastErr != nil {
-		return nil, lastErr
+		return cachedIndexFile{}, nil, lastErr
 	}
-	return nil, apperrors.New("not_found", "APT Packages index "+prefix)
+	return cachedIndexFile{}, nil, apperrors.New("not_found", "APT Packages index "+prefix)
 }
 
 func decompressAPTIndex(ctx context.Context, raw []byte, kind string) ([]byte, error) {
