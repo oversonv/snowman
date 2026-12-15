@@ -8,8 +8,11 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/oversonv/snowman/internal/platform"
 )
 
 type debFixtureEntry struct {
@@ -77,6 +80,19 @@ func makeTarFixture(t *testing.T, entries []debFixtureEntry, compressed string) 
 		}
 		return out
 	}
+	if compressed == "zst" {
+		tool, err := exec.LookPath("zstd")
+		if err != nil {
+			t.Skip("zstd is unavailable; zst fixture skipped")
+		}
+		cmd := exec.Command(tool, "-c", "-q")
+		cmd.Stdin = bytes.NewReader(plain)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("zstd fixture compression: %v", err)
+		}
+		return out
+	}
 	t.Fatalf("unsupported test compression %q", compressed)
 	return nil
 }
@@ -97,6 +113,9 @@ func makeDebFixtureWithControlEntries(t *testing.T, control string, extraControl
 	} else if compression == "xz" {
 		controlSuffix += ".xz"
 		dataSuffix += ".xz"
+	} else if compression == "zst" {
+		controlSuffix += ".zst"
+		dataSuffix += ".zst"
 	}
 	members := []struct {
 		name string
@@ -127,7 +146,7 @@ func makeDebFixtureWithControlEntries(t *testing.T, control string, extraControl
 }
 func TestDebPackageConversionGzipAndXz(t *testing.T) {
 	control := "Package: sample\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
-	for _, compression := range []string{"gz", "xz"} {
+	for _, compression := range []string{"gz", "xz", "zst"} {
 		t.Run(compression, func(t *testing.T) {
 			deb := makeDebFixture(t, control, []debFixtureEntry{{Name: "./usr/bin/sample", Data: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755}}, compression)
 			if _, err := ToZip(context.Background(), deb); err != nil {
@@ -329,6 +348,39 @@ func TestDebCompressionReaderLimit(t *testing.T) {
 		if _, decompressErr := RunXZDecompress(context.Background(), compressed, 100); decompressErr == nil {
 			t.Fatal("XZ decompression exceeded its output limit without an error")
 		}
+	}
+	if zstd, err := exec.LookPath("zstd"); err == nil {
+		cmd := exec.Command(zstd, "-c", "-q")
+		cmd.Stdin = bytes.NewReader(data)
+		compressed, compressErr := cmd.Output()
+		if compressErr != nil {
+			t.Fatal(compressErr)
+		}
+		if _, decompressErr := RunZstdDecompress(context.Background(), compressed, 100); decompressErr == nil {
+			t.Fatal("zstd decompression exceeded its output limit without an error")
+		}
+		if _, decompressErr := DecompressDebTar(context.Background(), compressed, "control.tar.zst", 100); decompressErr == nil {
+			t.Fatal("zstd control.tar decompression exceeded its output limit without an error")
+		}
+	} else {
+		t.Log("zstd unavailable; zstd limit check skipped")
+	}
+}
+func TestDebZstdMissingBinaryCleanError(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if _, err := DecompressDebTar(context.Background(), []byte("not-zstd"), "control.tar.zst", 100); err == nil || !strings.Contains(err.Error(), "zstd is required") {
+		t.Fatalf("missing zstd binary (bounded path) = %v, want clean 'zstd is required' error", err)
+	}
+	if _, err := RunZstdDecompress(context.Background(), []byte("not-zstd"), 100); err == nil || !strings.Contains(err.Error(), "zstd is required") {
+		t.Fatalf("missing zstd binary (RunZstdDecompress) = %v, want clean 'zstd is required' error", err)
+	}
+	stream, err := decompressStream(context.Background(), []byte("not-zstd"), "data.tar.zst")
+	if err == nil {
+		stream.Close()
+		t.Fatal("missing zstd binary (streaming path) accepted raw bytes instead of a clean error")
+	}
+	if !strings.Contains(err.Error(), "zstd is required") {
+		t.Fatalf("missing zstd binary (streaming path) = %v, want clean 'zstd is required' error", err)
 	}
 }
 func TestDebianArchitectureRestrictionsAreApplied(t *testing.T) {

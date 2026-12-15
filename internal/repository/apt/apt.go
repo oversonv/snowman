@@ -37,6 +37,14 @@ type Release struct {
 	Date          time.Time
 	ValidUntil    time.Time
 	SHA256        map[string]IndexDigest
+	// AcquireByHash reports the signed Release's Acquire-By-Hash field:
+	// the repository publishes index (and pool) objects under
+	// by-hash/<algo>/<hash> paths. The by-hash fetch fallback in
+	// fetchAPTIndexAt is attempted on a plain-path 404 regardless, since
+	// any object fetched that way is still verified against the signed
+	// Release SHA256/Size entry before use; this field records what the
+	// signed metadata advertised.
+	AcquireByHash bool
 }
 
 // IndexDigest holds a SHA256 digest and size from an APT Release file.
@@ -596,6 +604,7 @@ func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix st
 		{".bz2", "bz2"},
 		{"", "plain"},
 		{".xz", "xz"},
+		{".zst", "zst"},
 	}
 	var lastErr error
 	for _, candidate := range candidates {
@@ -606,6 +615,32 @@ func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix st
 		}
 		indexURL := base.ResolveReference(&url.URL{Path: "dists/" + distribution + "/" + relative}).String()
 		raw, err := FetchBytesLimited(ctx, indexURL, maxAPTIndexCompressed)
+		if isApplicationError(err, "not_found") {
+			// Acquire-By-Hash fallback (INT-04): the plain path is gone
+			// (stale Release, partial mirror) but the object may still
+			// exist under its content hash. Try the by-hash location
+			// beside the index file first (the layout APT servers
+			// publish, e.g. main/binary-amd64/by-hash/SHA256/<hash>),
+			// then the distribution-root by-hash location. Fetched
+			// bytes are verified against the signed Release entry
+			// below exactly like a plain-path fetch.
+			dir := relative[:strings.LastIndex(relative, "/")]
+			for _, byHashRelative := range []string{
+				dir + "/by-hash/SHA256/" + digest.SHA256,
+				"by-hash/SHA256/" + digest.SHA256,
+			} {
+				byHashURL := base.ResolveReference(&url.URL{Path: "dists/" + distribution + "/" + byHashRelative}).String()
+				byHashRaw, byHashErr := FetchBytesLimited(ctx, byHashURL, maxAPTIndexCompressed)
+				if byHashErr == nil {
+					raw, err = byHashRaw, nil
+					break
+				}
+				if !isApplicationError(byHashErr, "not_found") {
+					return cachedIndexFile{}, nil, byHashErr
+				}
+				lastErr = byHashErr
+			}
+		}
 		if err != nil {
 			lastErr = err
 			if isApplicationError(err, "not_found") {
@@ -658,6 +693,8 @@ func decompressAPTIndex(ctx context.Context, raw []byte, kind string) ([]byte, e
 		reader = bzip2.NewReader(bytes.NewReader(raw))
 	case "xz":
 		return deb.RunXZDecompress(ctx, raw, maxAPTIndexDecompressed)
+	case "zst":
+		return deb.RunZstdDecompress(ctx, raw, maxAPTIndexDecompressed)
 	default:
 		return nil, fmt.Errorf("unsupported compression %q", kind)
 	}
@@ -696,6 +733,10 @@ func ParseAPTRelease(raw string) (Release, error) {
 		Architectures: strings.Fields(fields["architectures"]),
 		Components:    strings.Fields(fields["components"]),
 		SHA256:        map[string]IndexDigest{},
+	}
+	switch strings.ToLower(strings.TrimSpace(fields["acquire-by-hash"])) {
+	case "yes", "true":
+		result.AcquireByHash = true
 	}
 	for fieldName, destination := range map[string]*time.Time{"date": &result.Date, "valid-until": &result.ValidUntil} {
 		value := strings.TrimSpace(fields[fieldName])

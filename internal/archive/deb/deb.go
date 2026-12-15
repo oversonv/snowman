@@ -509,23 +509,9 @@ func decompressStream(ctx context.Context, raw []byte, memberName string) (io.Re
 	case strings.HasSuffix(memberName, ".bz2"):
 		return io.NopCloser(bzip2.NewReader(bytes.NewReader(raw))), nil
 	case strings.HasSuffix(memberName, ".xz"):
-		tool, err := exec.LookPath("xz")
-		if err != nil {
-			return nil, fmt.Errorf("xz is required to read xz-compressed Debian archives")
-		}
-		pipeCtx, cancel := context.WithCancel(ctx)
-		cmd := exec.CommandContext(pipeCtx, tool, "-dc", "--")
-		cmd.Stdin = bytes.NewReader(raw)
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("xz decompression failed: %w", err)
-		}
-		if err := cmd.Start(); err != nil {
-			cancel()
-			return nil, fmt.Errorf("xz decompression failed: %w", err)
-		}
-		return &xzStream{reader: stdout, cmd: cmd, cancel: cancel}, nil
+		return startExternalDecompressStream(ctx, raw, "xz")
+	case strings.HasSuffix(memberName, ".zst"):
+		return startExternalDecompressStream(ctx, raw, "zstd")
 	default:
 		return io.NopCloser(bytes.NewReader(raw)), nil
 	}
@@ -541,6 +527,28 @@ func (s *xzStream) Read(p []byte) (int, error) { return s.reader.Read(p) }
 func (s *xzStream) Close() error {
 	s.cancel()
 	return s.cmd.Wait()
+}
+
+// startExternalDecompressStream starts "<tool> -dc" streaming decompression
+// of raw (xz or zstd), mirroring the original xz streaming path.
+func startExternalDecompressStream(ctx context.Context, raw []byte, toolName string) (io.ReadCloser, error) {
+	tool, err := exec.LookPath(toolName)
+	if err != nil {
+		return nil, fmt.Errorf("%s is required to read %s-compressed Debian archives", toolName, toolName)
+	}
+	pipeCtx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(pipeCtx, tool, "-dc", "--")
+	cmd.Stdin = bytes.NewReader(raw)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("%s decompression failed: %w", toolName, err)
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("%s decompression failed: %w", toolName, err)
+	}
+	return &xzStream{reader: stdout, cmd: cmd, cancel: cancel}, nil
 }
 
 // ReadDebAr parses an ar archive from raw .deb bytes.
@@ -646,6 +654,8 @@ func DecompressDebTar(ctx context.Context, raw []byte, memberName string, limit 
 		reader = bzip2.NewReader(bytes.NewReader(raw))
 	case strings.HasSuffix(memberName, ".tar.xz") || strings.HasSuffix(memberName, ".tar.lzma"):
 		return RunXZDecompress(ctx, raw, limit)
+	case strings.HasSuffix(memberName, ".tar.zst"):
+		return RunZstdDecompress(ctx, raw, limit)
 	default:
 		return nil, fmt.Errorf("unsupported Debian tar compression: %s", memberName)
 	}
@@ -675,15 +685,24 @@ func (w *limitedOutput) Write(data []byte) (int, error) {
 
 // RunXZDecompress decompresses raw xz/lzma data with a strict output byte limit.
 func RunXZDecompress(parent context.Context, raw []byte, limit int64) ([]byte, error) {
+	return runLimitedExternalDecompress(parent, raw, limit, "xz")
+}
+
+// RunZstdDecompress decompresses raw zstd data with a strict output byte limit.
+func RunZstdDecompress(parent context.Context, raw []byte, limit int64) ([]byte, error) {
+	return runLimitedExternalDecompress(parent, raw, limit, "zstd")
+}
+
+func runLimitedExternalDecompress(parent context.Context, raw []byte, limit int64, toolName string) ([]byte, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
 	if limit <= 0 {
 		return nil, fmt.Errorf("invalid decompressed output limit")
 	}
-	tool, err := exec.LookPath("xz")
+	tool, err := exec.LookPath(toolName)
 	if err != nil {
-		return nil, fmt.Errorf("xz is required to read xz-compressed Debian archives")
+		return nil, fmt.Errorf("%s is required to read %s-compressed Debian archives", toolName, toolName)
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
@@ -699,9 +718,9 @@ func RunXZDecompress(parent context.Context, raw []byte, limit int64) ([]byte, e
 			return nil, errDecompressedOutputLimit
 		}
 		if stderr.buffer.Len() > 0 {
-			return nil, fmt.Errorf("xz decompression failed: %w: %s", err, strings.TrimSpace(stderr.buffer.String()))
+			return nil, fmt.Errorf("%s decompression failed: %w: %s", toolName, err, strings.TrimSpace(stderr.buffer.String()))
 		}
-		return nil, fmt.Errorf("xz decompression failed: %w", err)
+		return nil, fmt.Errorf("%s decompression failed: %w", toolName, err)
 	}
 	return output.buffer.Bytes(), nil
 }

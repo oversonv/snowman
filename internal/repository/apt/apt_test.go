@@ -92,7 +92,7 @@ func signAPTTestRelease(t *testing.T, release []byte) []byte {
 	if aptTestKeyErr != nil {
 		t.Fatal(aptTestKeyErr)
 	}
-	for _, channel := range []string{"TERMUX", "MAIN", "FIRST", "SECOND", "MODIFIED", "OFFLINE", "ROOT", "X11", "UNSIGNED", "XZ"} {
+	for _, channel := range []string{"TERMUX", "MAIN", "FIRST", "SECOND", "MODIFIED", "OFFLINE", "ROOT", "X11", "UNSIGNED", "XZ", "ZSTD", "BYHASH"} {
 		t.Setenv("SNOWMAN_KEYRING_"+channel, aptTestKeyring)
 	}
 	aptTestSignMu.Lock()
@@ -349,6 +349,124 @@ func TestAPTRepositoryIndexSupportsXZPackages(t *testing.T) {
 	}
 	if _, ok := index.Packages["xz-demo"]; !ok {
 		t.Fatalf("xz APT index package not found: %#v", index.Packages)
+	}
+}
+func zstdBytes(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	tool, err := exec.LookPath("zstd")
+	if err != nil {
+		t.Skip("zstd is unavailable; zst fixture skipped")
+	}
+	cmd := exec.Command(tool, "-c", "-q")
+	cmd.Stdin = bytes.NewReader(raw)
+	compressed, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("zstd fixture compression: %v", err)
+	}
+	return compressed
+}
+func TestAPTRepositoryIndexSupportsZstdPackages(t *testing.T) {
+	packagesRaw := []byte("Package: zstd-demo\nVersion: 1.0-1\nArchitecture: " + platform.DebianArchitecture() + "\nFilename: pool/zstd-demo.deb\nSize: 1\nSHA256: " + strings.Repeat("a", 64) + "\n")
+	compressed := zstdBytes(t, packagesRaw)
+	sum := sha256.Sum256(compressed)
+	architecture := platform.DebianArchitecture()
+	release := fmt.Sprintf("Date: %s\nArchitectures: %s\nComponents: main\nSHA256:\n %s %d main/binary-%s/Packages.zst\n", time.Now().UTC().Format(time.RFC1123), architecture, hex.EncodeToString(sum[:]), len(compressed), architecture)
+	signature := signAPTTestRelease(t, []byte(release))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dists/stable/Release":
+			_, _ = w.Write([]byte(release))
+		case "/dists/stable/Release.gpg":
+			_, _ = w.Write(signature)
+		case "/dists/stable/main/binary-" + architecture + "/Packages.zst":
+			_, _ = w.Write(compressed)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	channel := domain.Channel{Name: "zstd", URL: server.URL, Distribution: "stable", Component: "main", Architecture: architecture}
+	cacheDir := t.TempDir()
+	index, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatalf("zstd APT index failed: %v", err)
+	}
+	if _, ok := index.Packages["zstd-demo"]; !ok {
+		t.Fatalf("zstd APT index package not found: %#v", index.Packages)
+	}
+	// The verified disk cache must round-trip a "zst"-kind index file.
+	cached, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel)
+	if !ok {
+		t.Fatal("zstd APT index did not load from verified disk cache")
+	}
+	if _, ok := cached.Packages["zstd-demo"]; !ok {
+		t.Fatalf("cached zstd APT index package not found: %#v", cached.Packages)
+	}
+}
+func TestDecompressAPTIndexZstdMissingBinary(t *testing.T) {
+	raw := []byte("Package: demo\n")
+	t.Setenv("PATH", t.TempDir())
+	if _, err := decompressAPTIndex(context.Background(), raw, "zst"); err == nil || !strings.Contains(err.Error(), "zstd is required") {
+		t.Fatalf("missing zstd binary = %v, want clean 'zstd is required' error", err)
+	}
+}
+func TestParseAPTReleaseAcquireByHash(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"yes", true}, {"no", false}, {"", false}} {
+		raw := fmt.Sprintf("Architectures: aarch64\nComponents: main\nAcquire-By-Hash: %s\nSHA256:\n %s 999 main/binary-aarch64/Packages.gz\n", tc.value, strings.Repeat("c", 64))
+		release, err := ParseAPTRelease(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if release.AcquireByHash != tc.want {
+			t.Fatalf("Acquire-By-Hash %q parsed as %v, want %v", tc.value, release.AcquireByHash, tc.want)
+		}
+	}
+}
+func TestAPTRepositoryIndexByHashFallback(t *testing.T) {
+	architecture := platform.DebianArchitecture()
+	packagesRaw := []byte("Package: byhash-demo\nVersion: 1.0-1\nArchitecture: " + architecture + "\nFilename: pool/byhash-demo.deb\nSize: 1\nSHA256: " + strings.Repeat("a", 64) + "\n")
+	compressed := gzipBytes(t, packagesRaw)
+	sum := sha256.Sum256(compressed)
+	hash := hex.EncodeToString(sum[:])
+	for _, tc := range []struct {
+		name       string
+		byHashPath string
+		acquire    string
+	}{
+		{name: "dir-local with Acquire-By-Hash yes", byHashPath: "/dists/stable/main/binary-" + architecture + "/by-hash/SHA256/" + hash, acquire: "yes\n"},
+		{name: "dist-root with Acquire-By-Hash no", byHashPath: "/dists/stable/by-hash/SHA256/" + hash, acquire: "no\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := fmt.Sprintf("Date: %s\nArchitectures: %s\nComponents: main\nAcquire-By-Hash: %sSHA256:\n %s %d main/binary-%s/Packages.gz\n", time.Now().UTC().Format(time.RFC1123), architecture, tc.acquire, hash, len(compressed), architecture)
+			signature := signAPTTestRelease(t, []byte(release))
+			byHashPath := tc.byHashPath
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/dists/stable/Release":
+					_, _ = w.Write([]byte(release))
+				case "/dists/stable/Release.gpg":
+					_, _ = w.Write(signature)
+				default:
+					if r.URL.Path == byHashPath {
+						_, _ = w.Write(compressed)
+						return
+					}
+					// Plain Packages.gz path intentionally 404s.
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			index, err := LoadAPTIndex(context.Background(), domain.Channel{Name: "byhash", URL: server.URL, Distribution: "stable", Component: "main", Architecture: architecture})
+			if err != nil {
+				t.Fatalf("by-hash fallback failed: %v", err)
+			}
+			if _, ok := index.Packages["byhash-demo"]; !ok {
+				t.Fatalf("by-hash APT index package not found: %#v", index.Packages)
+			}
+		})
 	}
 }
 func TestAPTReleaseFreshnessValidation(t *testing.T) {

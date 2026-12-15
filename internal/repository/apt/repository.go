@@ -681,7 +681,7 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 			return domain.RepositoryIndex{}, false
 		}
 		switch file.Kind {
-		case "gz", "bz2", "plain", "xz":
+		case "gz", "bz2", "plain", "xz", "zst":
 		default:
 			return domain.RepositoryIndex{}, false
 		}
