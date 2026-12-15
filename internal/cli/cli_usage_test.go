@@ -212,7 +212,7 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.6.1\nstatus: release\ndata: 2026-12-15\n"
+	want := "name: snowman\nversion: 1.7.0\nstatus: release\ndata: 2026-12-16\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
