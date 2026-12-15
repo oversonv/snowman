@@ -30,7 +30,10 @@ func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen b
 		return err
 	}
 	key := gversion.NormalizePackageName(name)
-	p, ok := store.PackagesForProfile(db, settings.ProfileName)[key]
+	// PERF-10 (local reuse only): no db mutation intervenes before
+	// plan.Resolved below, so one build serves the lookup and the plan.
+	profilePackages := store.PackagesForProfile(db, settings.ProfileName)
+	p, ok := profilePackages[key]
 	if !ok {
 		return apperrors.New("package_not_installed", spec)
 	}
@@ -52,7 +55,7 @@ func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen b
 	}
 	plan := NewPackagePlan()
 	plan.ParallelDownload = true
-	plan.Resolved = store.PackagesForProfile(db, settings.ProfileName)
+	plan.Resolved = profilePackages
 	plan.Frozen = map[string]string{}
 	for packageName, packageVersion := range db.ProfileFrozen[settings.ProfileName] {
 		plan.Frozen[packageName] = packageVersion

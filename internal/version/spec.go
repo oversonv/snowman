@@ -39,6 +39,32 @@ func ValidateVersion(v string) error {
 
 // NormalizePackageName canonicalizes a package name to lowercase hyphenated form.
 func NormalizePackageName(name string) string {
+	// Fast path (PERF-10): already-canonical ASCII names are returned
+	// unchanged without a regexp pass or allocation. Anything the slow
+	// path could change — an uppercase letter, '_' or '.', a run of
+	// '-' that would collapse, or a non-ASCII byte (whose lowercasing
+	// is unicode-aware) — falls through to the regexp path.
+	prevHyphen := false
+	needsSlowPath := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c == '_', c == '.', c >= 0x80:
+			needsSlowPath = true
+		case c == '-':
+			if prevHyphen {
+				needsSlowPath = true
+			}
+			prevHyphen = true
+			continue
+		}
+		if c != '-' {
+			prevHyphen = false
+		}
+	}
+	if !needsSlowPath {
+		return name
+	}
 	return strings.ToLower(packageNameNormalizePattern.ReplaceAllString(name, "-"))
 }
 

@@ -438,9 +438,14 @@ func InspectRepositoryPackageWithOptions(ctx context.Context, settings domain.Se
 	if err != nil {
 		return domain.PackageInfo{}, err
 	}
+	// PERF-10 (local reuse only): db is not passed to, or mutated by,
+	// any callee below, so one PackagesForProfile build serves both
+	// the installed-package shortcut and the installedVer lookup
+	// instead of rebuilding it 2x per call.
+	installed := store.PackagesForProfile(db, settings.ProfileName)
 	if repo == "" {
-		if pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[gversion.NormalizePackageName(name)]; ok && (version == "" || strings.EqualFold(version, "latest") || gversion.Equal(pkg.Version, version)) {
-			return inspectInstalledPackage(settings, store.PackagesForProfile(db, settings.ProfileName), pkg), nil
+		if pkg, ok := installed[gversion.NormalizePackageName(name)]; ok && (version == "" || strings.EqualFold(version, "latest") || gversion.Equal(pkg.Version, version)) {
+			return inspectInstalledPackage(settings, installed, pkg), nil
 		}
 	}
 	cache := map[string]domain.RepositoryIndex{}
@@ -463,7 +468,7 @@ func InspectRepositoryPackageWithOptions(ctx context.Context, settings domain.Se
 		displayName = name
 	}
 	installedVer := ""
-	if pkg, ok := store.PackagesForProfile(db, settings.ProfileName)[key]; ok {
+	if pkg, ok := installed[key]; ok {
 		installedVer = pkg.Version
 	}
 	var hostDeps []string
