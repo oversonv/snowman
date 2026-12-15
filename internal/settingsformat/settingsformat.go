@@ -279,7 +279,7 @@ func DefaultSettings() domain.Settings {
 			prefix = "/data/data/com.termux/files/usr"
 		}
 		channels = append(channels, domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(), Keyring: filepath.Join(prefix, "share", "termux-keyring")})
-		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
+		channels = append(channels, domain.Channel{Name: "spkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
 	case "linux":
 		arch := platform.DebianArchitecture()
 		channels = append(channels, domain.Channel{Name: "debian", URL: "https://deb.debian.org/debian", Distribution: "stable", Component: "main", Architecture: arch, Keyring: "/usr/share/keyrings/debian-archive-keyring.gpg"})
@@ -287,7 +287,7 @@ func DefaultSettings() domain.Settings {
 		if home == "" {
 			home = os.Getenv("HOME")
 		}
-		channels = append(channels, domain.Channel{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(home, ".local", "share", "snowman", "snowpkg.gpg")})
+		channels = append(channels, domain.Channel{Name: "spkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(home, ".local", "share", "snowman", "snowpkg.gpg")})
 	}
 	return domain.Settings{Channels: channels, Enabled: []string{}}
 }

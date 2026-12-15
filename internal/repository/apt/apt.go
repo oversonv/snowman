@@ -589,6 +589,12 @@ func ChannelKeyringPath(channel domain.Channel) string {
 		return '_'
 	}, channel.Name)
 	path := strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING_" + envSuffix))
+	if path == "" && strings.EqualFold(strings.TrimSpace(channel.Name), "spkg") {
+		// Legacy env name: users who set SNOWMAN_KEYRING_SNOWPKG for the
+		// old default channel keep it working for the renamed "spkg"
+		// channel (SNOWMAN_KEYRING_SPKG, when set, wins).
+		path = strings.TrimSpace(os.Getenv("SNOWMAN_KEYRING_SNOWPKG"))
+	}
 	if path == "" {
 		path = strings.TrimSpace(channel.Keyring)
 	}

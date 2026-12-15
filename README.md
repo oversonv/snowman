@@ -45,7 +45,7 @@ Default channels:
 |---|---|---|
 | `termux` | `packages-cf.termux.dev` (Android) | `.deb` / APT |
 | `debian` | `deb.debian.org` (Linux) | `.deb` / APT |
-| `snowpkg` | `oversonv.github.io/snowpkg` | `.spkg` / signed `index.json` |
+| `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / signed `index.json` |
 
 ```sh
 snowman env search neofetch
@@ -171,7 +171,7 @@ curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | 
 |---|---|---|
 | `termux` | `packages-cf.termux.dev` (Android) | `.deb` / APT |
 | `debian` | `deb.debian.org` (Linux) | `.deb` / APT |
-| `snowpkg` | `oversonv.github.io/snowpkg` | `.spkg` / подписанный `index.json` |
+| `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / подписанный `index.json` |
 
 ```sh
 snowman env search neofetch

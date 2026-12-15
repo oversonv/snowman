@@ -38,10 +38,15 @@ type snowpkgEntry struct {
 }
 
 // IsSnowpkgChannel reports whether a channel uses the snowpkg JSON
-// index format (explicit Format "spkg", or the historical default
-// channel name "snowpkg").
+// index format (explicit Format "spkg", the current default channel
+// name "spkg", or the historical default channel name "snowpkg" — the
+// legacy name still dispatches for untouched legacy entries and
+// manually added ones).
 func IsSnowpkgChannel(channel domain.Channel) bool {
-	return channel.Format == "spkg" || strings.EqualFold(channel.Name, "snowpkg")
+	name := strings.TrimSpace(channel.Name)
+	return channel.Format == "spkg" ||
+		strings.EqualFold(name, "spkg") ||
+		strings.EqualFold(name, "snowpkg")
 }
 
 const (

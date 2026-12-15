@@ -17,7 +17,7 @@ func TestChannelListHumanOutput(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	settings := Settings{Channels: []Channel{
 		{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Keyring: "/data/data/com.termux/files/usr/share/termux-keyring"},
-		{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: "/data/data/com.termux/files/usr/share/snowman/snowpkg.gpg"},
+		{Name: "spkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: "/data/data/com.termux/files/usr/share/snowman/snowpkg.gpg"},
 	}}
 	code, out := captureOutputFile(t, &os.Stdout, func() int {
 		return dispatchChannelCommand(context.Background(), "channel list", nil, settings, AppPaths{}, "", "", "", false)
@@ -28,7 +28,7 @@ func TestChannelListHumanOutput(t *testing.T) {
 	want := "Termux channel:\n" +
 		"URL: https://packages-cf.termux.dev/apt/termux-main\n" +
 		"Keyring: /data/data/com.termux/files/usr/share/termux-keyring\n" +
-		"Snowpkg channel:\n" +
+		"Spkg channel:\n" +
 		"URL: https://oversonv.github.io/snowpkg\n" +
 		"Format: spkg\n" +
 		"Keyring: /data/data/com.termux/files/usr/share/snowman/snowpkg.gpg\n"
