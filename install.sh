@@ -171,9 +171,13 @@ emit_failure() { # MESSAGE
 		CURRENT_STEP=""
 		CURRENT_WORD=""
 	fi
-	# Light-gray "error:" prefix on terminals (same 154,165,177 gray
-	# as the Go CLI), plain otherwise.
-	printf '%s %s\n' "$(paint 'error:' "$UI_GRAY")" "$1" >&2
+	# Dim-gray "error:" prefix on terminals (same gray as the Go
+	# CLI's error:/Resolved dim), plain otherwise.
+	if [ "$COLOR" = true ]; then
+		printf '\033[2merror:\033[0m %s\n' "$1" >&2
+	else
+		printf 'error: %s\n' "$1" >&2
+	fi
 }
 
 fail() {

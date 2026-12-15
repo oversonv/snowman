@@ -26,10 +26,10 @@ const (
 	colorUsageBlueBold  = "1;38;5;75"
 	colorUsageWhiteBold = "1"
 	colorUsageLightGray = "2"
-	// colorErrorPrefix is the light gray (154,165,177 — same gray as
-	// the installer UI) used for the "error:" prefix: visible but not
-	// alarm-red and not washed-out white.
-	colorErrorPrefix     = "38;2;154;165;177"
+	// colorErrorPrefix is the dim gray (ANSI 2) used for the "error:"
+	// prefix and summary labels — same gray as the "Resolved" verb in
+	// operation summaries (single canonical gray for status text).
+	colorErrorPrefix     = "2"
 	colorUsageHeading    = "34"
 	colorUsageCyan       = "96"
 	colorUsageCyanPlain  = "36"
@@ -85,14 +85,14 @@ func uvPackageRef(name, version string) string {
 	return styleUsage(name, colorUsageBright, uvColorsEnabled()) + styleUsage("#"+version, colorUsageGray, uvColorsEnabled())
 }
 
-// uvSummaryLabel is the light-gray (154,165,177) label style for
-// install/remove/update summary lines — same gray as `error:`.
+// uvSummaryLabel is the dim-gray label style for install/remove/
+// update summary lines — same gray as `error:` and "Resolved".
 func uvSummaryLabel(value string) string {
 	return styleUsage(value, colorErrorPrefix, uvColorsEnabled())
 }
 
 func uvPackageChange(action string, pkg InstalledPackage) string {
-	// B/W markers: + and ~ in bright white, - in the light gray (154)
+	// B/W markers: + and ~ in bright white, - in the dim gray (154→2)
 	// used for `error:` — no green/yellow/red in install/remove output.
 	marker, color := "+", colorUsageBright
 	switch action {
