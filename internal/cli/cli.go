@@ -515,10 +515,10 @@ func profileDisplayName(name string) string {
 func RunCLI(argv []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	code := runCLI(ctx, argv)
-	if ctx.Err() != nil {
-		return reportError(ctx, context.Canceled)
-	}
-	return code
+	// Dispatchers already report errors (including context.Canceled ->
+	// "Interrupted." + exit 130) and return their codes. Do not override
+	// a successful result when cancellation races at exit (BUG-13): work
+	// that completed before the signal stands.
+	return runCLI(ctx, argv)
 
 }

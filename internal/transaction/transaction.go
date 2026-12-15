@@ -2,6 +2,7 @@ package transaction
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -407,9 +408,43 @@ func Apply(paths platform.AppPaths, journal Journal, db domain.Database) error {
 	return ApplyObserved(paths, journal, db, nil)
 }
 
+// ApplyContext is Apply honoring ctx (BUG-13). Cancellation is polled
+// only at phase/loop boundaries (entry, pre-prepared validation loops,
+// before the prepared journal, per move/file/link, and immediately
+// before the committed journal) — never per byte/file-sync, since each
+// such step is one rename/write/sync and the poll is a single
+// ctx.Err() read. Before the committed journal is durable a
+// cancellation rolls back through the existing fail() machinery (or
+// cleanupUnprepared before preparation); after it, cancellation is
+// ignored and Apply finishes cleanup returning success, because the
+// commit is already durable and reporting failure would misreport a
+// completed install. Returned cancellation errors wrap ctx.Err()
+// (errors.Is(err, context.Canceled|DeadlineExceeded) holds).
+func ApplyContext(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database) error {
+	return ApplyObservedContext(ctx, paths, journal, db, nil)
+}
+
 // ApplyObserved allows tests to stop at durable mutation boundaries,
 // leaving the journal behind as if the process had exited at that point.
 func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error) error {
+	return applyObserved(context.Background(), paths, journal, db, afterMutation)
+}
+
+// ApplyObservedContext is ApplyObserved with ctx honored as in ApplyContext.
+func ApplyObservedContext(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error) error {
+	return applyObserved(ctx, paths, journal, db, afterMutation)
+}
+
+func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal, db domain.Database, afterMutation func(string) error) error {
+	// cancelledErr returns a wrapped ctx error iff ctx is done. The wrap
+	// preserves errors.Is(err, context.Canceled|DeadlineExceeded) via
+	// AppError.Unwrap, so reportError still maps it to exit 130.
+	cancelledErr := func() error {
+		if ctx == nil || ctx.Err() == nil {
+			return nil
+		}
+		return apperrors.Wrap("transaction_failed", "operation cancelled before commit", ctx.Err())
+	}
 	checkpoint := func(name string) error {
 		if afterMutation == nil {
 			return nil
@@ -424,11 +459,19 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 			platform.SyncDirectory(paths.Staging)
 		}
 	}
+	if err := cancelledErr(); err != nil {
+		cleanupUnprepared()
+		return err
+	}
 	if err := ValidateJournal(paths, journal); err != nil {
 		cleanupUnprepared()
 		return apperrors.Wrap("transaction_failed", "validate transaction before commit", err)
 	}
 	for _, change := range journal.Files {
+		if err := cancelledErr(); err != nil {
+			cleanupUnprepared()
+			return err
+		}
 		info, err := os.Lstat(change.Path)
 		if !change.Existed {
 			if err == nil {
@@ -460,6 +503,10 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		}
 	}
 	for _, link := range journal.Links {
+		if err := cancelledErr(); err != nil {
+			cleanupUnprepared()
+			return err
+		}
 		path := filepath.Join(paths.Bin, link.Name)
 		if err := platform.ValidateNoSymlinkParents(paths.Bin, path); err != nil {
 			cleanupUnprepared()
@@ -483,8 +530,12 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		cleanupUnprepared()
 		return apperrors.Wrap("io_error", "persist transaction staging entry", err)
 	}
+	if err := cancelledErr(); err != nil {
+		cleanupUnprepared()
+		return err
+	}
 	journal.State = "prepared"
-	if err := platform.AtomicWriteJSON(paths.Transaction, journal); err != nil {
+	if err := platform.AtomicWriteJSONWithin(paths.Set, paths.Transaction, journal); err != nil {
 		_ = os.RemoveAll(journal.StageRoot)
 		return err
 	}
@@ -497,6 +548,10 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 			return fmt.Errorf("%w; rollback failed: %w", cause, rollbackErr)
 		}
 		return cause
+	}
+	// Prepared but not yet committed: cancellation rolls back cleanly.
+	if err := cancelledErr(); err != nil {
+		return fail(err)
 	}
 	// PERF-07: directory syncs are coalesced per phase. The load-bearing
 	// ordering points are unchanged: staged files were synced by SyncTree
@@ -519,6 +574,9 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		return err
 	}
 	for index, move := range journal.Moves {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
 		if err := platform.EnsureDirectory(filepath.Dir(move.Destination), 0o755); err != nil {
 			return fail(err)
 		}
@@ -534,6 +592,9 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 	if err := syncDirtyDirs(); err != nil {
 		return fail(err)
 	}
+	if err := cancelledErr(); err != nil {
+		return fail(err)
+	}
 	if err := store.SaveDatabase(paths.Database, db); err != nil {
 		return fail(err)
 	}
@@ -541,6 +602,9 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		return err
 	}
 	if journal.SettingsChanged {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
 		if err := platform.AtomicWriteFileDeferredDirSync(paths.Settings, journal.SettingsContent, 0o644); err != nil {
 			return fail(err)
 		}
@@ -550,6 +614,9 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		}
 	}
 	if journal.ProfileChanged {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
 		path, _ := profilefiles.ProfilePath(paths.Profiles, journal.ProfileName)
 		if err := platform.AtomicWriteFileDeferredDirSync(path, journal.ProfileContent, 0o644); err != nil {
 			return fail(err)
@@ -560,6 +627,9 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		}
 	}
 	if journal.CurrentProfileChanged {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
 		if err := platform.AtomicWriteFileDeferredDirSync(paths.CurrentProfile, journal.CurrentProfileContent, 0o600); err != nil {
 			return fail(err)
 		}
@@ -569,6 +639,9 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		}
 	}
 	for index, change := range journal.Files {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
 		dir, err := applyFileChangeDeferred(change)
 		if err != nil {
 			return fail(err)
@@ -579,6 +652,9 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		}
 	}
 	for index, link := range journal.Links {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
 		path := filepath.Join(paths.Bin, link.Name)
 		if link.NewTarget == "" {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -598,8 +674,18 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 	if err := syncDirtyDirs(); err != nil {
 		return fail(err)
 	}
+	// Last pre-commit poll (backstop for cancellations arriving during
+	// the final singleton/loop step): still rollback-able here.
+	if err := cancelledErr(); err != nil {
+		return fail(err)
+	}
+	// Point of no return (BUG-13 sub-claim C): once the committed
+	// journal below is durable, ctx is deliberately never polled again.
+	// Cleanup finishes unconditionally and Apply returns success, so a
+	// cancellation arriving after commit cannot misreport a completed
+	// transaction as failed.
 	journal.State = "committed"
-	if err := platform.AtomicWriteJSON(paths.Transaction, journal); err != nil {
+	if err := platform.AtomicWriteJSONWithin(paths.Set, paths.Transaction, journal); err != nil {
 		return fail(err)
 	}
 	if err := checkpoint("committed_journal"); err != nil {

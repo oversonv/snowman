@@ -25,6 +25,54 @@ import (
 
 const maxPackagePayloadSize = apt.MaxPackagePayloadSize
 
+// contextErr returns ctx.Err() (nil for a nil/live context). Cancellation
+// is returned bare (not wrapped in a formatted/AppError error) so callers
+// preserve errors.Is(err, context.Canceled|DeadlineExceeded); the CLI's
+// reportError maps those to exit 130.
+func contextErr(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// copyWithContext copies up to limit+1 bytes (so callers can detect
+// overflow exactly as with io.LimitReader(src, limit+1)) checking ctx
+// between 32 KiB chunks — the same buffer granularity io.Copy uses, so
+// the check costs one atomic/mutex read per chunk and a single huge
+// entry (512 MiB payload cap) stays cancellable mid-entry instead of
+// only per-entry.
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	var written int64
+	buf := make([]byte, 32<<10)
+	for {
+		if err := contextErr(ctx); err != nil {
+			return written, err
+		}
+		remaining := limit + 1 - written
+		if remaining <= 0 {
+			return written, nil
+		}
+		chunk := buf
+		if remaining < int64(len(buf)) {
+			chunk = buf[:remaining]
+		}
+		n, readErr := src.Read(chunk)
+		if n > 0 {
+			if _, writeErr := dst.Write(chunk[:n]); writeErr != nil {
+				return written, writeErr
+			}
+			written += int64(n)
+		}
+		if readErr == io.EOF {
+			return written, nil
+		}
+		if readErr != nil {
+			return written, readErr
+		}
+	}
+}
+
 var sha256HexPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
 
 func ParsePackageTOML(raw []byte) (domain.PackageManifest, error) {
@@ -218,11 +266,17 @@ func InspectGeneratedPackageArchiveAt(ctx context.Context, r io.ReaderAt, size i
 }
 
 func inspectPackageZip(ctx context.Context, reader *zip.Reader, verifyPayloadChecksums bool) (domain.PackageManifest, []string, error) {
+	if err := contextErr(ctx); err != nil {
+		return domain.PackageManifest{}, nil, err
+	}
 	var err error
 	files := map[string]*zip.File{}
 	var packageTOML, checksums []byte
 	var payloadSize int64
 	for _, f := range reader.File {
+		if err := contextErr(ctx); err != nil {
+			return domain.PackageManifest{}, nil, err
+		}
 		name := filepath.ToSlash(f.Name)
 		checkName := strings.TrimSuffix(name, "/")
 		if !platform.SafeArchivePath(checkName) {
@@ -236,13 +290,13 @@ func inspectPackageZip(ctx context.Context, reader *zip.Reader, verifyPayloadChe
 		}
 		files[name] = f
 		if name == "package.toml" {
-			packageTOML, err = ReadZipFile(f)
+			packageTOML, err = readZipFileLimitCtx(ctx, f, 64<<20)
 			if err != nil {
 				return domain.PackageManifest{}, nil, err
 			}
 		}
 		if name == "checksums.sha256" {
-			checksums, err = ReadZipFile(f)
+			checksums, err = readZipFileLimitCtx(ctx, f, 64<<20)
 			if err != nil {
 				return domain.PackageManifest{}, nil, err
 			}
@@ -292,6 +346,9 @@ func inspectPackageZip(ctx context.Context, reader *zip.Reader, verifyPayloadChe
 	}
 	fileNames := make([]string, 0)
 	for name, f := range files {
+		if err := contextErr(ctx); err != nil {
+			return manifest, nil, err
+		}
 		if !strings.HasPrefix(name, "payload/") {
 			continue
 		}
@@ -322,7 +379,9 @@ func inspectPackageZip(ctx context.Context, reader *zip.Reader, verifyPayloadChe
 		remainingLimit := maxPackagePayloadSize - payloadSize
 		var written int64
 		if f.Mode()&os.ModeSymlink != 0 {
-			content, readErr := io.ReadAll(io.LimitReader(rc, remainingLimit+1))
+			var buf bytes.Buffer
+			_, readErr := copyWithContext(ctx, &buf, rc, remainingLimit)
+			content := buf.Bytes()
 			_ = rc.Close()
 			if readErr != nil {
 				return manifest, nil, readErr
@@ -336,7 +395,7 @@ func inspectPackageZip(ctx context.Context, reader *zip.Reader, verifyPayloadChe
 			}
 			_, _ = hasher.Write(content)
 		} else {
-			copied, copyErr := io.Copy(hasher, io.LimitReader(rc, remainingLimit+1))
+			copied, copyErr := copyWithContext(ctx, hasher, rc, remainingLimit)
 			_ = rc.Close()
 			if copyErr != nil {
 				return manifest, nil, copyErr
@@ -383,7 +442,7 @@ func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination strin
 	if err != nil {
 		return err
 	}
-	return extractMaintainerScriptsZip(reader, destination, manifest)
+	return extractMaintainerScriptsZip(ctx, reader, destination, manifest)
 }
 
 // ExtractMaintainerScriptsAt is ExtractMaintainerScripts for a file-backed zip.
@@ -392,15 +451,25 @@ func ExtractMaintainerScriptsAt(ctx context.Context, r io.ReaderAt, size int64, 
 	if err != nil {
 		return err
 	}
-	return extractMaintainerScriptsZip(reader, destination, manifest)
+	return extractMaintainerScriptsZip(ctx, reader, destination, manifest)
 }
 
-func extractMaintainerScriptsZip(reader *zip.Reader, destination string, manifest domain.PackageManifest) error {
+func extractMaintainerScriptsZip(ctx context.Context, reader *zip.Reader, destination string, manifest domain.PackageManifest) error {
+	if err := contextErr(ctx); err != nil {
+		return err
+	}
+	absDestination, err := filepath.Abs(destination)
+	if err != nil {
+		return err
+	}
 	allowedScripts := map[string]bool{}
 	for _, script := range manifest.MaintainerScripts {
 		allowedScripts[script] = true
 	}
 	for _, f := range reader.File {
+		if err := contextErr(ctx); err != nil {
+			return err
+		}
 		name := filepath.ToSlash(f.Name)
 		if !strings.HasPrefix(name, "maintainer/") || f.FileInfo().IsDir() {
 			continue
@@ -408,15 +477,15 @@ func extractMaintainerScriptsZip(reader *zip.Reader, destination string, manifes
 		if !allowedScripts[path.Base(name)] {
 			return fmt.Errorf("unexpected maintainer archive member %q", name)
 		}
-		content, err := readZipFileLimit(f, 256<<10)
+		content, err := readZipFileLimitCtx(ctx, f, 256<<10)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(destination, "maintainer", path.Base(name))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		if err := platform.AtomicWriteFile(target, content, 0o755); err != nil {
+		target := filepath.Join(absDestination, "maintainer", path.Base(name))
+		// SEC-11/SEC-01: unlike extractPackageZip (which validates parents
+		// per member), this path previously wrote through any symlinked
+		// maintainer/ parent; the Within variant rejects it.
+		if err := platform.AtomicWriteFileWithin(absDestination, target, content, 0o755); err != nil {
 			return err
 		}
 	}
@@ -435,7 +504,7 @@ func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, 
 	if err != nil {
 		return nil, err
 	}
-	return extractPackageZip(reader, destination, manifest)
+	return extractPackageZip(ctx, reader, destination, manifest)
 }
 
 // ExtractPackageArchiveAt is ExtractPackageArchive for a file-backed zip.
@@ -444,7 +513,7 @@ func ExtractPackageArchiveAt(ctx context.Context, r io.ReaderAt, size int64, des
 	if err != nil {
 		return nil, err
 	}
-	return extractPackageZip(reader, destination, manifest)
+	return extractPackageZip(ctx, reader, destination, manifest)
 }
 
 // sanitizePayloadMode clamps an archive-supplied mode for on-disk use
@@ -458,7 +527,10 @@ func sanitizePayloadMode(mode os.FileMode) os.FileMode {
 	return mode.Perm() &^ 0o002
 }
 
-func extractPackageZip(reader *zip.Reader, destination string, manifest domain.PackageManifest) ([]string, error) {
+func extractPackageZip(ctx context.Context, reader *zip.Reader, destination string, manifest domain.PackageManifest) ([]string, error) {
+	if err := contextErr(ctx); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(destination, 0o755); err != nil {
 		return nil, err
 	}
@@ -480,9 +552,12 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 	files := []string{"package.toml", "checksums.sha256"}
 	var payloadSize int64
 	for _, f := range reader.File {
+		if err := contextErr(ctx); err != nil {
+			return nil, err
+		}
 		name := filepath.ToSlash(f.Name)
 		if (name == "package.toml" || name == "checksums.sha256") && !f.FileInfo().IsDir() {
-			content, e := ReadZipFile(f)
+			content, e := readZipFileLimitCtx(ctx, f, 64<<20)
 			if e != nil {
 				return nil, e
 			}
@@ -502,7 +577,7 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 			if !allowedScripts[path.Base(name)] {
 				return nil, fmt.Errorf("unexpected maintainer archive member %q", name)
 			}
-			content, e := readZipFileLimit(f, 256<<10)
+			content, e := readZipFileLimitCtx(ctx, f, 256<<10)
 			if e != nil {
 				return nil, e
 			}
@@ -565,7 +640,7 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 		mode := f.Mode()
 		remainingLimit := maxPackagePayloadSize - payloadSize
 		if mode&os.ModeSymlink != 0 {
-			content, err := readZipFileLimit(f, remainingLimit)
+			content, err := readZipFileLimitCtx(ctx, f, remainingLimit)
 			if err != nil {
 				return nil, err
 			}
@@ -587,7 +662,7 @@ func extractPackageZip(reader *zip.Reader, destination string, manifest domain.P
 					permissions |= 0o111
 				}
 			}
-			written, err := extractZipFileStreaming(f, target, permissions, remainingLimit)
+			written, err := extractZipFileStreaming(ctx, f, target, permissions, remainingLimit)
 			if err != nil {
 				return nil, err
 			}
@@ -646,7 +721,10 @@ func PackageFileModesFromZip(reader *zip.Reader, manifest domain.PackageManifest
 	return modes, nil
 }
 
-func extractZipFileStreaming(f *zip.File, target string, permissions os.FileMode, limit int64) (int64, error) {
+func extractZipFileStreaming(ctx context.Context, f *zip.File, target string, permissions os.FileMode, limit int64) (int64, error) {
+	if err := contextErr(ctx); err != nil {
+		return 0, err
+	}
 	if limit < 0 {
 		return 0, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
 	}
@@ -667,7 +745,10 @@ func extractZipFileStreaming(f *zip.File, target string, permissions os.FileMode
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	written, err := io.Copy(tmp, io.LimitReader(rc, limit+1))
+	// Chunked copy polling ctx (BUG-13): on cancellation the deferred
+	// cleanup above closes and removes the .extract-* temp, so no
+	// partial target file is left behind (rename happens only on success).
+	written, err := copyWithContext(ctx, tmp, rc, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -692,15 +773,23 @@ func ReadZipFile(f *zip.File) ([]byte, error) {
 }
 
 func readZipFileLimit(f *zip.File, maxBytes int64) ([]byte, error) {
+	return readZipFileLimitCtx(context.Background(), f, maxBytes)
+}
+
+func readZipFileLimitCtx(ctx context.Context, f *zip.File, maxBytes int64) ([]byte, error) {
+	if err := contextErr(ctx); err != nil {
+		return nil, err
+	}
 	r, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	content, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
-	if err != nil {
+	var buf bytes.Buffer
+	if _, err := copyWithContext(ctx, &buf, r, maxBytes); err != nil {
 		return nil, err
 	}
+	content := buf.Bytes()
 	if int64(len(content)) > maxBytes {
 		return nil, fmt.Errorf("package file exceeds size limit")
 	}

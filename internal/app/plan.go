@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -730,6 +731,14 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 				return err
 			}()
 			if extractErr != nil {
+				// Preserve cancellation (BUG-13): store returns ctx.Err()
+				// bare; flattening it via New(code, err.Error()) would
+				// drop the errors.Is(context.Canceled) chain reportError
+				// relies on for exit 130. Nothing is committed yet, so
+				// reporting cancellation here is correct.
+				if errors.Is(extractErr, context.Canceled) || errors.Is(extractErr, context.DeadlineExceeded) {
+					return extractErr
+				}
 				return apperrors.New("invalid_package", extractErr.Error())
 			}
 			moves = append(moves, transaction.Move{Kind: "install", Source: stage, Destination: final})
@@ -863,13 +872,27 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		journal.CurrentProfileBackup = currentBackup
 		journal.CurrentProfileContent = []byte(newActive.ProfileName + "\n")
 	}
+	// Last pre-commit poll (BUG-13): cancellation here is still a
+	// correct failure — nothing has been committed and the deferred
+	// stage cleanup discards the staged extraction.
 	if err := plan.Opts.context().Err(); err != nil {
 		return err
 	}
 	cleanupStage = false
-	if err := transaction.Apply(paths, journal, newDB); err != nil {
+	if err := transaction.ApplyContext(plan.Opts.context(), paths, journal, newDB); err != nil {
+		// Preserve cancellation chain (see extraction wrap above);
+		// ApplyContext only returns it before its committed-journal
+		// point of no return, after which it returns nil.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return apperrors.New("transaction_failed", err.Error())
 	}
+	// Deliberately no ctx.Err() check after Apply succeeds (BUG-13
+	// sub-claim C): the transaction is committed, so a cancellation
+	// arriving now must not turn the completed install into a reported
+	// failure. (RunCLI's blanket post-run ctx override in cli.go is
+	// outside this change's allowed files; see report.)
 	return nil
 }
 
