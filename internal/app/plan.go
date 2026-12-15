@@ -725,24 +725,19 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 					if statErr != nil {
 						return statErr
 					}
-					if err := store.ExtractMaintainerScriptsAt(plan.Opts.context(), f, info.Size(), stage, a.Manifest); err != nil {
-						return err
-					}
-					runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
+					// INT-01: maintainer scripts are extracted (declared
+					// members only, by ExtractPackageArchive*) for
+					// transparency but never executed; installs are
+					// declarative (unpack + profile switch).
 					_, err := store.ExtractPackageArchiveAt(plan.Opts.context(), f, info.Size(), stage, a.Manifest)
 					return err
 				}
-				if err := store.ExtractMaintainerScripts(plan.Opts.context(), a.Raw, stage, a.Manifest); err != nil {
-					return err
-				}
-				runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "preinst", "install")
 				_, err := store.ExtractPackageArchive(plan.Opts.context(), a.Raw, stage, a.Manifest)
 				return err
 			}()
 			if extractErr != nil {
 				return apperrors.New("invalid_package", extractErr.Error())
 			}
-			runMaintainerScript(plan.Opts.context(), paths, stage, a.Manifest.Name, "postinst", "configure")
 			moves = append(moves, transaction.Move{Kind: "install", Source: stage, Destination: final})
 		}
 		pkg := installedPackageFromArtifact(a)
@@ -790,17 +785,8 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 			}
 		}
 	}
-	postrmJobs := []string{}
 	for dir := range removedDirs {
-		finalDir := filepath.Join(paths.Store, dir)
-		runMaintainerScript(plan.Opts.context(), paths, finalDir, removedDirs[dir].Name, "prerm", "remove")
-		if _, err := os.Stat(filepath.Join(finalDir, "maintainer", "postrm")); err == nil {
-			copied := filepath.Join(stageRoot, "postrm", dir)
-			if err := copyDirTree(filepath.Join(finalDir, "maintainer"), filepath.Join(copied, "maintainer")); err == nil {
-				_ = os.MkdirAll(filepath.Join(copied, "payload"), 0o755)
-				postrmJobs = append(postrmJobs, dir)
-			}
-		}
+		// INT-01: prerm/postrm are not executed (declarative removal).
 		delete(newDB.Artifacts, dir)
 		for key, pkg := range newDB.Packages {
 			if pkg.Dir == dir {
@@ -889,9 +875,6 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	cleanupStage = false
 	if err := transaction.Apply(paths, journal, newDB); err != nil {
 		return apperrors.New("transaction_failed", err.Error())
-	}
-	for _, dir := range postrmJobs {
-		runMaintainerScript(plan.Opts.context(), paths, filepath.Join(stageRoot, "postrm", dir), removedDirs[dir].Name, "postrm", "remove")
 	}
 	return nil
 }

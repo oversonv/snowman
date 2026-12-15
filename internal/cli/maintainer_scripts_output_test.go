@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestMaintainerScriptWarningIsShownForInstallAndNotRemoval(t *testing.T) {
+func TestMaintainerScriptNoticeIsShownForInstallAndNotRemoval(t *testing.T) {
 	item := PackageTransactionItem{
 		Action: "Install",
 		Package: InstalledPackage{
@@ -15,15 +15,18 @@ func TestMaintainerScriptWarningIsShownForInstallAndNotRemoval(t *testing.T) {
 		},
 	}
 	var output strings.Builder
-	renderMaintainerScriptWarningTo(&output, item)
-	if !strings.Contains(output.String(), "maintainer scripts (postinst) run in the package prefix") {
+	renderMaintainerScriptNoticeTo(&output, item)
+	if !strings.Contains(output.String(), "maintainer scripts (postinst) are not executed") {
 		t.Fatalf("missing maintainer-script notice: %q", output.String())
+	}
+	if strings.Contains(output.String(), "run in the package prefix") {
+		t.Fatalf("notice still claims maintainer scripts are executed: %q", output.String())
 	}
 
 	output.Reset()
 	item.Action = "Remove"
-	renderMaintainerScriptWarningTo(&output, item)
+	renderMaintainerScriptNoticeTo(&output, item)
 	if output.Len() != 0 {
-		t.Fatalf("removal unexpectedly showed an install-hook warning: %q", output.String())
+		t.Fatalf("removal unexpectedly showed an install-hook notice: %q", output.String())
 	}
 }

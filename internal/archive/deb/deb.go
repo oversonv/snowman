@@ -649,7 +649,8 @@ func ReadDebControlTar(raw []byte) ([]byte, error) {
 
 // ReadDebControlTarMetadata extracts the Debian control file and returns the
 // names of maintainer scripts/triggers found beside it. Snowman records these
-// names for user visibility but never executes package-provided scripts.
+// names for user visibility but never executes package-provided scripts:
+// installs are declarative (unpack + profile switch), like `nix profile install`.
 func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string, error) {
 	tr := tar.NewReader(bytes.NewReader(raw))
 	var control []byte

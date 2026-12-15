@@ -107,7 +107,7 @@ snowman store gc
 
 ### Compatibility and security
 
-Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, including packages that contain maintainer scripts or triggers. Maintainer scripts (`preinst`, `postinst`, `prerm`, `postrm`) are executed inside the package prefix with `PREFIX` pointing at it; a failing script is reported as a warning and does not abort the install. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
+Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, including packages that contain maintainer scripts or triggers. Like `nix profile install`, installs are declarative: Snowman never executes maintainer scripts (`preinst`, `postinst`, `prerm`, `postrm`) — it only unpacks the content-addressed store artifact and switches profile links. Declared maintainer scripts are recorded in package metadata and extracted into the store for transparency only, so packages that rely on maintainer scripts for functionality (creating users, registering alternatives, building caches) may not work fully. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
 
 Packages run with the permissions of the user who launches them. The Store and profiles are not a security sandbox.
 
@@ -223,7 +223,7 @@ snowman store gc
 
 ### Совместимость и безопасность
 
-Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, в том числе пакеты с maintainer scripts и triggers. Maintainer-скрипты (`preinst`, `postinst`, `prerm`, `postrm`) исполняются внутри префикса пакета с `PREFIX` на него; упавший скрипт даёт предупреждение и не прерывает установку. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
+Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, в том числе пакеты с maintainer scripts и triggers. Как и `nix profile install`, установка декларативна: Snowman никогда не исполняет maintainer-скрипты (`preinst`, `postinst`, `prerm`, `postrm`) — он только распаковывает артефакт в content-addressed store и переключает ссылки профиля. Объявленные maintainer-скрипты лишь записываются в метаданные пакета и извлекаются в store для прозрачности, поэтому пакеты, полагающиеся на maintainer-скрипты для функциональности (создание пользователей, регистрация alternatives, сборка кэшей), могут работать не полностью. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
 
 Пакеты запускаются с правами пользователя, который их запускает. Store и профили не являются песочницей.
 

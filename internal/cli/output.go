@@ -154,7 +154,7 @@ func renderDryRunChangesTo(writer io.Writer, packages []PackageTransactionItem) 
 	fmt.Fprintf(writer, "%s %s:\n", uvDim("Would apply changes to"), uvBold(packageCountLabel(len(ordered))))
 	for _, item := range ordered {
 		fmt.Fprintln(writer, uvPackageChange(item.Action, item.Package))
-		renderMaintainerScriptWarningTo(writer, item)
+		renderMaintainerScriptNoticeTo(writer, item)
 	}
 	if dl := app.TotalDownloadSize(ordered); dl > 0 {
 		fmt.Fprintf(writer, "%s %s\n", uvDim("Download size:"), uvBold(formatHumanBytes(dl)))
@@ -188,16 +188,16 @@ func renderPackageChangesTo(writer io.Writer, packages []PackageTransactionItem,
 	fmt.Fprintln(writer, formatSummaryLine(verb, len(ordered), elapsed))
 	for _, item := range ordered {
 		fmt.Fprintln(writer, uvPackageChange(item.Action, item.Package))
-		renderMaintainerScriptWarningTo(writer, item)
+		renderMaintainerScriptNoticeTo(writer, item)
 	}
 }
 
-func renderMaintainerScriptWarningTo(writer io.Writer, item PackageTransactionItem) {
+func renderMaintainerScriptNoticeTo(writer io.Writer, item PackageTransactionItem) {
 	if len(item.Package.MaintainerScripts) == 0 || item.Action == "Remove" {
 		return
 	}
-	fmt.Fprintf(writer, "%s %s: maintainer scripts (%s) run in the package prefix; script failures are warnings.\n",
-		uvAccent("Warning:"), uvPackageRef(item.Package.Name, item.Package.Version),
+	fmt.Fprintf(writer, "%s %s: maintainer scripts (%s) are not executed.\n",
+		uvAccent("Note:"), uvPackageRef(item.Package.Name, item.Package.Version),
 		strings.Join(item.Package.MaintainerScripts, ", "))
 }
 
