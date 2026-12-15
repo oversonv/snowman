@@ -48,8 +48,19 @@ func packageRuntimeLibraries(paths platform.AppPaths, packages map[string]domain
 	return result
 }
 
+// termuxExecLibPathSuffix is the well-known Termux location of the
+// termux-exec LD_PRELOAD shim ($PREFIX/lib/libtermux-exec.so on device),
+// which rewrites execve interpreter paths such as /usr/bin/env and
+// /bin/sh to their $PREFIX/bin equivalents. It is only used when
+// present at launcher/shellenv runtime.
+const termuxExecLibPathSuffix = "/lib/libtermux-exec.so"
+
 func androidSystemLibraryDir() string {
-	switch platform.GOARCH {
+	return androidSystemLibraryDirFor(platform.GOARCH)
+}
+
+func androidSystemLibraryDirFor(goarch string) string {
+	switch goarch {
 	case "arm64", "amd64":
 		return "/system/lib64"
 	default:
@@ -58,13 +69,34 @@ func androidSystemLibraryDir() string {
 }
 
 func launcherContent(executable string, libraryDirs []string) []byte {
+	return launcherContentForPlatform(platform.GOOS, platform.GOARCH, executable, libraryDirs)
+}
+
+func launcherContentForPlatform(goos, goarch, executable string, libraryDirs []string) []byte {
 	loader := "/bin/sh"
-	if platform.GOOS == "android" {
+	if goos == "android" {
 		loader = "/system/bin/sh"
 	}
 	content := "#!" + loader + "\n"
-	if platform.GOOS == "android" {
-		sysLib := androidSystemLibraryDir()
+	if goos == "android" {
+		// INT-02: Debian payload scripts (e.g. #!/usr/bin/env sh) cannot
+		// exec on Android without termux-exec rewriting interpreter
+		// paths. Setting LD_PRELOAD alone is too late: the shim must be
+		// loaded in the process that execs the payload, so export it
+		// (preserving any existing LD_PRELOAD) and re-exec this launcher
+		// once, guarded by _SNOWMAN_TERMUX_EXEC_LOADED. This runs before
+		// the LD_LIBRARY_PATH setup below so it executes exactly once.
+		content += "_snowman_termux_exec=\"${PREFIX:-}" + termuxExecLibPathSuffix + "\"\n"
+		content += "if [ -f \"$_snowman_termux_exec\" ] && [ -z \"${_SNOWMAN_TERMUX_EXEC_LOADED:-}\" ]; then\n"
+		content += "  case \":${LD_PRELOAD:-}:\" in\n"
+		content += "    *:\"$_snowman_termux_exec\":*) ;;\n"
+		content += "    *) LD_PRELOAD=\"$_snowman_termux_exec${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n"
+		content += "  esac\n"
+		content += "  export LD_PRELOAD _SNOWMAN_TERMUX_EXEC_LOADED=1\n"
+		content += "  unset _snowman_termux_exec\n"
+		content += "  exec \"$0\" \"$@\"\n"
+		content += "fi\nunset _snowman_termux_exec _SNOWMAN_TERMUX_EXEC_LOADED\n"
+		sysLib := androidSystemLibraryDirFor(goarch)
 		if len(libraryDirs) > 0 {
 			content += "SNOWMAN_LIBRARY_PATH=" + shellQuote(strings.Join(libraryDirs, ":")) + "\n"
 			content += "if [ -n \"${LD_LIBRARY_PATH:-}\" ]; then\n  LD_LIBRARY_PATH=" + shellQuote(sysLib) + ":\"$SNOWMAN_LIBRARY_PATH:$LD_LIBRARY_PATH\"\nelse\n  LD_LIBRARY_PATH=" + shellQuote(sysLib) + ":\"$SNOWMAN_LIBRARY_PATH\"\nfi\nexport LD_LIBRARY_PATH\n"

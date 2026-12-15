@@ -168,6 +168,10 @@ func ValidShellName(shell string) bool {
 }
 
 func RenderProfileShellEnvironment(paths platform.AppPaths, settings domain.Settings, db domain.Database, shell string) (string, error) {
+	return renderProfileShellEnvironmentForGOOS(paths, settings, db, shell, platform.GOOS)
+}
+
+func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings domain.Settings, db domain.Database, shell, goos string) (string, error) {
 	shell = strings.ToLower(strings.TrimSpace(shell))
 	if !ValidShellName(shell) {
 		return "", apperrors.New("invalid_args", "shell must be bash, zsh, or fish")
@@ -205,6 +209,11 @@ func RenderProfileShellEnvironment(paths platform.AppPaths, settings domain.Sett
 	manPaths, bashPaths, zshPaths, fishPaths := sortedPathKeys(manDirs), sortedPathKeys(bashDirs), sortedPathKeys(zshDirs), sortedPathKeys(fishDirs)
 	var out strings.Builder
 	if shell == "fish" {
+		if goos == "android" {
+			// INT-02: preload termux-exec when present so Debian
+			// payload scripts with foreign shebangs can exec.
+			fmt.Fprintf(&out, "if test -f \"$PREFIX%s\"\n    if not string match -q \"*$PREFIX%s*\" -- \"$LD_PRELOAD\"\n        if set -q LD_PRELOAD; and test -n \"$LD_PRELOAD\"\n            set -gx LD_PRELOAD \"$PREFIX%s:$LD_PRELOAD\"\n        else\n            set -gx LD_PRELOAD \"$PREFIX%s\"\n        end\n    end\nend\n", termuxExecLibPathSuffix, termuxExecLibPathSuffix, termuxExecLibPathSuffix, termuxExecLibPathSuffix)
+		}
 		if len(manPaths) > 0 {
 			fmt.Fprintf(&out, "set -gx MANPATH %s $MANPATH;\n", fishQuote(strings.Join(manPaths, ":")+":"))
 		}
@@ -214,6 +223,13 @@ func RenderProfileShellEnvironment(paths platform.AppPaths, settings domain.Sett
 			}
 		}
 		return out.String(), nil
+	}
+	if goos == "android" {
+		// INT-02: preload termux-exec when present so Debian payload
+		// scripts with foreign shebangs can exec; preserve any
+		// existing LD_PRELOAD and avoid duplicates.
+		lib := "${PREFIX:-}" + termuxExecLibPathSuffix
+		fmt.Fprintf(&out, "if [ -f \"%s\" ]; then case \":${LD_PRELOAD:-}:\" in *:%s:*) ;; *) export LD_PRELOAD=\"%s${LD_PRELOAD:+:$LD_PRELOAD}\" ;; esac; fi;\n", lib, lib, lib)
 	}
 	if len(manPaths) > 0 {
 		fmt.Fprintf(&out, "export MANPATH=%s:${MANPATH-};\n", shellQuote(strings.Join(manPaths, ":")))
