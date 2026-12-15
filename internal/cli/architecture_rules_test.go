@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -159,8 +160,139 @@ func TestArchitectureASTInvariants(t *testing.T) {
 	}
 }
 
+// architectureLayerRanks assigns every internal package an intended
+// layer. Keys are import-path suffixes after the module's "/internal/".
+// An edge is upward when the imported package's rank exceeds the
+// importer's rank. Same-rank and downward edges are not upward, so
+// legitimate new downward edges need no test change (a full-edge
+// snapshot would be brittle); an unlisted internal package is treated
+// as upward (deny-by-default) so a new package cannot bypass the rule.
+var architectureLayerRanks = map[string]int{
+	"domain":         0, // leaf: pure types
+	"errors":         0, // leaf: structured error type
+	"platform":       0, // leaf: OS/host primitives
+	"toml":           0, // leaf: codec
+	"version":        1, // depends only on errors
+	"transaction":    1, // generic journal; leaf deps only (ARCH-04 hooks)
+	"archive/deb":    2,
+	"profilefiles":   2,
+	"settingsformat": 2, // low-level settings codec
+	"store":          2,
+	"repository/apt": 3, // network/repository client
+	"config":         3, // high-level orchestration over low packages
+	"app":            4, // application services
+	"cli":            5, // presentation; imports everything below
+}
+
+// architectureUpwardEdgeAllowlist ratchets the upward edges that exist
+// at the time ARCH-10 was enforced. It is a subset check, not an exact
+// match: removing an edge (e.g. ARCH-03) must keep passing, so stale
+// entries are not an error. Every entry needs a justification; remove
+// the entry when the edge is removed.
+var architectureUpwardEdgeAllowlist = map[string]bool{
+	// ARCH-03 pending: settingsformat uses apt.DefaultChannel,
+	// apt.ValidToken and apt.ValidDebianArchitecture (pure helpers);
+	// move them to domain/version and delete this entry.
+	"github.com/oversonv/snowman/internal/settingsformat -> github.com/oversonv/snowman/internal/repository/apt": true,
+	// ARCH-03 pending: store uses only apt.MaxPackagePayloadSize
+	// (internal/store/package.go); move the constant to platform/domain
+	// and delete this entry.
+	"github.com/oversonv/snowman/internal/store -> github.com/oversonv/snowman/internal/repository/apt": true,
+}
+
+// architectureUpwardEdge reports whether importer -> imported crosses
+// upward through the layer ranks, returning the canonical edge key.
+// Non-internal imports (and the root import, already forbidden
+// verbatim by TestArchitectureLayerBoundaries) are not upward edges.
+func architectureUpwardEdge(importerPath, importedPath string) (string, bool) {
+	const internalPrefix = "github.com/oversonv/snowman/internal/"
+	importerKey, importerOK := strings.CutPrefix(importerPath, internalPrefix)
+	importedKey, importedOK := strings.CutPrefix(importedPath, internalPrefix)
+	if !importerOK || !importedOK {
+		return "", false
+	}
+	edge := importerPath + " -> " + importedPath
+	importerRank, importerKnown := architectureLayerRanks[importerKey]
+	importedRank, importedKnown := architectureLayerRanks[importedKey]
+	if !importerKnown || !importedKnown {
+		return edge, true // unknown layer: deny-by-default
+	}
+	if importedRank > importerRank {
+		return edge, true
+	}
+	return "", false
+}
+
+// checkArchitectureUpwardEdges fails on any detected upward edge not
+// allow-listed. Deliberately no stale-entry check (unlike
+// checkArchitectureAllowlist): this is a ratchet, so deleting an
+// allow-listed edge later still passes.
+func checkArchitectureUpwardEdges(detected, allowlist map[string]bool) error {
+	edges := make([]string, 0, len(detected))
+	for edge := range detected {
+		edges = append(edges, edge)
+	}
+	sort.Strings(edges) // deterministic failure message
+	for _, edge := range edges {
+		if !allowlist[edge] {
+			return fmt.Errorf("unallow-listed upward architecture edge: %s (remove the edge, or allow-list it here with a justification/ticket)", edge)
+		}
+	}
+	return nil
+}
+
+func TestArchitectureUpwardEdgeClassification(t *testing.T) {
+	const prefix = "github.com/oversonv/snowman/internal/"
+	cases := []struct {
+		importer, imported string
+		upward             bool
+	}{
+		{"transaction", "store", true}, // ARCH-04 regression shape
+		{"transaction", "settingsformat", true},
+		{"domain", "version", true},                // leaf -> anything internal
+		{"store", "repository/apt", true},          // allow-listed, still upward
+		{"settingsformat", "repository/apt", true}, // allow-listed, still upward
+		{"store", "domain", false},                 // downward
+		{"store", "profilefiles", false},           // same rank (2)
+		{"config", "repository/apt", false},        // same rank (3)
+		{"repository/apt", "archive/deb", false},
+		{"app", "config", false},
+		{"app", "cli", true},
+		{"cli", "app", false},
+		{"store", "made-up-package", true}, // unknown layer: deny-by-default
+	}
+	for _, tc := range cases {
+		_, upward := architectureUpwardEdge(prefix+tc.importer, prefix+tc.imported)
+		if upward != tc.upward {
+			t.Errorf("%s -> %s upward=%v, want %v", tc.importer, tc.imported, upward, tc.upward)
+		}
+	}
+	if _, upward := architectureUpwardEdge(prefix+"store", "fmt"); upward {
+		t.Error("non-internal import reported as upward")
+	}
+}
+
+func TestArchitectureUpwardEdgesRejectUnlistedAndAllowRemoval(t *testing.T) {
+	const prefix = "github.com/oversonv/snowman/internal/"
+	newEdge := prefix + "transaction -> " + prefix + "store"
+	if err := checkArchitectureUpwardEdges(map[string]bool{newEdge: true}, architectureUpwardEdgeAllowlist); err == nil {
+		t.Fatal("a new unallow-listed upward edge was accepted")
+	}
+	// Ratchet: an allow-listed edge that has been removed (detected is a
+	// strict subset of the allowlist) must still pass.
+	subset := map[string]bool{prefix + "store -> " + prefix + "repository/apt": true}
+	if err := checkArchitectureUpwardEdges(subset, architectureUpwardEdgeAllowlist); err != nil {
+		t.Fatalf("removing an allow-listed upward edge failed (must be a ratchet): %v", err)
+	}
+	if err := checkArchitectureUpwardEdges(map[string]bool{}, architectureUpwardEdgeAllowlist); err != nil {
+		t.Fatalf("removing all allow-listed upward edges failed (must be a ratchet): %v", err)
+	}
+}
+
 func TestArchitectureLayerBoundaries(t *testing.T) {
 	fset := token.NewFileSet()
+	root := repoRoot(t)
+	upwardEdges := map[string]bool{}
 	// Internal packages must never import the root CLI package or the CLI package.
 	err := filepath.WalkDir(repoPath(t, "internal"), func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -173,16 +305,27 @@ func TestArchitectureLayerBoundaries(t *testing.T) {
 		if parseErr != nil {
 			t.Fatalf("parse %s: %v", path, parseErr)
 		}
+		relDir, relErr := filepath.Rel(root, filepath.Dir(path))
+		if relErr != nil {
+			t.Fatal(relErr)
+		}
+		importerPath := "github.com/oversonv/snowman/" + filepath.ToSlash(relDir)
 		for _, imp := range file.Imports {
 			importPath := strings.Trim(imp.Path.Value, `"`)
 			if importPath == "github.com/oversonv/snowman" || importPath == "github.com/oversonv/snowman/internal/cli" {
 				t.Errorf("%s: internal package must not import root/CLI package %q", path, importPath)
+			}
+			if edge, upward := architectureUpwardEdge(importerPath, importPath); upward {
+				upwardEdges[edge] = true
 			}
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := checkArchitectureUpwardEdges(upwardEdges, architectureUpwardEdgeAllowlist); err != nil {
+		t.Error(err)
 	}
 
 	// Domain and maintenance files must not read currentPlanControl or print directly to stdout.
