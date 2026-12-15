@@ -62,6 +62,86 @@ func EnsureDirectory(path string, mode os.FileMode) error {
 	return nil
 }
 
+// EnsureDirectoryWithin is EnsureDirectory bounded to root (SEC-11): path
+// must be inside root, root itself (when it exists) must be a real
+// directory, and no existing component between root and path may be a
+// symbolic link. Missing components are created top-down, Lstat-checked
+// like ValidateNoSymlinkParents. Symlinked ancestors ABOVE root are
+// deliberately not checked: legitimate installs live under symlinked
+// prefixes (e.g. a symlinked $HOME), and the managed-root boundary is
+// root itself — the same contract ValidateNoSymlinkParents applies.
+// The check is not race-proof against a concurrent swap of a component
+// between validation and use (that needs openat2/O_NOFOLLOW traversal);
+// it rejects persistent symlinks planted before the call, which is the
+// SEC-11 attack (a prior same-user process or maintainer script).
+func EnsureDirectoryWithin(root, path string, mode os.FileMode) error {
+	if root == "" || path == "" {
+		return fmt.Errorf("directory path is empty")
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	rootAbs = filepath.Clean(rootAbs)
+	pathAbs = filepath.Clean(pathAbs)
+	if !PathWithin(rootAbs, pathAbs) {
+		return fmt.Errorf("directory path is outside its managed root: %s", pathAbs)
+	}
+	if info, err := os.Lstat(rootAbs); err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("managed root must be a real directory: %s", rootAbs)
+		}
+	} else if os.IsNotExist(err) {
+		// Root does not exist yet: create it (and any missing ancestors
+		// above root, whose symlink status is out of contract scope).
+		// EnsureDirectory creates root itself with Mkdir, never a link.
+		if err := EnsureDirectory(rootAbs, mode); err != nil {
+			return err
+		}
+	} else {
+		return err
+	}
+	relative, _ := filepath.Rel(rootAbs, pathAbs)
+	if relative == "." {
+		return nil
+	}
+	current := rootAbs
+	for _, part := range strings.Split(relative, string(os.PathSeparator)) {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if statErr == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("managed path contains a non-directory or symbolic link: %s", current)
+			}
+			continue
+		}
+		if !os.IsNotExist(statErr) {
+			return statErr
+		}
+		if err := os.Mkdir(current, mode.Perm()); err != nil {
+			if !os.IsExist(err) {
+				return err
+			}
+			info, statErr := os.Lstat(current)
+			if statErr != nil {
+				return statErr
+			}
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("managed path contains a non-directory or symbolic link: %s", current)
+			}
+			continue
+		}
+		if err := SyncDirectory(filepath.Dir(current)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SyncTree makes every regular file and directory entry under root durable.
 // Directories are synced deepest-first so child entries reach stable storage
 // before their parents and ancestors.
@@ -189,6 +269,47 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode, syncDir bool) e
 		return nil
 	}
 	return SyncDirectory(parent)
+}
+
+// AtomicWriteFileWithin is AtomicWriteFile bounded to root (SEC-11): path
+// must be inside root and no component between root and path (root
+// included, when it exists) may be a symbolic link — checked before
+// directory creation and again immediately before the temp-file rename,
+// mirroring the ValidateNoSymlinkParents-then-write pattern used by
+// transaction/store callers. Use it for writes under a Snowman-managed
+// root; AtomicWriteFile keeps its historical follow-symlinks semantics
+// for general paths (symlinked $HOME prefixes, user-linked dirs).
+func AtomicWriteFileWithin(root, path string, data []byte, mode os.FileMode) error {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	rootAbs = filepath.Clean(rootAbs)
+	pathAbs = filepath.Clean(pathAbs)
+	if err := ValidateNoSymlinkParents(rootAbs, pathAbs); err != nil {
+		return err
+	}
+	if err := EnsureDirectoryWithin(rootAbs, filepath.Dir(pathAbs), 0o755); err != nil {
+		return err
+	}
+	if err := ValidateNoSymlinkParents(rootAbs, pathAbs); err != nil {
+		return err
+	}
+	return atomicWriteFile(pathAbs, data, mode, true)
+}
+
+// AtomicWriteJSONWithin is AtomicWriteJSON bounded to root; see
+// AtomicWriteFileWithin.
+func AtomicWriteJSONWithin(root, path string, value any) error {
+	data, err := MarshalPythonJSON(value)
+	if err != nil {
+		return fmt.Errorf("encode JSON: %w", err)
+	}
+	return AtomicWriteFileWithin(root, path, data, 0o644)
 }
 
 // AtomicWriteJSON encodes value with MarshalPythonJSON and writes it atomically.
