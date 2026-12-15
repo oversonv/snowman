@@ -172,6 +172,7 @@ var architectureLayerRanks = map[string]int{
 	"errors":         0, // leaf: structured error type
 	"platform":       0, // leaf: OS/host primitives
 	"toml":           0, // leaf: codec
+	"debuglog":       0, // leaf: debug-logger context plumbing (QUAL-09)
 	"version":        1, // depends only on errors
 	"transaction":    1, // generic journal; leaf deps only (ARCH-04 hooks)
 	"archive/deb":    2,

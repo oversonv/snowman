@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/debuglog"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -275,6 +276,22 @@ func FetchBytesLimited(ctx context.Context, rawURL string, maxBytes int64) ([]by
 	return FetchBytesLimitedWithProgress(ctx, rawURL, maxBytes, nil)
 }
 
+// logFetchAttempt is the single debug trace for the fetch retry loops
+// (QUAL-09). Without it, per-attempt failures are discarded: only the
+// last error survives in exhaustedFetchError, and a download that
+// recovered after a transient reset leaves no trace at all — a
+// "download keeps resetting" report would be undebuggable from
+// debug.log. Bounded: at most 3 retry lines plus 1 exhaustion line per
+// fetch, emitted only on failure paths; a no-op when debug is off.
+// The sink sanitizes rawURL (credentials/query/fragment stripped).
+func logFetchAttempt(ctx context.Context, rawURL string, attempt int, err error, exhausted bool) {
+	if exhausted {
+		debuglog.Event(ctx, "download_retry_exhausted", "url", rawURL, "attempts", attempt+1, "err", err)
+		return
+	}
+	debuglog.Event(ctx, "download_retry", "url", rawURL, "attempt", attempt, "err", err)
+}
+
 // FetchBytesLimitedWithProgress fetches rawURL with ctx, enforcing maxBytes on the response body
 // and invoking onProgress as bytes are received. Transport-level failures
 // (reset connections, HTTP/2 stream errors, TLS handshake timeouts) are
@@ -315,7 +332,11 @@ func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes 
 		if !isRetryableFetchError(fetchErr) {
 			return nil, fetchErr
 		}
+		if attempt < 3 {
+			logFetchAttempt(ctx, rawURL, attempt, fetchErr, false)
+		}
 	}
+	logFetchAttempt(ctx, rawURL, 3, lastErr, true)
 	return nil, exhaustedFetchError(lastErr)
 }
 
@@ -369,7 +390,11 @@ func FetchToFileLimitedWithProgress(ctx context.Context, rawURL string, maxBytes
 		if !isRetryableFetchError(fetchErr) {
 			return FetchedFile{}, fetchErr
 		}
+		if attempt < 3 {
+			logFetchAttempt(ctx, rawURL, attempt, fetchErr, false)
+		}
 	}
+	logFetchAttempt(ctx, rawURL, 3, lastErr, true)
 	return FetchedFile{}, exhaustedFetchError(lastErr)
 }
 

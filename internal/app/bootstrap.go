@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/debuglog"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -67,6 +68,10 @@ func Bootstrap(ctx context.Context, paths platform.AppPaths, opts BootstrapOptio
 		// cannot self-deadlock; SH holders coexist with each other.
 		if opts.DryRun {
 			if _, statErr := os.Lstat(paths.Transaction); statErr == nil {
+				// Debug trace: the refusal below carries no journal state;
+				// without this line a dry-run rejection is undebuggable
+				// from debug.log alone (only started/finished would show).
+				debuglog.Event(ctx, "bootstrap_pending_transaction", "dry_run", true)
 				return result, apperrors.New("transaction_failed", "a pending transaction must be recovered before a dry-run; rerun without --dry-run")
 			} else if !os.IsNotExist(statErr) {
 				return result, apperrors.New("io_error", statErr.Error())
@@ -94,6 +99,11 @@ func Bootstrap(ctx context.Context, paths platform.AppPaths, opts BootstrapOptio
 			return result, apperrors.New("io_error", err.Error())
 		}
 		if err := transaction.Recover(paths, config.JournalHooks()); err != nil {
+			// Debug trace: the AppError below flattens err via err.Error(),
+			// losing the recovery cause chain; log the pre-flatten error
+			// (sanitized by the sink) so a "startup transaction recovery
+			// failed" report is debuggable from debug.log.
+			debuglog.Event(ctx, "bootstrap_recovery_failed", "err", err)
 			unlock()
 			return result, apperrors.New("transaction_failed", err.Error())
 		}
