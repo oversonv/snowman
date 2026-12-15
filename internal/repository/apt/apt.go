@@ -206,9 +206,12 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 		if arch == channel.Architecture {
 			loadedNative = true
 		}
-		entries, err := ParseAPTPackages(indexRaw)
+		entries, skipped, err := ParseAPTPackagesWithSkipped(indexRaw)
 		if err != nil {
 			return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "invalid Packages index: "+err.Error())
+		}
+		for _, stanza := range skipped {
+			fmt.Fprintf(os.Stderr, "Warning: skipping APT Packages stanza with invalid Package or Version %s\n", stanza)
 		}
 		if err := mergeAPTEntries(&result, entries, channel.Architecture); err != nil {
 			return domain.RepositoryIndex{}, nil, err
@@ -812,13 +815,25 @@ func ValidateReleaseFreshness(release Release, now time.Time) error {
 }
 
 // ParseAPTPackages parses an APT Packages index into RepositoryVersion entries.
+// Stanzas whose Package/Version fields are invalid are skipped (see
+// ParseAPTPackagesWithSkipped) instead of failing the whole index (INT-11).
 func ParseAPTPackages(raw []byte) ([]domain.RepositoryVersion, error) {
+	entries, _, err := ParseAPTPackagesWithSkipped(raw)
+	return entries, err
+}
+
+// ParseAPTPackagesWithSkipped is ParseAPTPackages plus the "package version"
+// labels of stanzas skipped for an invalid Package or Version field
+// (INT-11), so callers can warn about each skipped stanza. Other malformed
+// fields (Architecture, Filename, Size, SHA256) remain fatal.
+func ParseAPTPackagesWithSkipped(raw []byte) ([]domain.RepositoryVersion, []string, error) {
 	paragraphs := deb.SplitControlParagraphs(string(raw))
 	result := make([]domain.RepositoryVersion, 0, len(paragraphs))
+	var skipped []string
 	for _, paragraph := range paragraphs {
 		fields, fieldErr := deb.ParseControlFieldsStrict(paragraph)
 		if fieldErr != nil {
-			return nil, fieldErr
+			return nil, nil, fieldErr
 		}
 		name := fields["package"]
 		ver := fields["version"]
@@ -829,23 +844,27 @@ func ParseAPTPackages(raw []byte) ([]domain.RepositoryVersion, error) {
 			continue
 		}
 		if !version.IsValidPackageName(name) || !version.ParseDebian(ver).Valid {
-			return nil, fmt.Errorf("invalid Package or Version field: %q %q", name, ver)
+			// INT-11: one bad Package/Version stanza must not kill the
+			// whole index; skip it (APT ignores bad entries too) and
+			// let the caller warn. Other fields stay fatal (INT-09).
+			skipped = append(skipped, fmt.Sprintf("%q %q", name, ver))
+			continue
 		}
 		if architecture == "" || !ValidDebianArchitecture(architecture) {
-			return nil, fmt.Errorf("invalid Architecture field for %s", name)
+			return nil, nil, fmt.Errorf("invalid Architecture field for %s", name)
 		}
 		if !ValidRelativePath(filename) {
-			return nil, fmt.Errorf("invalid Filename field for %s", name)
+			return nil, nil, fmt.Errorf("invalid Filename field for %s", name)
 		}
 		size, sizeErr := strconv.ParseInt(strings.TrimSpace(fields["size"]), 10, 64)
 		if sizeErr != nil || size <= 0 {
-			return nil, fmt.Errorf("missing or invalid Size field for %s", name)
+			return nil, nil, fmt.Errorf("missing or invalid Size field for %s", name)
 		}
 		if len(sha) != 64 {
-			return nil, fmt.Errorf("missing or invalid SHA256 field for %s", name)
+			return nil, nil, fmt.Errorf("missing or invalid SHA256 field for %s", name)
 		}
 		if _, err := hex.DecodeString(sha); err != nil {
-			return nil, fmt.Errorf("invalid SHA256 field for %s", name)
+			return nil, nil, fmt.Errorf("invalid SHA256 field for %s", name)
 		}
 		result = append(result, domain.RepositoryVersion{
 			File: filename, SHA256: sha, Size: size,
@@ -859,7 +878,7 @@ func ParseAPTPackages(raw []byte) ([]domain.RepositoryVersion, error) {
 		result[len(result)-1].Package = name
 		result[len(result)-1].Version = ver
 	}
-	return result, nil
+	return result, skipped, nil
 }
 
 func combineDependencyFields(preDepends, depends string) string {

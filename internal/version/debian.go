@@ -13,24 +13,40 @@ type DebianVersion struct {
 }
 
 // ParseDebian parses a Debian version string into epoch, upstream, and revision.
+//
+// Valid means "dpkg can order this string" (INT-11), mirroring dpkg's
+// parse_version hard-error boundary rather than full Debian Policy:
+// dpkg hard-errors (rc 2) only on an empty/non-numeric/oversized epoch,
+// nothing after the epoch colon, an empty upstream, an empty revision,
+// and embedded whitespace. Everything else — a non-digit first upstream
+// character, "..", a trailing ".", characters outside the Policy sets
+// such as "_" — is a dpkg warning at most and still orders normally, so
+// it is accepted here and ordered bytewise like dpkg. Bytes <= 0x20 and
+// 0x7f are rejected (embedded-space class / control bytes cannot appear
+// in a parsed control field); bytes >= 0x80 order as unsigned bytes,
+// matching dpkgCharOrder. An empty string is invalid even though dpkg's
+// CLI treats it as version 0: here it denotes a missing field.
 func ParseDebian(value string) DebianVersion {
-	if value == "" || value != strings.TrimSpace(value) {
+	if value == "" {
 		return DebianVersion{}
 	}
 	for i := 0; i < len(value); i++ {
-		if value[i] > 0x7f || value[i] <= 0x20 {
+		if value[i] <= 0x20 || value[i] == 0x7f {
 			return DebianVersion{}
 		}
 	}
 	v := DebianVersion{Epoch: "0", Revision: "0"}
 	if colon := strings.IndexByte(value, ':'); colon >= 0 {
-		if colon == 0 {
+		if colon == 0 || colon+1 == len(value) {
 			return DebianVersion{}
 		}
 		for _, ch := range value[:colon] {
 			if ch < '0' || ch > '9' {
 				return DebianVersion{}
 			}
+		}
+		if !epochWithinDPKGLimit(value[:colon]) {
+			return DebianVersion{}
 		}
 		v.Epoch = value[:colon]
 		value = value[colon+1:]
@@ -41,31 +57,23 @@ func ParseDebian(value string) DebianVersion {
 		if v.Revision == "" {
 			return DebianVersion{}
 		}
-		for _, ch := range v.Revision {
-			if !isDebianRevisionChar(ch) {
-				return DebianVersion{}
-			}
-		}
 	}
-	if value == "" || value[0] < '0' || value[0] > '9' || strings.HasSuffix(value, ".") || strings.Contains(value, "..") {
+	if value == "" {
 		return DebianVersion{}
-	}
-	for _, ch := range value {
-		if !isDebianUpstreamChar(ch) {
-			return DebianVersion{}
-		}
 	}
 	v.Upstream = value
 	v.Valid = true
 	return v
 }
 
-func isDebianUpstreamChar(ch rune) bool {
-	return ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || strings.ContainsRune(".+:~-", ch)
-}
-
-func isDebianRevisionChar(ch rune) bool {
-	return ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || strings.ContainsRune(".+~", ch)
+// epochWithinDPKGLimit reports whether a digit-string epoch fits dpkg's
+// signed-int epoch ("epoch in version is too big" above 2147483647).
+func epochWithinDPKGLimit(epoch string) bool {
+	trimmed := strings.TrimLeft(epoch, "0")
+	if len(trimmed) > 10 {
+		return false
+	}
+	return len(trimmed) < 10 || trimmed <= "2147483647"
 }
 
 func debianCharOrder(ch byte) int {
