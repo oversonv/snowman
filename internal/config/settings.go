@@ -13,6 +13,47 @@ import (
 	pkgversion "github.com/oversonv/snowman/internal/version"
 )
 
+// warnDroppedMergedChannels warns about additional channels that
+// mergeChannels will drop because an earlier channel has the same name.
+func warnDroppedMergedChannels(primary, additional []domain.Channel) {
+	seen := map[string]bool{}
+	for _, channel := range primary {
+		seen[strings.TrimSpace(channel.Name)] = true
+	}
+	for _, channel := range additional {
+		name := strings.TrimSpace(channel.Name)
+		if seen[name] {
+			reportWarning(fmt.Sprintf("duplicate channel %q (%s) ignored; keeping first channel %q", name, strings.TrimSpace(channel.URL), name))
+		} else {
+			seen[name] = true
+		}
+	}
+}
+
+// warnDroppedMergedEnabled warns about legacy enabled entries that
+// mergeProfileEnabled will drop because the profile (or an earlier legacy
+// entry) already enables the same package.
+func warnDroppedMergedEnabled(primary, legacy []string) {
+	seen := map[string]bool{}
+	for _, spec := range primary {
+		if name, _, err := pkgversion.ParseStoredPackageVersion(spec); err == nil {
+			seen[pkgversion.NormalizePackageName(name)] = true
+		}
+	}
+	for _, spec := range legacy {
+		name, _, err := pkgversion.ParseStoredPackageVersion(spec)
+		if err != nil {
+			continue
+		}
+		key := pkgversion.NormalizePackageName(name)
+		if seen[key] {
+			reportWarning(fmt.Sprintf("legacy enabled entry %s ignored; %s is already enabled", spec, name))
+		} else {
+			seen[key] = true
+		}
+	}
+}
+
 func CloneSettings(settings domain.Settings) domain.Settings {
 	return domain.Settings{
 		Channels:                  append([]domain.Channel(nil), settings.Channels...),
@@ -150,8 +191,10 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if legacyExists && !exists {
 		// Synthesized defaults must not shadow an explicitly
 		// configured legacy channel of the same name (e.g. termux).
+		warnDroppedMergedChannels(legacy.Channels, channels)
 		channels = mergeChannels(legacy.Channels, channels)
 	} else if legacyExists {
+		warnDroppedMergedChannels(channels, legacy.Channels)
 		channels = mergeChannels(channels, legacy.Channels)
 	}
 	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
@@ -222,6 +265,7 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 		return domain.Settings{}, readErr
 	}
 	if legacyExists {
+		warnDroppedMergedEnabled(enabled, legacy.Enabled)
 		enabled = mergeProfileEnabled(enabled, legacy.Enabled)
 	}
 	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}
@@ -230,6 +274,7 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	} else if !os.IsNotExist(markerErr) {
 		return domain.Settings{}, markerErr
 	}
+	warnConflictingProfilePackages(filename, settings.Enabled)
 	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		return domain.Settings{}, err
 	}
@@ -289,8 +334,10 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 	if legacyExists && !channelsExist {
 		// Synthesized defaults must not shadow an explicitly
 		// configured legacy channel of the same name (e.g. termux).
+		warnDroppedMergedChannels(legacy.Channels, channels)
 		channels = mergeChannels(legacy.Channels, channels)
 	} else if legacyExists {
+		warnDroppedMergedChannels(channels, legacy.Channels)
 		channels = mergeChannels(channels, legacy.Channels)
 	}
 	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
@@ -314,6 +361,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		}
 		if len(profiles) == 0 {
 			filename = "default.toml"
+			warnConflictingProfilePackages(filename, legacy.Enabled)
 			if err := WriteProfile(paths, filename, legacy.Enabled); err != nil {
 				return err
 			}
@@ -324,6 +372,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 				if loadErr != nil {
 					return loadErr
 				}
+				warnDroppedMergedEnabled(settings.Enabled, legacy.Enabled)
 				settings.Enabled = mergeProfileEnabled(settings.Enabled, legacy.Enabled)
 				if err := WriteProfile(paths, filename, settings.Enabled); err != nil {
 					return err
@@ -338,6 +387,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		if loadErr != nil {
 			return loadErr
 		}
+		warnDroppedMergedEnabled(settings.Enabled, legacy.Enabled)
 		settings.Enabled = mergeProfileEnabled(settings.Enabled, legacy.Enabled)
 		if err := WriteProfile(paths, filename, settings.Enabled); err != nil {
 			return err

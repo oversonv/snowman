@@ -24,7 +24,7 @@ func ValidChannelName(name string) bool { return channelNamePattern.MatchString(
 
 func NormalizeSettings(settings *domain.Settings) error {
 	channels := make([]domain.Channel, 0, len(settings.Channels))
-	seenChannels := map[string]bool{}
+	seenChannels := map[string]domain.Channel{}
 	for _, channel := range settings.Channels {
 		channel.Name = strings.TrimSpace(channel.Name)
 		channel.URL = strings.TrimSpace(channel.URL)
@@ -48,10 +48,11 @@ func NormalizeSettings(settings *domain.Settings) error {
 			}
 			channel.Keyring = filepath.Clean(channel.Keyring)
 		}
-		if seenChannels[channel.Name] {
+		if kept, exists := seenChannels[channel.Name]; exists {
+			fmt.Fprintf(os.Stderr, "warning: duplicate channel %q (%s) ignored; keeping first channel %q (%s)\n", channel.Name, channel.URL, kept.Name, kept.URL)
 			continue
 		}
-		seenChannels[channel.Name] = true
+		seenChannels[channel.Name] = channel
 		channels = append(channels, channel)
 	}
 	settings.Channels = channels
