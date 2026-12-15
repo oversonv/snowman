@@ -1,0 +1,10 @@
+# QUAL-13: propose bumps for the SHA-pinned GitHub Actions in
+# .github/workflows/*.yml. Dependabot updates both the commit SHA and the
+# trailing `# vX` version comment. Weekly, first-party actions only --
+# this repo intentionally uses no third-party actions.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
