@@ -66,6 +66,68 @@ func ParseDebian(value string) DebianVersion {
 	return v
 }
 
+// parseDebianStrict is the pre-INT-11 strict Debian validity check,
+// retained ONLY for IsValid (user-spec validation). ParseDebian above is
+// deliberately lenient (dpkg-can-order) for repository/index and .deb
+// data; user-supplied versions in install/freeze specs must stay strict
+// so garbage like "latest" or "1..0" is rejected at parse time with a
+// usage error instead of flowing into store lookups. Do not use this
+// for index/deb data paths.
+func parseDebianStrict(value string) DebianVersion {
+	if value == "" || value != strings.TrimSpace(value) {
+		return DebianVersion{}
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] > 0x7f || value[i] <= 0x20 {
+			return DebianVersion{}
+		}
+	}
+	v := DebianVersion{Epoch: "0", Revision: "0"}
+	if colon := strings.IndexByte(value, ':'); colon >= 0 {
+		if colon == 0 {
+			return DebianVersion{}
+		}
+		for _, ch := range value[:colon] {
+			if ch < '0' || ch > '9' {
+				return DebianVersion{}
+			}
+		}
+		v.Epoch = value[:colon]
+		value = value[colon+1:]
+	}
+	if dash := strings.LastIndexByte(value, '-'); dash >= 0 {
+		v.Revision = value[dash+1:]
+		value = value[:dash]
+		if v.Revision == "" {
+			return DebianVersion{}
+		}
+		for _, ch := range v.Revision {
+			if !isDebianRevisionChar(ch) {
+				return DebianVersion{}
+			}
+		}
+	}
+	if value == "" || value[0] < '0' || value[0] > '9' || strings.HasSuffix(value, ".") || strings.Contains(value, "..") {
+		return DebianVersion{}
+	}
+	for _, ch := range value {
+		if !isDebianUpstreamChar(ch) {
+			return DebianVersion{}
+		}
+	}
+	v.Upstream = value
+	v.Valid = true
+	return v
+}
+
+func isDebianUpstreamChar(ch rune) bool {
+	return ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || strings.ContainsRune(".+:~-", ch)
+}
+
+func isDebianRevisionChar(ch rune) bool {
+	return ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'Z' || strings.ContainsRune(".+~", ch)
+}
+
 // epochWithinDPKGLimit reports whether a digit-string epoch fits dpkg's
 // signed-int epoch ("epoch in version is too big" above 2147483647).
 func epochWithinDPKGLimit(epoch string) bool {

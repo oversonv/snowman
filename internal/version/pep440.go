@@ -92,14 +92,17 @@ func hasExplicitPEP440Post(value string, parsed pepVersion) bool {
 	return pep440ExplicitPostPattern.MatchString(value)
 }
 
-// IsValid reports whether v is a valid PEP 440 or Debian version.
+// IsValid reports whether v is a valid PEP 440 or (strict) Debian
+// version. This is the user-spec validation gate (install/freeze specs):
+// it deliberately uses the strict Debian rules, unlike ParseDebian,
+// whose lenient dpkg-can-order semantics apply to repository/.deb data.
 func IsValid(v string) bool {
 	for i := 0; i < len(v); i++ {
 		if v[i] > 0x7f {
 			return false
 		}
 	}
-	return parsePEP440(v).Valid || ParseDebian(v).Valid
+	return parsePEP440(v).Valid || parseDebianStrict(v).Valid
 }
 
 func isASCIIDigits(s string) bool {
