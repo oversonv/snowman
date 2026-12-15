@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.6.0-7c3aed?style=for-the-badge" alt="Snowman 1.6.0">
+  <img src="https://img.shields.io/badge/Snowman-1.6.1-7c3aed?style=for-the-badge" alt="Snowman 1.6.1">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.6.0">Release v1.6.0</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.6.1">Release v1.6.1</a>
 </p>
 
 ---
@@ -23,7 +23,7 @@
 
 ### Install
 
-The `v1.6.0` release provides:
+The `v1.6.1` release provides:
 
 | Binary | Platform |
 |---|---|
@@ -149,7 +149,7 @@ snowman profiles rollback work 2
 
 ### Установка
 
-В релизе `v1.6.0` доступны бинарники:
+В релизе `v1.6.1` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
