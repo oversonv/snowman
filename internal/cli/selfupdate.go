@@ -211,9 +211,15 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		return report, err
 	}
 	asset := report.Asset
-	if checkOnly || dryRun || !report.UpdateAvail {
+	if checkOnly || dryRun {
 		return report, nil
 	}
+	// A plain (non-check) run always ensures the latest release is
+	// installed — downloading and installing even when current ==
+	// latest — so the update flow matches install.sh/demo exactly
+	// (Checking → Version → Downloading → Installing → Catalogs →
+	// ready) instead of short-circuiting to "already up to date".
+	// --check remains the download-free probe.
 	base := "https://github.com/" + snowmanRepo + "/releases/download/" + url.PathEscape(tag) + "/"
 	var binary, sums []byte
 	var installedPath string
