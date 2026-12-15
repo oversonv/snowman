@@ -342,7 +342,10 @@ func reportError(ctx context.Context, err error) int {
 	}
 	appErr, ok := apperrors.As(err)
 	if !ok {
-		appErr = &apperrors.AppError{Code: "internal_error"}
+		// Uncoded (e.g. fmt.Errorf) error: keep the internal_error headline
+		// and exit code, but preserve the original message as detail instead
+		// of discarding it (it was previously only in the debug log).
+		appErr = &apperrors.AppError{Code: apperrors.CodeInternalError, Detail: err.Error()}
 	}
 	if terminalColorsEnabled(os.Stderr) {
 		fmt.Fprintf(os.Stderr, "\033[%smerror:%s \033[%sm%s%s\n", colorUsageHeading, resetColor, colorUsageGray, appErr.UserMessage(), resetColor)

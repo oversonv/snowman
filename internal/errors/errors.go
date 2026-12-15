@@ -13,70 +13,126 @@ type AppError struct {
 	Cause  error
 }
 
+// Stable error codes emitted via New/Wrap (and the cli appError/wrapAppError
+// helpers). Every code used by production call sites must be declared here
+// and present in errorMessages below; errorMessages is keyed by these
+// constants so the registry cannot drift from the message map. Codes are
+// part of the user-visible and programmatic contract: do not rename them.
+const (
+	CodeMissingArgs                = "missing_args"
+	CodeTooManyArgs                = "too_many_args"
+	CodeUnknownFlag                = "unknown_flag"
+	CodeUnknownCommand             = "unknown_command"
+	CodeUnknownSubcommand          = "unknown_subcommand"
+	CodeInvalidArgs                = "invalid_args"
+	CodeUnsupportedOutput          = "unsupported_output"
+	CodeUnsupportedOption          = "unsupported_option"
+	CodeInvalidEnvInstallFormat    = "invalid_env_install_format"
+	CodeInvalidEnvUpdateFormat     = "invalid_env_update_format"
+	CodeInvalidEnvRemoveFormat     = "invalid_env_remove_format"
+	CodeInvalidPackageSpec         = "invalid_package_spec"
+	CodeInvalidPackageName         = "invalid_package_name"
+	CodeInvalidVersion             = "invalid_version"
+	CodeChannelNotFound            = "channel_not_found"
+	CodeChannelAlreadyExists       = "channel_already_exists"
+	CodeProfileNotFound            = "profile_not_found"
+	CodeProfileExists              = "profile_exists"
+	CodePackageNotInstalled        = "package_not_installed"
+	CodePackageNotFound            = "package_not_found"
+	CodePackageNotFrozen           = "package_not_frozen"
+	CodeVersionNotFound            = "version_not_found"
+	CodeTimeout                    = "timeout" // Retained for compatibility; no current call site emits it.
+	CodeRequestError               = "request_error"
+	CodeNotFound                   = "not_found"
+	CodeHTTPError                  = "http_error"
+	CodeInvalidJSON                = "invalid_json"
+	CodeIOError                    = "io_error"
+	CodeInvalidConfig              = "invalid_config"
+	CodeInvalidDatabase            = "invalid_database"
+	CodeInvalidRepository          = "invalid_repository"
+	CodeRepositorySignature        = "repository_signature"
+	CodeUnsupportedArchitecture    = "unsupported_architecture"
+	CodeUnsupportedPlatform        = "unsupported_platform"
+	CodeInvalidPackage             = "invalid_package"
+	CodeChecksumMismatch           = "checksum_mismatch"
+	CodeBinaryConflict             = "binary_conflict"
+	CodePackageFrozen              = "package_frozen"
+	CodeDowngradeRequiresSetUpdate = "downgrade_requires_set_update"
+	CodeDependencyNotFound         = "dependency_not_found"
+	CodeDependencyConflict         = "dependency_conflict"
+	CodeDependencyCycle            = "dependency_cycle"
+	CodePackageRequired            = "package_required"
+	CodeStoreCorrupt               = "store_corrupt"
+	CodeTransactionFailed          = "transaction_failed"
+	CodeOperationCancelled         = "operation_cancelled"
+	CodeInternalError              = "internal_error" // Fallback for uncoded errors in the CLI renderer.
+)
+
 var errorMessages = map[string]string{
-	"missing_args":                  "Missing required CLI arguments.",
-	"too_many_args":                 "Too many CLI arguments.",
-	"unknown_flag":                  "Unknown flag.",
-	"unknown_command":               "Unknown command.",
-	"unknown_subcommand":            "Unknown subcommand.",
-	"invalid_args":                  "Invalid CLI argument.",
-	"unsupported_output":            "Requested output format is not supported for this command.",
-	"unsupported_option":            "Requested option is not supported for this command.",
-	"invalid_env_install_format":    "Package must be specified as <repo>#<package>#<version>.",
-	"invalid_env_update_format":     "Updates must be specified as <repo>#<package|all>#latest.",
-	"invalid_env_remove_format":     "Package must be specified as <package>#<version|latest>.",
-	"invalid_package_spec":          "Package must be specified as <package>#<version>.",
-	"invalid_package_name":          "Invalid package name.",
-	"invalid_version":               "Version does not conform to Debian or PEP 440 syntax.",
-	"channel_not_found":             "Channel was not found in channels.json.",
-	"channel_already_exists":        "Channel with this name already exists.",
-	"profile_not_found":             "Profile was not found.",
-	"profile_exists":                "A profile with this name already exists.",
-	"package_not_installed":         "Matching package in store was not found.",
-	"package_not_found":             "Package was not found in repository.",
-	"package_not_frozen":            "Package is not frozen.",
-	"version_not_found":             "Requested version was not found in repository.",
-	"timeout":                       "The site has timed out.",
-	"request_error":                 "Network error occurred while connecting to repository.",
-	"not_found":                     "Requested resource was not found in repository.",
-	"http_error":                    "HTTP error occurred while fetching repository data.",
-	"invalid_json":                  "Failed to parse JSON response.",
-	"io_error":                      "Failed to read or write files or directories.",
-	"invalid_config":                "Snowman configuration or profile is invalid.",
-	"invalid_database":              "Installed package database is invalid or unsupported.",
-	"invalid_repository":            "Repository index is invalid.",
-	"repository_signature":          "Repository signature verification failed.",
-	"unsupported_architecture":      "Repository does not support the target architecture.",
-	"invalid_package":               "Package archive is invalid.",
-	"checksum_mismatch":             "Package integrity verification failed.",
-	"binary_conflict":               "A binary with this name is already owned by another file or package.",
-	"package_frozen":                "Package is frozen and cannot change versions.",
-	"downgrade_requires_set_update": "Downgrade is only allowed through 'profiles update'.",
-	"dependency_not_found":          "A required dependency was not found.",
-	"dependency_conflict":           "Installed packages have conflicting dependency requirements.",
-	"dependency_cycle":              "A circular dependency was detected.",
-	"package_required":              "Package is required by another installed package.",
-	"store_corrupt":                 "Installed package data failed an integrity check.",
-	"transaction_failed":            "Package operation failed and its transaction was rolled back.",
-	"operation_cancelled":           "Operation cancelled.",
-	"internal_error":                "An unexpected internal error occurred.",
+	CodeMissingArgs:                "Missing required CLI arguments.",
+	CodeTooManyArgs:                "Too many CLI arguments.",
+	CodeUnknownFlag:                "Unknown flag.",
+	CodeUnknownCommand:             "Unknown command.",
+	CodeUnknownSubcommand:          "Unknown subcommand.",
+	CodeInvalidArgs:                "Invalid CLI argument.",
+	CodeUnsupportedOutput:          "Requested output format is not supported for this command.",
+	CodeUnsupportedOption:          "Requested option is not supported for this command.",
+	CodeInvalidEnvInstallFormat:    "Package must be specified as <repo>#<package>#<version>.",
+	CodeInvalidEnvUpdateFormat:     "Updates must be specified as <repo>#<package|all>#latest.",
+	CodeInvalidEnvRemoveFormat:     "Package must be specified as <package>#<version|latest>.",
+	CodeInvalidPackageSpec:         "Package must be specified as <package>#<version>.",
+	CodeInvalidPackageName:         "Invalid package name.",
+	CodeInvalidVersion:             "Version does not conform to Debian or PEP 440 syntax.",
+	CodeChannelNotFound:            "Channel was not found in channels.json.",
+	CodeChannelAlreadyExists:       "Channel with this name already exists.",
+	CodeProfileNotFound:            "Profile was not found.",
+	CodeProfileExists:              "A profile with this name already exists.",
+	CodePackageNotInstalled:        "Matching package in store was not found.",
+	CodePackageNotFound:            "Package was not found in repository.",
+	CodePackageNotFrozen:           "Package is not frozen.",
+	CodeVersionNotFound:            "Requested version was not found in repository.",
+	CodeTimeout:                    "The site has timed out.",
+	CodeRequestError:               "Network error occurred while connecting to repository.",
+	CodeNotFound:                   "Requested resource was not found in repository.",
+	CodeHTTPError:                  "HTTP error occurred while fetching repository data.",
+	CodeInvalidJSON:                "Failed to parse JSON response.",
+	CodeIOError:                    "Failed to read or write files or directories.",
+	CodeInvalidConfig:              "Snowman configuration or profile is invalid.",
+	CodeInvalidDatabase:            "Installed package database is invalid or unsupported.",
+	CodeInvalidRepository:          "Repository index is invalid.",
+	CodeRepositorySignature:        "Repository signature verification failed.",
+	CodeUnsupportedArchitecture:    "Repository does not support the target architecture.",
+	CodeUnsupportedPlatform:        "Unsupported platform.",
+	CodeInvalidPackage:             "Package archive is invalid.",
+	CodeChecksumMismatch:           "Package integrity verification failed.",
+	CodeBinaryConflict:             "A binary with this name is already owned by another file or package.",
+	CodePackageFrozen:              "Package is frozen and cannot change versions.",
+	CodeDowngradeRequiresSetUpdate: "Downgrade is only allowed through 'profiles update'.",
+	CodeDependencyNotFound:         "A required dependency was not found.",
+	CodeDependencyConflict:         "Installed packages have conflicting dependency requirements.",
+	CodeDependencyCycle:            "A circular dependency was detected.",
+	CodePackageRequired:            "Package is required by another installed package.",
+	CodeStoreCorrupt:               "Installed package data failed an integrity check.",
+	CodeTransactionFailed:          "Package operation failed and its transaction was rolled back.",
+	CodeOperationCancelled:         "Operation cancelled.",
+	CodeInternalError:              "An unexpected internal error occurred.",
 }
 
 var usageErrorCodes = map[string]bool{
-	"missing_args":               true,
-	"invalid_args":               true,
-	"too_many_args":              true,
-	"unknown_flag":               true,
-	"unknown_command":            true,
-	"unknown_subcommand":         true,
-	"unsupported_output":         true,
-	"unsupported_option":         true,
-	"invalid_env_install_format": true,
-	"invalid_env_update_format":  true,
-	"invalid_env_remove_format":  true,
-	"invalid_package_spec":       true,
-	"invalid_package_name":       true,
-	"invalid_version":            true,
+	CodeMissingArgs:             true,
+	CodeInvalidArgs:             true,
+	CodeTooManyArgs:             true,
+	CodeUnknownFlag:             true,
+	CodeUnknownCommand:          true,
+	CodeUnknownSubcommand:       true,
+	CodeUnsupportedOutput:       true,
+	CodeUnsupportedOption:       true,
+	CodeInvalidEnvInstallFormat: true,
+	CodeInvalidEnvUpdateFormat:  true,
+	CodeInvalidEnvRemoveFormat:  true,
+	CodeInvalidPackageSpec:      true,
+	CodeInvalidPackageName:      true,
+	CodeInvalidVersion:          true,
 }
 
 // New constructs an AppError with the given code and detail.
@@ -95,6 +151,13 @@ func Wrap(code, operation string, cause error) error {
 // IsUsageCode reports whether code represents a CLI usage error.
 func IsUsageCode(code string) bool {
 	return usageErrorCodes[code]
+}
+
+// IsKnownCode reports whether code is declared in the code registry
+// (i.e. has a user-facing message in errorMessages).
+func IsKnownCode(code string) bool {
+	_, ok := errorMessages[code]
+	return ok
 }
 
 // As extracts an *AppError from err if present.
@@ -123,7 +186,7 @@ func (e *AppError) Error() string {
 func (e *AppError) UserMessage() string {
 	message, ok := errorMessages[e.Code]
 	if !ok {
-		message = errorMessages["internal_error"]
+		message = errorMessages[CodeInternalError]
 	}
 	if e.Detail != "" {
 		return fmt.Sprintf("%s (%s)", message, e.Detail)
