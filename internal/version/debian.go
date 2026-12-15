@@ -143,7 +143,7 @@ func CompareDebian(a, b string) (int, error) {
 	if !va.Valid || !vb.Valid {
 		return 0, fmt.Errorf("invalid Debian version comparison: %q, %q", a, b)
 	}
-	if c := CompareNumericStrings(va.Epoch, vb.Epoch); c != 0 {
+	if c := compareNumericStrings(va.Epoch, vb.Epoch); c != 0 {
 		return c, nil
 	}
 	if c := debianRevisionCompare(va.Upstream, vb.Upstream); c != 0 {
@@ -164,7 +164,7 @@ func CompareDebian(a, b string) (int, error) {
 // preserving Debian semantics for pure Debian strings such as "1.0-1" vs
 // "1.0-2" and "1.0" vs "1.0-0".
 func Compare(a, b string) (int, error) {
-	pa, pb := ParsePEP440(a), ParsePEP440(b)
+	pa, pb := parsePEP440(a), parsePEP440(b)
 	if pa.Valid && pb.Valid && (hasExplicitPEP440Post(a, pa) || hasExplicitPEP440Post(b, pb)) {
 		return ComparePEP440(a, b)
 	}
@@ -179,8 +179,8 @@ func Compare(a, b string) (int, error) {
 	return CompareDebian(a, b)
 }
 
-// CompareConstraint checks whether candidate satisfies (op wanted).
-func CompareConstraint(candidate, wanted, op string) (bool, error) {
+// compareConstraint checks whether candidate satisfies (op wanted).
+func compareConstraint(candidate, wanted, op string) (bool, error) {
 	cmp, err := Compare(candidate, wanted)
 	if err != nil {
 		return false, err

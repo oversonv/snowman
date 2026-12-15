@@ -7,7 +7,7 @@ import (
 	apperrors "github.com/oversonv/snowman/internal/errors"
 )
 
-const SpecSeparator = "#"
+const specSeparator = "#"
 
 var (
 	packageNamePattern          = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9+._-]*[A-Za-z0-9+])?$`)
@@ -15,8 +15,8 @@ var (
 	channelNamePattern          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
-// IsValidChannelName reports whether name is a valid repository channel identifier.
-func IsValidChannelName(name string) bool { return channelNamePattern.MatchString(name) }
+// isValidChannelName reports whether name is a valid repository channel identifier.
+func isValidChannelName(name string) bool { return channelNamePattern.MatchString(name) }
 
 // IsValidPackageName reports whether name conforms to Snowman/PEP 508 package naming.
 func IsValidPackageName(name string) bool { return packageNamePattern.MatchString(name) }
@@ -44,22 +44,17 @@ func NormalizePackageName(name string) string {
 
 // FormatPackageVersion renders a canonical <name>#<version> package spec.
 func FormatPackageVersion(name, ver string) string {
-	return name + SpecSeparator + ver
-}
-
-// FormatRepoPackageSpec renders a canonical <channel>#<name>#<version> package spec.
-func FormatRepoPackageSpec(repo, name, ver string) string {
-	return repo + SpecSeparator + FormatPackageVersion(name, ver)
+	return name + specSeparator + ver
 }
 
 // ParseRepoPackageSpec parses <repo>#<name>#<version>.
 func ParseRepoPackageSpec(spec string) (string, string, string, error) {
-	parts := strings.Split(spec, SpecSeparator)
+	parts := strings.Split(spec, specSeparator)
 	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 		return "", "", "", apperrors.New("invalid_env_install_format", spec)
 	}
 	repo, name, ver := parts[0], parts[1], parts[2]
-	if !IsValidChannelName(repo) {
+	if !isValidChannelName(repo) {
 		return "", "", "", apperrors.New("invalid_env_install_format", spec)
 	}
 	if !IsValidPackageName(name) || (!strings.EqualFold(ver, "latest") && !IsValid(ver)) {
@@ -68,8 +63,8 @@ func ParseRepoPackageSpec(spec string) (string, string, string, error) {
 	return repo, name, ver, nil
 }
 
-// ParseEnvUpdateSpec parses <channel>#<package|all>#latest.
-func ParseEnvUpdateSpec(spec string) (string, string, error) {
+// parseEnvUpdateSpec parses <channel>#<package|all>#latest.
+func parseEnvUpdateSpec(spec string) (string, string, error) {
 	repo, name, ver, err := ParseRepoPackageSpec(spec)
 	if err != nil {
 		return "", "", apperrors.New("invalid_env_update_format", spec)
@@ -80,15 +75,10 @@ func ParseEnvUpdateSpec(spec string) (string, string, error) {
 	return repo, name, nil
 }
 
-// ParsePackageVersion parses <name>#<version>.
-func ParsePackageVersion(spec string) (string, string, error) {
-	return ParsePackageVersionWithLatest(spec, false)
-}
-
-// ParsePackageVersionWithLatest parses <name>#<version>, optionally allowing "latest".
-func ParsePackageVersionWithLatest(spec string, allowLatest bool) (string, string, error) {
-	name, ver, found := strings.Cut(spec, SpecSeparator)
-	if !found || name == "" || ver == "" || strings.Contains(ver, SpecSeparator) {
+// parsePackageVersionWithLatest parses <name>#<version>, optionally allowing "latest".
+func parsePackageVersionWithLatest(spec string, allowLatest bool) (string, string, error) {
+	name, ver, found := strings.Cut(spec, specSeparator)
+	if !found || name == "" || ver == "" || strings.Contains(ver, specSeparator) {
 		return "", "", apperrors.New("invalid_env_remove_format", spec)
 	}
 	if !IsValidPackageName(name) || (!(allowLatest && strings.EqualFold(ver, "latest")) && !IsValid(ver)) {
@@ -100,8 +90,8 @@ func ParsePackageVersionWithLatest(spec string, allowLatest bool) (string, strin
 // ParseStoredPackageVersion parses the canonical <name>#<version> form and the
 // legacy <name>==<version> entries written by older Snowman releases.
 func ParseStoredPackageVersion(spec string) (string, string, error) {
-	name, ver, found := strings.Cut(spec, SpecSeparator)
-	if found && !strings.Contains(ver, SpecSeparator) {
+	name, ver, found := strings.Cut(spec, specSeparator)
+	if found && !strings.Contains(ver, specSeparator) {
 		if name == "" || ver == "" {
 			return "", "", apperrors.New("invalid_env_remove_format", spec)
 		}
@@ -130,13 +120,13 @@ func ParseInstallSpec(spec string) (string, string, string, error) {
 
 // ParseRemoveSpec parses the explicit <name>#<version|latest> form.
 func ParseRemoveSpec(spec string) (string, string, error) {
-	return ParsePackageVersionWithLatest(spec, true)
+	return parsePackageVersionWithLatest(spec, true)
 }
 
 // ParseFreezeSpec parses the explicit <name>#<version> form.
 func ParseFreezeSpec(spec string) (string, string, error) {
-	name, ver, found := strings.Cut(spec, SpecSeparator)
-	if !found || name == "" || ver == "" || strings.Contains(ver, SpecSeparator) {
+	name, ver, found := strings.Cut(spec, specSeparator)
+	if !found || name == "" || ver == "" || strings.Contains(ver, specSeparator) {
 		return "", "", apperrors.New("invalid_package_spec", spec)
 	}
 	if !IsValidPackageName(name) || !IsValid(ver) {
@@ -147,5 +137,5 @@ func ParseFreezeSpec(spec string) (string, string, error) {
 
 // ParseUpdateSpec parses <repo>#<package|all>#latest.
 func ParseUpdateSpec(spec string) (string, string, error) {
-	return ParseEnvUpdateSpec(spec)
+	return parseEnvUpdateSpec(spec)
 }

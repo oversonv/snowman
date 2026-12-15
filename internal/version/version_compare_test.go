@@ -96,8 +96,8 @@ func TestCompareDebianDispatchPreservedWithoutExplicitPost(t *testing.T) {
 	}
 
 	// A double post spelling is not valid PEP 440 and stays on Debian.
-	if ParsePEP440("1.0-1.post1").Valid {
-		t.Errorf("ParsePEP440(%q) unexpectedly valid", "1.0-1.post1")
+	if parsePEP440("1.0-1.post1").Valid {
+		t.Errorf("parsePEP440(%q) unexpectedly valid", "1.0-1.post1")
 	}
 	got, err := Compare("1.0-1.post1", "1.0-1")
 	if err != nil || got != 1 {

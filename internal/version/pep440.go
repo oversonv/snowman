@@ -14,7 +14,7 @@ var (
 	pep440ExplicitPostPattern = regexp.MustCompile(`(?i)(?:^|[-_.0-9])(?:post|rev|r)(?:[-_.]?\d|$)`)
 )
 
-type PEPVersion struct {
+type pepVersion struct {
 	Epoch   string
 	Release []string
 	PreRank int
@@ -25,16 +25,16 @@ type PEPVersion struct {
 	Valid   bool
 }
 
-// ParsePEP440 parses a PEP 440 version string.
-func ParsePEP440(value string) PEPVersion {
+// parsePEP440 parses a PEP 440 version string.
+func parsePEP440(value string) pepVersion {
 	if value != strings.TrimSpace(value) {
-		return PEPVersion{}
+		return pepVersion{}
 	}
 	m := pep440Pattern.FindStringSubmatch(value)
 	if m == nil {
-		return PEPVersion{}
+		return pepVersion{}
 	}
-	v := PEPVersion{Epoch: m[1], Release: strings.Split(m[2], "."), PreRank: 3, PreNum: "0", Valid: true}
+	v := pepVersion{Epoch: m[1], Release: strings.Split(m[2], "."), PreRank: 3, PreNum: "0", Valid: true}
 	if v.Epoch == "" {
 		v.Epoch = "0"
 	}
@@ -82,7 +82,7 @@ func ParsePEP440(value string) PEPVersion {
 // marker (post/rev/r, e.g. ".post1") rather than only a bare hyphen post
 // ("-1"). The local segment after '+' is ignored. A bare "-N" is ambiguous
 // with a Debian revision, so it does not count as explicit.
-func hasExplicitPEP440Post(value string, parsed PEPVersion) bool {
+func hasExplicitPEP440Post(value string, parsed pepVersion) bool {
 	if !parsed.Valid || parsed.Post == nil {
 		return false
 	}
@@ -99,7 +99,7 @@ func IsValid(v string) bool {
 			return false
 		}
 	}
-	return ParsePEP440(v).Valid || ParseDebian(v).Valid
+	return parsePEP440(v).Valid || ParseDebian(v).Valid
 }
 
 func isASCIIDigits(s string) bool {
@@ -114,8 +114,8 @@ func isASCIIDigits(s string) bool {
 	return true
 }
 
-// CompareNumericStrings compares two unsigned decimal digit strings numerically.
-func CompareNumericStrings(a, b string) int {
+// compareNumericStrings compares two unsigned decimal digit strings numerically.
+func compareNumericStrings(a, b string) int {
 	a = strings.TrimLeft(a, "0")
 	b = strings.TrimLeft(b, "0")
 	if a == "" {
@@ -149,12 +149,12 @@ func compareOptionalNumber(a, b *string, absentLow bool) int {
 		}
 		return -1
 	}
-	return CompareNumericStrings(*a, *b)
+	return compareNumericStrings(*a, *b)
 }
 
-// CompareParsedPEP440 compares two already-parsed PEP 440 versions.
-func CompareParsedPEP440(va, vb PEPVersion) int {
-	if c := CompareNumericStrings(va.Epoch, vb.Epoch); c != 0 {
+// compareParsedPEP440 compares two already-parsed PEP 440 versions.
+func compareParsedPEP440(va, vb pepVersion) int {
+	if c := compareNumericStrings(va.Epoch, vb.Epoch); c != 0 {
 		return c
 	}
 	max := len(va.Release)
@@ -169,7 +169,7 @@ func CompareParsedPEP440(va, vb PEPVersion) int {
 		if i < len(vb.Release) {
 			y = vb.Release[i]
 		}
-		if c := CompareNumericStrings(x, y); c != 0 {
+		if c := compareNumericStrings(x, y); c != 0 {
 			return c
 		}
 	}
@@ -179,7 +179,7 @@ func CompareParsedPEP440(va, vb PEPVersion) int {
 	if va.PreRank > vb.PreRank {
 		return 1
 	}
-	if c := CompareNumericStrings(va.PreNum, vb.PreNum); c != 0 {
+	if c := compareNumericStrings(va.PreNum, vb.PreNum); c != 0 {
 		return c
 	}
 	if c := compareOptionalNumber(va.Post, vb.Post, true); c != 0 {
@@ -200,7 +200,7 @@ func CompareParsedPEP440(va, vb PEPVersion) int {
 		yNumeric := isASCIIDigits(y)
 		var c int
 		if xNumeric && yNumeric {
-			c = CompareNumericStrings(x, y)
+			c = compareNumericStrings(x, y)
 		} else if xNumeric {
 			c = 1
 		} else if yNumeric {
@@ -223,11 +223,11 @@ func CompareParsedPEP440(va, vb PEPVersion) int {
 
 // ComparePEP440 compares two PEP 440 version strings.
 func ComparePEP440(a, b string) (int, error) {
-	va, vb := ParsePEP440(a), ParsePEP440(b)
+	va, vb := parsePEP440(a), parsePEP440(b)
 	if !va.Valid || !vb.Valid {
 		return 0, fmt.Errorf("invalid PEP 440 version comparison: %q, %q", a, b)
 	}
-	return CompareParsedPEP440(va, vb), nil
+	return compareParsedPEP440(va, vb), nil
 }
 
 // Equal reports whether versions a and b are equal.
@@ -238,13 +238,13 @@ func Equal(a, b string) bool {
 
 // IsPEP440Prerelease reports whether value is a PEP 440 prerelease or dev version.
 func IsPEP440Prerelease(value string) bool {
-	v := ParsePEP440(value)
+	v := parsePEP440(value)
 	return v.Valid && (v.PreRank < 3 || v.Dev != nil)
 }
 
-// SameRelease reports whether two PEP 440 versions share the same epoch and release segments.
-func SameRelease(a, b PEPVersion) bool {
-	if CompareNumericStrings(a.Epoch, b.Epoch) != 0 {
+// sameRelease reports whether two PEP 440 versions share the same epoch and release segments.
+func sameRelease(a, b pepVersion) bool {
+	if compareNumericStrings(a.Epoch, b.Epoch) != 0 {
 		return false
 	}
 	max := len(a.Release)
@@ -259,24 +259,24 @@ func SameRelease(a, b PEPVersion) bool {
 		if i < len(b.Release) {
 			y = b.Release[i]
 		}
-		if CompareNumericStrings(x, y) != 0 {
+		if compareNumericStrings(x, y) != 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// MatchesReleasePrefix reports whether version matches the first count release segments of prefix.
-func MatchesReleasePrefix(version string, prefix PEPVersion, count int) (bool, error) {
-	candidate := ParsePEP440(version)
+// matchesReleasePrefix reports whether version matches the first count release segments of prefix.
+func matchesReleasePrefix(version string, prefix pepVersion, count int) (bool, error) {
+	candidate := parsePEP440(version)
 	if !candidate.Valid || !prefix.Valid || count < 1 || len(candidate.Release) < count || len(prefix.Release) < count {
 		return false, fmt.Errorf("invalid PEP 440 release prefix")
 	}
-	if CompareNumericStrings(candidate.Epoch, prefix.Epoch) != 0 {
+	if compareNumericStrings(candidate.Epoch, prefix.Epoch) != 0 {
 		return false, nil
 	}
 	for i := 0; i < count; i++ {
-		if CompareNumericStrings(candidate.Release[i], prefix.Release[i]) != 0 {
+		if compareNumericStrings(candidate.Release[i], prefix.Release[i]) != 0 {
 			return false, nil
 		}
 	}

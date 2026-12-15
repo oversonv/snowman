@@ -13,7 +13,7 @@ func SpecifierRequestsPrerelease(constraints string) bool {
 		for _, op := range []string{">=", "<=", "===", "==", "!=", "~=", ">>", "<<", ">", "<"} {
 			if strings.HasPrefix(part, op) {
 				wanted := strings.TrimSpace(strings.TrimPrefix(part, op))
-				if parsed := ParsePEP440(wanted); parsed.Valid && (parsed.PreRank < 3 || parsed.Dev != nil) {
+				if parsed := parsePEP440(wanted); parsed.Valid && (parsed.PreRank < 3 || parsed.Dev != nil) {
 					return true
 				}
 				break
@@ -55,11 +55,11 @@ func Satisfies(version, constraints string) (bool, error) {
 			if op != "==" && op != "!=" {
 				return false, fmt.Errorf("wildcard versions are only valid with == and !=")
 			}
-			prefix := ParsePEP440(strings.TrimSuffix(wanted, ".*"))
+			prefix := parsePEP440(strings.TrimSuffix(wanted, ".*"))
 			if !prefix.Valid || prefix.PreRank != 3 || prefix.Post != nil || prefix.Dev != nil || len(prefix.Local) != 0 {
 				return false, fmt.Errorf("invalid PEP 440 wildcard version %q", wanted)
 			}
-			matched, err := MatchesReleasePrefix(version, prefix, len(prefix.Release))
+			matched, err := matchesReleasePrefix(version, prefix, len(prefix.Release))
 			if err != nil {
 				return false, err
 			}
@@ -72,14 +72,14 @@ func Satisfies(version, constraints string) (bool, error) {
 			continue
 		}
 
-		candidateVersion := ParsePEP440(version)
-		wantedVersion := ParsePEP440(wanted)
+		candidateVersion := parsePEP440(version)
+		wantedVersion := parsePEP440(wanted)
 		// An explicit PEP 440 post marker on either side (see Compare) keeps
 		// the pair on the PEP 440 path even if the other side uses the bare
 		// hyphen form; otherwise ":~-" still routes to Debian via Compare.
 		explicitPost := hasExplicitPEP440Post(version, candidateVersion) || hasExplicitPEP440Post(wanted, wantedVersion)
 		if !candidateVersion.Valid || !wantedVersion.Valid || (strings.ContainsAny(version+wanted, ":~-") && !explicitPost) || op == ">>" || op == "<<" {
-			return CompareConstraint(version, wanted, op)
+			return compareConstraint(version, wanted, op)
 		}
 		if op != "==" && op != "!=" && len(wantedVersion.Local) != 0 {
 			return false, fmt.Errorf("local versions are not valid with %s", op)
@@ -87,7 +87,7 @@ func Satisfies(version, constraints string) (bool, error) {
 		if len(wantedVersion.Local) == 0 {
 			candidateVersion.Local = nil
 		}
-		cmp := CompareParsedPEP440(candidateVersion, wantedVersion)
+		cmp := compareParsedPEP440(candidateVersion, wantedVersion)
 		pass := false
 		switch op {
 		case "==", "=":
@@ -100,12 +100,12 @@ func Satisfies(version, constraints string) (bool, error) {
 			pass = cmp <= 0
 		case ">", ">>":
 			pass = cmp > 0
-			if pass && candidateVersion.Post != nil && wantedVersion.Post == nil && SameRelease(candidateVersion, wantedVersion) && candidateVersion.PreRank == wantedVersion.PreRank && CompareNumericStrings(candidateVersion.PreNum, wantedVersion.PreNum) == 0 {
+			if pass && candidateVersion.Post != nil && wantedVersion.Post == nil && sameRelease(candidateVersion, wantedVersion) && candidateVersion.PreRank == wantedVersion.PreRank && compareNumericStrings(candidateVersion.PreNum, wantedVersion.PreNum) == 0 {
 				pass = false
 			}
 		case "<", "<<":
 			pass = cmp < 0
-			if pass && (candidateVersion.PreRank < 3 || candidateVersion.Dev != nil) && wantedVersion.PreRank == 3 && wantedVersion.Dev == nil && SameRelease(candidateVersion, wantedVersion) {
+			if pass && (candidateVersion.PreRank < 3 || candidateVersion.Dev != nil) && wantedVersion.PreRank == 3 && wantedVersion.Dev == nil && sameRelease(candidateVersion, wantedVersion) {
 				pass = false
 			}
 		case "~=":
@@ -114,7 +114,7 @@ func Satisfies(version, constraints string) (bool, error) {
 			}
 			if cmp >= 0 {
 				var err error
-				pass, err = MatchesReleasePrefix(version, wantedVersion, len(wantedVersion.Release)-1)
+				pass, err = matchesReleasePrefix(version, wantedVersion, len(wantedVersion.Release)-1)
 				if err != nil {
 					return false, err
 				}
