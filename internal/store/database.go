@@ -119,12 +119,22 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 				db.Artifacts[pkg.Dir] = pkg
 			}
 		}
-		migratedLegacyKeys := migrateLegacyPackageKeys(&db)
+		// LEG-02: promote any legacy_packages records into Artifacts and
+		// clear the map before validation, so validation sees them as
+		// ordinary artifacts and the next save purges the legacy key. A
+		// promotion error (empty/unsafe Dir, differing same-Dir collision)
+		// fails the load loudly on every path incl. readOnly — restoring
+		// the pre-fix legacy sweep's rejection — and leaves the file and
+		// db untouched (two-phase promotion, see legacy.go).
+		promotedLegacy, promoteErr := promoteLegacyPackages(&db)
+		if promoteErr != nil {
+			return domain.Database{}, promoteErr
+		}
 		storePath := filepath.Join(filepath.Dir(filepath.Dir(path)), "store")
 		if err := validateDatabase(db, storePath); err != nil {
 			return domain.Database{}, apperrors.New("invalid_database", err.Error())
 		}
-		changed := migratedLegacyKeys
+		changed := promotedLegacy
 		if !readOnly && cleanMissingUnreferencedArtifacts(storePath, &db) {
 			changed = true
 		}
@@ -187,11 +197,8 @@ func cleanMissingUnreferencedArtifacts(storePath string, db *domain.Database) bo
 			delete(db.Packages, key)
 		}
 	}
-	for key, pkg := range db.LegacyPackages {
-		if missing[pkg.Dir] {
-			delete(db.LegacyPackages, key)
-		}
-	}
+	// LEG-02: legacy records were promoted into Artifacts on load, so the
+	// Artifacts loop above already covers their missing-dir cleanup.
 	return true
 }
 
@@ -227,6 +234,15 @@ func SaveDatabase(path string, db domain.Database) error {
 		if pkg.Dir != "" {
 			db.Artifacts[pkg.Dir] = pkg
 		}
+	}
+	// LEG-02: never persist a populated legacy_packages section, whatever
+	// the caller's in-memory state. Promotion inserts into the caller's
+	// Artifacts map (shared, as with the Packages loop above); the cleared
+	// legacy map applies to this copy that is written to disk. A promotion
+	// error (empty/unsafe Dir, differing same-Dir collision) aborts the
+	// save BEFORE anything is written, so store.json stays intact.
+	if _, err := promoteLegacyPackages(&db); err != nil {
+		return err
 	}
 	if err := platform.AtomicWriteJSON(path, db); err != nil {
 		return apperrors.New("io_error", err.Error())
@@ -651,15 +667,10 @@ func ListInstalled(db domain.Database, profile string) []string {
 		}
 		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version)+suffix)
 	}
-	legacyKeys := make([]string, 0, len(db.LegacyPackages))
-	for key := range db.LegacyPackages {
-		legacyKeys = append(legacyKeys, key)
-	}
-	sort.Strings(legacyKeys)
-	for _, key := range legacyKeys {
-		p := db.LegacyPackages[key]
-		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version)+" [legacy]")
-	}
+	// LEG-02: legacy records are promoted to Artifacts on load, so there
+	// is no separate [legacy] listing anymore; promoted records not
+	// referenced by this profile's closure are retained artifacts, like
+	// any other unreferenced artifact, and are not listed.
 	return lines
 }
 
@@ -688,29 +699,27 @@ func validateDatabase(db domain.Database, storePath string) error {
 	// are skipped for an identical record that already passed in this
 	// sweep. The cheap per-entry checks above the dedupe point (name/
 	// version/Dir, map-key match, build identity) still run for every
-	// entry, and legacy/non-legacy sweeps never share a verdict because
-	// only the latter applies the build-identity check.
+	// entry. LEG-02: there is no legacy sweep anymore — load promotes
+	// legacy records into Artifacts first, and promoted records carry
+	// Source=="legacy", which exempts them from the build-identity check
+	// below exactly as the old legacy sweep did.
 	type validatedRecordKey struct {
-		dir    string
-		legacy bool
+		dir string
 	}
 	validated := map[validatedRecordKey]domain.InstalledPackage{}
-	validateRecord := func(key string, p domain.InstalledPackage, legacy bool) error {
+	validateRecord := func(key string, p domain.InstalledPackage) error {
 		if !versionpkg.IsValidPackageName(p.Name) || databasePackageKey(p.Name) == "" || !versionpkg.IsValid(p.Version) || !SafeStoreDirectoryName(p.Dir) {
 			return fmt.Errorf("invalid package database record %q", key)
 		}
-		if !legacy && databasePackageKey(p.Name) != key {
+		if databasePackageKey(p.Name) != key {
 			return fmt.Errorf("package database key does not match package name: %q", key)
 		}
-		if legacy && key != legacyPackageKey(p.Name, p.Version) {
-			return fmt.Errorf("invalid legacy package database key: %q", key)
-		}
-		if !legacy && p.Source != "legacy" {
+		if p.Source != "legacy" {
 			if !isSHA256(p.Hash) || p.Dir != PackageDirectory(p.Hash, p.Name, p.Version) || !isSHA256(p.ManifestHash) || !isSHA256(p.ChecksumsHash) {
 				return fmt.Errorf("invalid package build identity in database: %q", key)
 			}
 		}
-		seenKey := validatedRecordKey{dir: p.Dir, legacy: legacy}
+		seenKey := validatedRecordKey{dir: p.Dir}
 		if prev, ok := validated[seenKey]; ok && reflect.DeepEqual(prev, p) {
 			return nil
 		}
@@ -750,12 +759,7 @@ func validateDatabase(db domain.Database, storePath string) error {
 		return nil
 	}
 	for key, p := range db.Packages {
-		if err := validateRecord(key, p, false); err != nil {
-			return err
-		}
-	}
-	for key, p := range db.LegacyPackages {
-		if err := validateRecord(key, p, true); err != nil {
+		if err := validateRecord(key, p); err != nil {
 			return err
 		}
 	}
@@ -763,7 +767,7 @@ func validateDatabase(db domain.Database, storePath string) error {
 		if artifactID != pkg.Dir {
 			return fmt.Errorf("artifact identifier does not match Store path: %q", artifactID)
 		}
-		if err := validateRecord(databasePackageKey(pkg.Name), pkg, false); err != nil {
+		if err := validateRecord(databasePackageKey(pkg.Name), pkg); err != nil {
 			return err
 		}
 	}

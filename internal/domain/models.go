@@ -70,8 +70,13 @@ type InstalledPackage struct {
 
 // Database represents the persisted store.json state.
 type Database struct {
-	SchemaVersion   int                          `json:"schema_version"`
-	Packages        map[string]InstalledPackage  `json:"packages"`
+	SchemaVersion int                         `json:"schema_version"`
+	Packages      map[string]InstalledPackage `json:"packages"`
+	// LegacyPackages is a decode tombstone (LEG-02): the field stays so
+	// strict decoding still accepts existing store.json files containing
+	// "legacy_packages", but records are promoted into Artifacts and the
+	// map cleared on load/save, so it is never persisted populated again.
+	// See store.promoteLegacyPackages.
 	LegacyPackages  map[string]InstalledPackage  `json:"legacy_packages,omitempty"`
 	Artifacts       map[string]InstalledPackage  `json:"artifacts,omitempty"`
 	ProfileClosures map[string]map[string]string `json:"profile_closures,omitempty"`
