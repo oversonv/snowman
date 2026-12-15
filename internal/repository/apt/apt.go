@@ -139,6 +139,13 @@ type verifiedIndexMaterial struct {
 
 // LoadAPTIndex fetches, verifies, and parses an APT repository index.
 func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Lane A (P1-1): same per-channel budget as LoadRepositoryIndex for
+	// direct callers (FetchChannelStatus).
+	ctx, cancel := context.WithTimeout(ctx, channelLoadTimeout)
+	defer cancel()
 	if IsSnowpkgChannel(channel) {
 		return LoadSnowpkgIndex(ctx, channel)
 	}
@@ -891,66 +898,303 @@ func ParseAPTPackages(raw []byte) ([]domain.RepositoryVersion, error) {
 // Structurally unparseable control fields (ParseControlFieldsStrict)
 // remain fatal.
 func ParseAPTPackagesWithSkipped(raw []byte) ([]domain.RepositoryVersion, []string, error) {
-	paragraphs := deb.SplitControlParagraphs(string(raw))
-	result := make([]domain.RepositoryVersion, 0, len(paragraphs))
+	// Capacity hint: one stanza per blank-line separator on average
+	// (bytes.Count over the input is a cheap scan with no allocation;
+	// the result slice still grows amortized for pathological inputs).
+	result := make([]domain.RepositoryVersion, 0, bytes.Count(raw, []byte("\n\n"))+1)
 	var skipped []string
-	for _, paragraph := range paragraphs {
-		fields, fieldErr := deb.ParseControlFieldsStrict(paragraph)
-		if fieldErr != nil {
-			return nil, nil, fieldErr
+	var fields = aptStanzaFields{current: aptFieldNone}
+	emit := func() error {
+		if !fields.hasLines {
+			return nil
 		}
-		name := fields["package"]
-		ver := fields["version"]
-		architecture := fields["architecture"]
-		filename := fields["filename"]
-		sha := strings.ToLower(strings.TrimSpace(fields["sha256"]))
+		defer fields.reset()
+		name := fields.name
+		ver := fields.ver
+		architecture := fields.architecture
+		filename := fields.filename
+		sha := strings.ToLower(strings.TrimSpace(fields.sha256))
 		if name == "" && ver == "" && filename == "" {
-			continue
+			return nil
 		}
 		if !version.IsValidPackageName(name) || !version.ParseDebian(ver).Valid {
 			// INT-11: one bad Package/Version stanza must not kill the
 			// whole index; skip it (APT ignores bad entries too) and
 			// let the caller warn. Other fields stay fatal (INT-09).
 			skipped = append(skipped, fmt.Sprintf("%q %q", name, ver))
-			continue
+			return nil
 		}
 		skip := func() {
 			skipped = append(skipped, fmt.Sprintf("%q %q", name, ver))
 		}
 		if architecture == "" || !domain.ValidDebianArchitecture(architecture) {
 			skip()
-			continue
+			return nil
 		}
 		if !ValidPackagesFilename(filename) {
 			skip()
-			continue
+			return nil
 		}
-		size, sizeErr := strconv.ParseInt(strings.TrimSpace(fields["size"]), 10, 64)
+		size, sizeErr := strconv.ParseInt(strings.TrimSpace(fields.size), 10, 64)
 		if sizeErr != nil || size <= 0 {
 			skip()
-			continue
+			return nil
 		}
 		if len(sha) != 64 {
 			skip()
-			continue
+			return nil
 		}
 		if _, err := hex.DecodeString(sha); err != nil {
 			skip()
-			continue
+			return nil
 		}
 		result = append(result, domain.RepositoryVersion{
 			File: filename, SHA256: sha, Size: size,
-			Architecture: architecture, Dependencies: combineDependencyFields(fields["pre-depends"], fields["depends"]),
-			Conflicts:   combineDependencyFields(fields["conflicts"], fields["breaks"]),
-			Description: strings.TrimSpace(fields["description"]), Provides: strings.TrimSpace(fields["provides"]),
+			Architecture: architecture, Dependencies: combineDependencyFields(fields.preDepends, fields.depends),
+			Conflicts:   combineDependencyFields(fields.conflicts, fields.breaks),
+			Description: strings.TrimSpace(fields.description), Provides: strings.TrimSpace(fields.provides),
 			Debian: true, Format: "apt",
+			// Package names are held in the map key; keep them alongside
+			// this record until the caller adds the entry.
+			Package: name, Version: ver,
 		})
-		// Package names are held in the map key; keep it alongside this record
-		// in an unexported side field until the caller adds the entry.
-		result[len(result)-1].Package = name
-		result[len(result)-1].Version = ver
+		return nil
+	}
+	rest := raw
+	for len(rest) > 0 {
+		line := rest
+		if idx := bytes.IndexByte(rest, '\n'); idx >= 0 {
+			line = rest[:idx]
+			rest = rest[idx+1:]
+			// Emulate the old SplitControlParagraphs CRLF
+			// normalisation: a CR immediately before the LF is dropped.
+			line = bytes.TrimSuffix(line, []byte("\r"))
+		} else {
+			rest = nil
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			if err := emit(); err != nil {
+				return nil, nil, err
+			}
+			continue
+		}
+		if err := fields.parseLine(line); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := emit(); err != nil {
+		return nil, nil, err
 	}
 	return result, skipped, nil
+}
+
+// aptFieldID identifies the stanza fields the Packages parser consumes.
+// Unknown fields are tracked only for duplicate detection and orphan
+// continuation checks, exactly as ParseControlFieldsStrict did for them.
+type aptFieldID int
+
+const (
+	aptFieldUnknown aptFieldID = -1
+	aptFieldNone    aptFieldID = -2
+	aptFieldPackage aptFieldID = iota
+	aptFieldVersion
+	aptFieldArchitecture
+	aptFieldFilename
+	aptFieldSHA256
+	aptFieldSize
+	aptFieldPreDepends
+	aptFieldDepends
+	aptFieldConflicts
+	aptFieldBreaks
+	aptFieldDescription
+	aptFieldProvides
+)
+
+// aptStanzaFields is the reused per-stanza field accumulator for the
+// single-pass parser. Known-field duplicates are tracked with a bitmask
+// (no allocation); unknown-field duplicates with a reused slice.
+type aptStanzaFields struct {
+	name, ver, architecture, filename      string
+	sha256, size                           string
+	preDepends, depends, conflicts, breaks string
+	description, provides                  string
+
+	seenKnown   uint32
+	seenUnknown []string
+	current     aptFieldID
+	hasLines    bool
+	lineNo      int // 0-based within the stanza, matching deb paragraph numbering
+}
+
+func (f *aptStanzaFields) reset() {
+	*f = aptStanzaFields{seenUnknown: f.seenUnknown[:0], current: aptFieldNone}
+}
+
+func equalFoldASCII(b []byte, s string) bool {
+	if len(b) != len(s) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c, d := b[i], s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if d >= 'A' && d <= 'Z' {
+			d += 'a' - 'A'
+		}
+		if c != d {
+			return false
+		}
+	}
+	return true
+}
+
+func aptKnownFieldID(key []byte) aptFieldID {
+	switch {
+	case equalFoldASCII(key, "package"):
+		return aptFieldPackage
+	case equalFoldASCII(key, "version"):
+		return aptFieldVersion
+	case equalFoldASCII(key, "architecture"):
+		return aptFieldArchitecture
+	case equalFoldASCII(key, "filename"):
+		return aptFieldFilename
+	case equalFoldASCII(key, "sha256"):
+		return aptFieldSHA256
+	case equalFoldASCII(key, "size"):
+		return aptFieldSize
+	case equalFoldASCII(key, "pre-depends"):
+		return aptFieldPreDepends
+	case equalFoldASCII(key, "depends"):
+		return aptFieldDepends
+	case equalFoldASCII(key, "conflicts"):
+		return aptFieldConflicts
+	case equalFoldASCII(key, "breaks"):
+		return aptFieldBreaks
+	case equalFoldASCII(key, "description"):
+		return aptFieldDescription
+	case equalFoldASCII(key, "provides"):
+		return aptFieldProvides
+	}
+	return aptFieldUnknown
+}
+
+func validControlFieldNameBytes(value []byte) bool {
+	if len(value) == 0 {
+		return false
+	}
+	for _, ch := range value {
+		if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// setValue stores value for a known field ID (initial line, trimmed like
+// ParseControlFieldsStrict).
+func (f *aptStanzaFields) setValue(id aptFieldID, value string) {
+	switch id {
+	case aptFieldPackage:
+		f.name = value
+	case aptFieldVersion:
+		f.ver = value
+	case aptFieldArchitecture:
+		f.architecture = value
+	case aptFieldFilename:
+		f.filename = value
+	case aptFieldSHA256:
+		f.sha256 = value
+	case aptFieldSize:
+		f.size = value
+	case aptFieldPreDepends:
+		f.preDepends = value
+	case aptFieldDepends:
+		f.depends = value
+	case aptFieldConflicts:
+		f.conflicts = value
+	case aptFieldBreaks:
+		f.breaks = value
+	case aptFieldDescription:
+		f.description = value
+	case aptFieldProvides:
+		f.provides = value
+	}
+}
+
+// appendContinuation mirrors ParseControlFieldsStrict: "\n" plus the
+// continuation line with leading spaces/tabs stripped.
+func (f *aptStanzaFields) appendContinuation(id aptFieldID, cont []byte) {
+	suffix := "\n" + string(cont)
+	switch id {
+	case aptFieldPackage:
+		f.name += suffix
+	case aptFieldVersion:
+		f.ver += suffix
+	case aptFieldArchitecture:
+		f.architecture += suffix
+	case aptFieldFilename:
+		f.filename += suffix
+	case aptFieldSHA256:
+		f.sha256 += suffix
+	case aptFieldSize:
+		f.size += suffix
+	case aptFieldPreDepends:
+		f.preDepends += suffix
+	case aptFieldDepends:
+		f.depends += suffix
+	case aptFieldConflicts:
+		f.conflicts += suffix
+	case aptFieldBreaks:
+		f.breaks += suffix
+	case aptFieldDescription:
+		f.description += suffix
+	case aptFieldProvides:
+		f.provides += suffix
+	}
+}
+
+// parseLine consumes one non-blank stanza line with the same acceptance
+// and error text as deb.ParseControlFieldsStrict, but over []byte with
+// no per-stanza map, line slice, or paragraph join.
+func (f *aptStanzaFields) parseLine(line []byte) error {
+	lineNo := f.lineNo
+	f.lineNo++
+	f.hasLines = true
+	if line[0] == ' ' || line[0] == '\t' {
+		if f.current == aptFieldNone {
+			return fmt.Errorf("orphan continuation on line %d", lineNo+1)
+		}
+		if f.current != aptFieldUnknown {
+			f.appendContinuation(f.current, bytes.TrimLeft(line, " \t"))
+		}
+		return nil
+	}
+	idx := bytes.IndexByte(line, ':')
+	if idx < 0 || !validControlFieldNameBytes(line[:idx]) {
+		return fmt.Errorf("invalid control field on line %d", lineNo+1)
+	}
+	key := line[:idx]
+	id := aptKnownFieldID(key)
+	if id == aptFieldUnknown {
+		lower := strings.ToLower(string(key))
+		for _, seen := range f.seenUnknown {
+			if seen == lower {
+				return fmt.Errorf("duplicate control field %q", string(key))
+			}
+		}
+		f.seenUnknown = append(f.seenUnknown, lower)
+		f.current = aptFieldUnknown
+		return nil
+	}
+	bit := uint32(1) << uint(id)
+	if f.seenKnown&bit != 0 {
+		return fmt.Errorf("duplicate control field %q", string(key))
+	}
+	f.seenKnown |= bit
+	f.current = id
+	f.setValue(id, string(bytes.TrimSpace(line[idx+1:])))
+	return nil
 }
 
 func combineDependencyFields(preDepends, depends string) string {
@@ -999,9 +1243,83 @@ func decodeRelativePathSegments(value string) ([]string, error) {
 // ValidPackagesFilename reports whether a Packages Filename field is a
 // safe repository-relative path, allowing percent-encoded segments
 // (e.g. %20 for a space) subject to decodeRelativePathSegments.
+// Allocation-light byte scan (Lane A): segments and percent-escapes are
+// validated in place without splitting or unescaping copies; semantics
+// match decodeRelativePathSegments exactly (empty/"." /".." segments,
+// decoded '/' or '\\', decoded control bytes, and malformed escapes are
+// all rejected).
 func ValidPackagesFilename(value string) bool {
-	_, err := decodeRelativePathSegments(value)
-	return err == nil
+	if value == "" || value[0] == '/' || strings.IndexByte(value, '\\') >= 0 {
+		return false
+	}
+	for start := 0; ; {
+		end := strings.IndexByte(value[start:], '/')
+		var seg string
+		last := end < 0
+		if last {
+			seg = value[start:]
+		} else {
+			seg = value[start : start+end]
+		}
+		if !validPackagesFilenameSegment(seg) {
+			return false
+		}
+		if last {
+			return true
+		}
+		start += end + 1
+	}
+}
+
+func validPackagesFilenameSegment(seg string) bool {
+	decodedLen := 0
+	var first, second byte
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if c == '%' {
+			if i+2 >= len(seg) {
+				return false
+			}
+			hi, ok1 := hexVal(seg[i+1])
+			lo, ok2 := hexVal(seg[i+2])
+			if !ok1 || !ok2 {
+				return false
+			}
+			c = hi<<4 | lo
+			i += 2
+		}
+		if c == '/' || c == '\\' || c < 0x20 || c == 0x7f {
+			return false
+		}
+		if decodedLen == 0 {
+			first = c
+		} else if decodedLen == 1 {
+			second = c
+		}
+		decodedLen++
+	}
+	if decodedLen == 0 {
+		return false
+	}
+	if decodedLen == 1 && first == '.' {
+		return false
+	}
+	if decodedLen == 2 && first == '.' && second == '.' {
+		return false
+	}
+	return true
+}
+
+func hexVal(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
 }
 
 // ValidRelativePath reports whether value is a safe repository-relative path.

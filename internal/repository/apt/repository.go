@@ -100,6 +100,11 @@ func newRepositoryHTTPTransport() *http.Transport {
 	transport.DialContext = dialer.DialContext
 	transport.TLSHandshakeTimeout = 30 * time.Second
 	transport.ResponseHeaderTimeout = 30 * time.Second
+	// Lane A (S-7): raise idle conns per host from the default 2 to the
+	// parallel-download worker count (4), so keep-alive connections are
+	// actually reusable by concurrent fetches on both transports (the
+	// HTTP/1.1 fallback clones this transport).
+	transport.MaxIdleConnsPerHost = 4
 	return transport
 }
 
@@ -308,6 +313,12 @@ func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes 
 	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
 		return nil, apperrors.New("request_error", "invalid HTTP(S) URL")
 	}
+	// Lane A (P1-1/S-1): one total budget for the whole metadata fetch,
+	// retries included. When it expires the retry-backoff select below
+	// observes ctx.Done and the fetch returns at ~indexFetchTimeout
+	// instead of after 4 stacked trickle attempts.
+	ctx, cancel := context.WithTimeout(ctx, indexFetchTimeout)
+	defer cancel()
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
@@ -410,9 +421,11 @@ func fetchOnceToFile(ctx context.Context, client *http.Client, rawURL string, ma
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
+		drainErrorBody(resp.Body)
 		return FetchedFile{}, apperrors.New("not_found", rawURL)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		drainErrorBody(resp.Body)
 		return FetchedFile{}, fetchStatusError(resp.StatusCode, rawURL)
 	}
 	total := resp.ContentLength
@@ -428,7 +441,11 @@ func fetchOnceToFile(ctx context.Context, client *http.Client, rawURL string, ma
 		os.Remove(tmpFile.Name())
 	}
 	hash := sha256.New()
-	limited := io.LimitReader(resp.Body, maxBytes+1)
+	// Lane A (P1-1/S-1): idle-read deadline over the streamed body. A
+	// trickling/stalled server fails after packageIdleTimeout of no
+	// bytes instead of holding the download open forever; steadily
+	// progressing slow downloads are unaffected.
+	limited := &idleTimeoutReader{r: io.LimitReader(resp.Body, maxBytes+1), closer: resp.Body, timeout: packageIdleTimeout}
 	chunk := make([]byte, 32*1024)
 	var done int64
 	for {
@@ -476,6 +493,73 @@ const maxFetchPreallocBytes = int64(1 << 20)
 
 var fetchRetryDelay = func(attempt int) time.Duration {
 	return time.Duration(attempt) * time.Second
+}
+
+// Lane A (P1-1/S-1) fetch budgets. Test seams, mirroring fetchRetryDelay:
+// tests replace them with short durations instead of waiting minutes.
+var (
+	// indexFetchTimeout bounds one whole FetchBytesLimited call (all
+	// retry attempts of an index/metadata fetch share the budget):
+	// the dial/TLS/header timeouts never bounded body reads, so a
+	// server trickling 1 byte per 29s held a load indefinitely.
+	indexFetchTimeout = 120 * time.Second
+	// packageIdleTimeout bounds the gap between body reads of a
+	// streamed package download (see idleTimeoutReader). It is an
+	// idle deadline, not a total deadline, so slow-but-legit large
+	// downloads on poor links keep progressing.
+	packageIdleTimeout = 90 * time.Second
+	// channelLoadTimeout bounds one channel's whole index load in
+	// LoadRepositoryIndex, so a dead channel costs a bounded slice of
+	// a sequential search/resolve instead of compounding per fetch.
+	channelLoadTimeout = 180 * time.Second
+)
+
+// idleTimeoutReader fails a Read when no byte arrives within timeout.
+// http response bodies expose no read deadline, so each Read runs on a
+// short-lived goroutine joined before Read returns: the timer fires ->
+// the underlying body is closed to unblock the pending read and its
+// result is drained (joined) before the timeout error is returned, so
+// no goroutine outlives the Read and the shared buffer is never reused
+// while a read is outstanding.
+type idleTimeoutReader struct {
+	r       io.Reader
+	closer  io.Closer
+	timeout time.Duration
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	if r.timeout <= 0 {
+		return r.r.Read(p)
+	}
+	type readResult struct {
+		n   int
+		err error
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		n, err := r.r.Read(p)
+		done <- readResult{n: n, err: err}
+	}()
+	timer := time.NewTimer(r.timeout)
+	defer timer.Stop()
+	select {
+	case res := <-done:
+		return res.n, res.err
+	case <-timer.C:
+		if r.closer != nil {
+			_ = r.closer.Close()
+		}
+		<-done // join the reader goroutine; the close unblocks it
+		return 0, fmt.Errorf("download idle timeout: no data received within %s", r.timeout)
+	}
+}
+
+// drainErrorBody best-effort drains a non-2xx response body (bounded)
+// before close so the connection can return to the keep-alive pool
+// instead of being torn down (Lane A / S-7: 404 by-hash probes and
+// transient 5xx retries otherwise pay a fresh handshake each time).
+func drainErrorBody(body io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
 }
 
 // isPermanentFetchError reports deterministic failures that retrying
@@ -593,9 +677,11 @@ func fetchOnce(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
+		drainErrorBody(resp.Body)
 		return nil, apperrors.New("not_found", rawURL)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		drainErrorBody(resp.Body)
 		return nil, fetchStatusError(resp.StatusCode, rawURL)
 	}
 	total := resp.ContentLength
@@ -766,6 +852,45 @@ func repositoryDiskCachePath(cacheDir string, channel domain.Channel) string {
 	return filepath.Join(cacheDir, hex.EncodeToString(sum[:16])+".json")
 }
 
+// repositoryCacheBase64Len is the JSON wire length of a []byte field.
+func repositoryCacheBase64Len(n int64) int64 { return (n + 2) / 3 * 4 }
+
+// maxRepositoryCacheFileBytes bounds the APT disk-cache file read in
+// LoadRepositoryIndexFromDiskCache. Math (worst legitimate verified
+// save): verifyCachedIndex admits at most 4 IndexFiles, each Data at
+// most maxAPTIndexCompressed (128 MiB) as fetched -> 4 * 128 MiB
+// binary, base64-inflated in JSON to 4 * base64Len(128 MiB). Plus
+// SignedRelease (fetch cap 8 MiB -> base64Len(8 MiB)) and its detached
+// signature (fetch cap 1 MiB -> base64Len(1 MiB)), plus 4 MiB slack
+// for JSON keys, paths, and per-file metadata. Decompressed sizes do
+// not enter the file (Data is stored compressed). Production saves
+// write only 1-2 index files, far below this bound; the cap exists to
+// stop a tampered file from forcing a disk-sized allocation.
+// A var (like the timeout vars) so tests can shrink it.
+var maxRepositoryCacheFileBytes = 4*repositoryCacheBase64Len(maxAPTIndexCompressed) +
+	repositoryCacheBase64Len(8<<20) + repositoryCacheBase64Len(1<<20) + (4 << 20)
+
+// readCappedCacheFile reads path with io.LimitReader capped at maxBytes+1
+// and reports an io_error when the file exceeds maxBytes. The returned
+// allocation is bounded by the actual file size (≤ maxBytes), so this
+// replaces the old unbounded stream-decode without holding more than
+// the file itself.
+func readCappedCacheFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, apperrors.New("io_error", err.Error())
+	}
+	defer f.Close()
+	payload, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, apperrors.New("io_error", err.Error())
+	}
+	if int64(len(payload)) > maxBytes {
+		return nil, apperrors.New("io_error", "repository cache file exceeds size limit")
+	}
+	return payload, nil
+}
+
 // LoadRepositoryIndexFromDiskCache loads a cached index if present and fresh.
 // SEC-02: the cached JSON Packages entries are never trusted on their own.
 // A hit requires the verification material stored at fetch time: the cached
@@ -778,16 +903,17 @@ func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (
 	if cacheDir == "" {
 		return domain.RepositoryIndex{}, false
 	}
-	// PERF-05: stream-decode instead of os.ReadFile + Unmarshal so the
-	// whole cache file is not held as a second []byte copy alongside the
-	// decoded signed Release / index files.
-	cacheFile, err := os.Open(repositoryDiskCachePath(cacheDir, channel))
+	// Lane A (P1-4): the cache file is read through a hard size cap
+	// BEFORE decode (maxRepositoryCacheFileBytes). A bloated/tampered
+	// cache file previously decoded unbounded — size checks ran only
+	// after full allocation. Over-cap ⇒ miss (a clean io_error from
+	// readCappedCacheFile), never silent truncation.
+	payload, err := readCappedCacheFile(repositoryDiskCachePath(cacheDir, channel), maxRepositoryCacheFileBytes)
 	if err != nil {
 		return domain.RepositoryIndex{}, false
 	}
-	defer cacheFile.Close()
 	var cached cachedRepositoryIndex
-	if err := json.NewDecoder(cacheFile).Decode(&cached); err != nil {
+	if err := json.Unmarshal(payload, &cached); err != nil {
 		return domain.RepositoryIndex{}, false
 	}
 	now := time.Now()
@@ -964,10 +1090,19 @@ func saveCachedRepositoryIndex(cacheDir string, channel domain.Channel, cached c
 
 // LoadRepositoryIndex loads a repository index, consulting and updating the disk cache per opts.
 func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts CacheOptions) (domain.RepositoryIndex, error) {
-	// Snowpkg channels bypass the disk cache entirely (fresh signed
-	// fetch per load); see LoadSnowpkgIndex.
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Lane A (P1-1): per-channel budget. ctx was not previously wrapped
+	// at this layer, but it is plumbed through every fetch below, so
+	// one dead channel now costs at most channelLoadTimeout of a
+	// sequential search/resolve instead of stacking per-fetch stalls.
+	ctx, cancel := context.WithTimeout(ctx, channelLoadTimeout)
+	defer cancel()
+	// Snowpkg channels use the short-TTL signed disk cache when opts
+	// carries a cache dir; see LoadSnowpkgIndexWithOptions.
 	if IsSnowpkgChannel(channel) {
-		return LoadSnowpkgIndex(ctx, channel)
+		return LoadSnowpkgIndexWithOptions(ctx, channel, opts)
 	}
 	if opts.CacheDir != "" && !opts.ForceRefresh {
 		if index, ok := LoadRepositoryIndexFromDiskCache(opts.CacheDir, channel); ok {

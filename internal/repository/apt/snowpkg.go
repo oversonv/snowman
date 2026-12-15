@@ -2,10 +2,15 @@ package apt
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -39,30 +44,153 @@ func IsSnowpkgChannel(channel domain.Channel) bool {
 	return channel.Format == "spkg" || strings.EqualFold(channel.Name, "snowpkg")
 }
 
+const (
+	maxSnowpkgIndexBytes = int64(32 << 20)
+	maxSnowpkgSigBytes   = int64(1 << 20)
+)
+
+// maxSnowpkgCacheFileBytes bounds the snowpkg disk-cache read: the
+// 32 MiB index cap and 1 MiB signature cap, base64-inflated, plus
+// slack for JSON keys. Same readCappedCacheFile discipline as the APT
+// cache. A var so tests can shrink it.
+var maxSnowpkgCacheFileBytes = repositoryCacheBase64Len(maxSnowpkgIndexBytes) +
+	repositoryCacheBase64Len(maxSnowpkgSigBytes) + (1 << 20)
+
+// cachedSnowpkgIndex is the on-disk snowpkg cache form (Lane A / P1-4):
+// the raw signed material exactly as fetched, re-verified with gpgv on
+// every hit before parsing — never trusted as parsed state.
+type cachedSnowpkgIndex struct {
+	ChannelURL    string `json:"channel_url"`
+	Keyring       string `json:"keyring,omitempty"`
+	FetchedAtUnix int64  `json:"fetched_at_unix"`
+	IndexBytes    []byte `json:"index_bytes"`
+	SigBytes      []byte `json:"sig_bytes"`
+}
+
+func snowpkgDiskCachePath(cacheDir string, channel domain.Channel) string {
+	sum := sha256.Sum256([]byte(RepositoryIndexCacheKey(channel)))
+	// 32 hex chars (16 bytes), same keying as repositoryDiskCachePath,
+	// with a distinct suffix so the two caches never collide.
+	return filepath.Join(cacheDir, hex.EncodeToString(sum[:16])+".snowpkg.json")
+}
+
 // LoadSnowpkgIndex fetches, signature-verifies, and parses a snowpkg
-// repository index.json. Snowpkg channels bypass the APT disk cache:
-// LoadRepositoryIndex dispatches here before any cache lookup, so
-// every load is a fresh fetch (the snowpkg index has no Release-style
-// freshness material to validate a cached copy against).
+// repository index.json with no disk cache (kept signature for existing
+// callers/tests; LoadRepositoryIndex uses the caching variant).
 func LoadSnowpkgIndex(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, error) {
+	return LoadSnowpkgIndexWithOptions(ctx, channel, CacheOptions{})
+}
+
+// LoadSnowpkgIndexWithOptions loads a snowpkg index honoring opts like
+// the APT loader: within RepositoryCacheTTL a disk-cache hit is used
+// (after gpgv re-verification of the cached bytes and the format==2
+// check, before any parsing into results); ForceRefresh bypasses the
+// cache and fetches; an expired entry refetches. A tampered cached
+// signature is an error, not a silent refetch, so cache poisoning is
+// loud. Cache-write failures are best-effort warnings (the fetch
+// already succeeded), mirroring the APT cache save path.
+func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, opts CacheOptions) (domain.RepositoryIndex, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	channel = domain.DefaultChannel(channel)
 	base, err := url.Parse(strings.TrimRight(channel.URL, "/") + "/")
 	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid snowpkg repository URL")
 	}
+	if opts.CacheDir != "" && !opts.ForceRefresh {
+		if index, hit, cacheErr := loadSnowpkgFromDiskCache(ctx, opts.CacheDir, channel); cacheErr != nil {
+			return domain.RepositoryIndex{}, cacheErr
+		} else if hit {
+			return index, nil
+		}
+	}
 	indexURL := base.ResolveReference(&url.URL{Path: "index.json"}).String()
-	indexRaw, err := FetchBytesLimited(ctx, indexURL, 32<<20)
+	indexRaw, err := FetchBytesLimited(ctx, indexURL, maxSnowpkgIndexBytes)
 	if err != nil {
 		return domain.RepositoryIndex{}, err
 	}
 	sigURL := base.ResolveReference(&url.URL{Path: "index.json.sig"}).String()
-	sigRaw, err := FetchBytesLimited(ctx, sigURL, 1<<20)
+	sigRaw, err := FetchBytesLimited(ctx, sigURL, maxSnowpkgSigBytes)
 	if err != nil {
 		return domain.RepositoryIndex{}, apperrors.New("repository_signature", "cannot fetch index signature: "+err.Error())
 	}
 	if err := VerifyAPTReleaseSignature(ctx, indexRaw, sigRaw, channel); err != nil {
 		return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
 	}
+	result, err := parseSnowpkgIndex(indexRaw)
+	if err != nil {
+		return domain.RepositoryIndex{}, err
+	}
+	if opts.CacheDir != "" && !opts.DryRun {
+		if err := saveSnowpkgToDiskCache(opts.CacheDir, channel, indexRaw, sigRaw); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save repository cache for %s: %v\n", channel.Name, err)
+		}
+	}
+	return result, nil
+}
+
+// loadSnowpkgFromDiskCache returns (index, true, nil) on a verified
+// fresh hit, (zero, false, nil) on any miss (absent, undecodable,
+// over-cap, stale, or mismatched channel/keyring), and a
+// repository_signature error when a fresh entry's cached signature
+// fails re-verification.
+func loadSnowpkgFromDiskCache(ctx context.Context, cacheDir string, channel domain.Channel) (domain.RepositoryIndex, bool, error) {
+	payload, err := readCappedCacheFile(snowpkgDiskCachePath(cacheDir, channel), maxSnowpkgCacheFileBytes)
+	if err != nil {
+		return domain.RepositoryIndex{}, false, nil
+	}
+	var cached cachedSnowpkgIndex
+	if err := json.Unmarshal(payload, &cached); err != nil {
+		return domain.RepositoryIndex{}, false, nil
+	}
+	now := time.Now()
+	fetchedAt := time.Unix(cached.FetchedAtUnix, 0)
+	if cached.ChannelURL != channel.URL || cached.Keyring != ChannelKeyringPath(channel) || cached.FetchedAtUnix <= 0 || fetchedAt.After(now.Add(10*time.Minute)) || now.Sub(fetchedAt) > RepositoryCacheTTL {
+		return domain.RepositoryIndex{}, false, nil
+	}
+	if len(cached.IndexBytes) == 0 || int64(len(cached.IndexBytes)) > maxSnowpkgIndexBytes || len(cached.SigBytes) == 0 || int64(len(cached.SigBytes)) > maxSnowpkgSigBytes {
+		return domain.RepositoryIndex{}, false, nil
+	}
+	if err := VerifyAPTReleaseSignature(ctx, cached.IndexBytes, cached.SigBytes, channel); err != nil {
+		return domain.RepositoryIndex{}, false, apperrors.New("repository_signature", err.Error())
+	}
+	index, parseErr := parseSnowpkgIndex(cached.IndexBytes)
+	if parseErr != nil {
+		return domain.RepositoryIndex{}, false, parseErr
+	}
+	return index, true, nil
+}
+
+// saveSnowpkgToDiskCache persists verified raw index+signature bytes.
+// Mirrors saveCachedRepositoryIndex (0700 dir, 0600 file, atomic write)
+// and reports failures to the caller, which warns best-effort.
+func saveSnowpkgToDiskCache(cacheDir string, channel domain.Channel, indexRaw, sigRaw []byte) error {
+	if cacheDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(cacheDir, 0o700); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(cachedSnowpkgIndex{
+		ChannelURL:    channel.URL,
+		Keyring:       ChannelKeyringPath(channel),
+		FetchedAtUnix: time.Now().UTC().Unix(),
+		IndexBytes:    indexRaw,
+		SigBytes:      sigRaw,
+	})
+	if err != nil {
+		return err
+	}
+	return platform.AtomicWriteFile(snowpkgDiskCachePath(cacheDir, channel), payload, 0o600)
+}
+
+// parseSnowpkgIndex validates format==2 before building any package
+// entries, then converts the verified index bytes to a RepositoryIndex.
+func parseSnowpkgIndex(indexRaw []byte) (domain.RepositoryIndex, error) {
 	var index snowpkgIndex
 	if err := json.Unmarshal(indexRaw, &index); err != nil {
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid snowpkg index: "+err.Error())
