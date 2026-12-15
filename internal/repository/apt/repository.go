@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -46,38 +47,35 @@ var defaultFallbackDNSServers = []string{
 	"9.9.9.9:53",
 }
 
+// redirectRejectedError marks CheckRedirect rejections (BUG-10): they are
+// deterministic policy failures, so the fetch layer must not retry them.
+// Its message is exactly the text previously produced with fmt.Errorf.
+type redirectRejectedError struct{ msg string }
+
+func (e *redirectRejectedError) Error() string { return e.msg }
+
+func rejectRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return &redirectRejectedError{msg: "stopped after 10 redirects"}
+	}
+	previous := via[len(via)-1].URL
+	if !strings.EqualFold(previous.Host, req.URL.Host) {
+		return &redirectRejectedError{msg: "cross-origin repository redirect was rejected"}
+	}
+	if previous.Scheme == "https" && req.URL.Scheme != "https" {
+		return &redirectRejectedError{msg: "HTTPS downgrade redirect was rejected"}
+	}
+	return nil
+}
+
 var repositoryHTTPClient = &http.Client{
-	Transport: newRepositoryHTTPTransport(),
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return fmt.Errorf("stopped after 10 redirects")
-		}
-		previous := via[len(via)-1].URL
-		if !strings.EqualFold(previous.Host, req.URL.Host) {
-			return fmt.Errorf("cross-origin repository redirect was rejected")
-		}
-		if previous.Scheme == "https" && req.URL.Scheme != "https" {
-			return fmt.Errorf("HTTPS downgrade redirect was rejected")
-		}
-		return nil
-	},
+	Transport:     newRepositoryHTTPTransport(),
+	CheckRedirect: rejectRedirect,
 }
 
 var repositoryHTTP1Client = &http.Client{
-	Transport: newRepositoryHTTP1Transport(),
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return fmt.Errorf("stopped after 10 redirects")
-		}
-		previous := via[len(via)-1].URL
-		if !strings.EqualFold(previous.Host, req.URL.Host) {
-			return fmt.Errorf("cross-origin repository redirect was rejected")
-		}
-		if previous.Scheme == "https" && req.URL.Scheme != "https" {
-			return fmt.Errorf("HTTPS downgrade redirect was rejected")
-		}
-		return nil
-	},
+	Transport:     newRepositoryHTTP1Transport(),
+	CheckRedirect: rejectRedirect,
 }
 
 func newRepositoryHTTP1Transport() *http.Transport {
@@ -303,7 +301,7 @@ func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes 
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * time.Second):
+			case <-time.After(fetchRetryDelay(attempt)):
 			}
 		}
 		client := repositoryHTTPClient
@@ -319,10 +317,7 @@ func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes 
 			return nil, fetchErr
 		}
 	}
-	if errors.Is(lastErr, context.Canceled) {
-		return nil, context.Canceled
-	}
-	return nil, apperrors.New("request_error", lastErr.Error())
+	return nil, exhaustedFetchError(lastErr)
 }
 
 // FetchedFile describes a package downloaded to a temporary file by
@@ -360,7 +355,7 @@ func FetchToFileLimitedWithProgress(ctx context.Context, rawURL string, maxBytes
 			select {
 			case <-ctx.Done():
 				return FetchedFile{}, ctx.Err()
-			case <-time.After(time.Duration(attempt) * time.Second):
+			case <-time.After(fetchRetryDelay(attempt)):
 			}
 		}
 		client := repositoryHTTPClient
@@ -376,10 +371,7 @@ func FetchToFileLimitedWithProgress(ctx context.Context, rawURL string, maxBytes
 			return FetchedFile{}, fetchErr
 		}
 	}
-	if errors.Is(lastErr, context.Canceled) {
-		return FetchedFile{}, context.Canceled
-	}
-	return FetchedFile{}, apperrors.New("request_error", lastErr.Error())
+	return FetchedFile{}, exhaustedFetchError(lastErr)
 }
 
 func fetchOnceToFile(ctx context.Context, client *http.Client, rawURL string, maxBytes int64, onProgress func(done, total int64)) (FetchedFile, error) {
@@ -390,17 +382,14 @@ func fetchOnceToFile(ctx context.Context, client *http.Client, rawURL string, ma
 	req.Header.Set("User-Agent", "Snowman/0.2 (+Debian APT repository client)")
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return FetchedFile{}, context.Canceled
-		}
-		return FetchedFile{}, &retryableFetchError{err: err}
+		return FetchedFile{}, classifyFetchError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return FetchedFile{}, apperrors.New("not_found", rawURL)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return FetchedFile{}, apperrors.New("http_error", fmt.Sprintf("HTTP %d for %s", resp.StatusCode, rawURL))
+		return FetchedFile{}, fetchStatusError(resp.StatusCode, rawURL)
 	}
 	total := resp.ContentLength
 	if onProgress != nil {
@@ -440,10 +429,7 @@ func fetchOnceToFile(ctx context.Context, client *http.Client, rawURL string, ma
 		}
 		if readErr != nil {
 			removeTemp()
-			if errors.Is(readErr, context.Canceled) {
-				return FetchedFile{}, context.Canceled
-			}
-			return FetchedFile{}, &retryableFetchError{err: readErr}
+			return FetchedFile{}, classifyFetchError(readErr)
 		}
 	}
 	if err := tmpFile.Close(); err != nil {
@@ -458,7 +444,105 @@ type retryableFetchError struct{ err error }
 func (e *retryableFetchError) Error() string { return e.err.Error() }
 func (e *retryableFetchError) Unwrap() error { return e.err }
 
+// BUG-10 bounds. maxFetchPreallocBytes caps how much allocation an
+// untrusted Content-Length may trigger in fetchOnce (bytes.Buffer then
+// grows amortized as data actually arrives). fetchRetryDelay is the
+// production backoff (1s * attempt); tests may replace it with zero.
+const maxFetchPreallocBytes = int64(1 << 20)
+
+var fetchRetryDelay = func(attempt int) time.Duration {
+	return time.Duration(attempt) * time.Second
+}
+
+// isPermanentFetchError reports deterministic failures that retrying
+// cannot fix (BUG-10). Retrying only delays the real error by the
+// 1s+2s+3s backoff and multiplies e.g. DNS stalls per URL.
+func isPermanentFetchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	var rejected *redirectRejectedError
+	if errors.As(err, &rejected) {
+		return true
+	}
+	var unknownAuthority x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuthority) {
+		return true
+	}
+	var certInvalid x509.CertificateInvalidError
+	if errors.As(err, &certInvalid) {
+		return true
+	}
+	var hostnameErr x509.HostnameError
+	if errors.As(err, &hostnameErr) {
+		return true
+	}
+	var recordHeader tls.RecordHeaderError
+	if errors.As(err, &recordHeader) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return true
+	}
+	return strings.Contains(err.Error(), "unsupported protocol scheme")
+}
+
+// classifyFetchError turns a transport/body error into the fetch-layer
+// error taxonomy: context.Canceled stays context.Canceled; permanent
+// failures become an immediate request_error (the same code and detail
+// the old retry-exhausted path produced, just without the retries);
+// everything else (timeouts, resets, unexpected EOF, DNS SERVFAIL,
+// connection refused, HTTP/2 stream errors) is retryable.
+func classifyFetchError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if isPermanentFetchError(err) {
+		return apperrors.New("request_error", err.Error())
+	}
+	return &retryableFetchError{err: err}
+}
+
+// fetchStatusError maps a non-2xx status (404 handled by callers) to its
+// error. Transient statuses (408, 429, 5xx) are retryable; the wrapped
+// http_error AppError is what exhaustedFetchError returns after the last
+// attempt, preserving the pre-BUG-10 final code/message for 5xx/429.
+func fetchStatusError(status int, rawURL string) error {
+	err := apperrors.New("http_error", fmt.Sprintf("HTTP %d for %s", status, rawURL))
+	if status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 {
+		return &retryableFetchError{err: err}
+	}
+	return err
+}
+
+// exhaustedFetchError is the final error after all attempts. A retryable
+// wrapper around an AppError (transient HTTP status) surfaces that
+// AppError unchanged; other retryable transport errors keep the historic
+// request_error code with the underlying message as detail.
+func exhaustedFetchError(lastErr error) error {
+	if lastErr == nil {
+		return apperrors.New("request_error", "")
+	}
+	if errors.Is(lastErr, context.Canceled) {
+		return context.Canceled
+	}
+	var retryable *retryableFetchError
+	if errors.As(lastErr, &retryable) {
+		if appErr, ok := apperrors.As(retryable.err); ok {
+			return appErr
+		}
+	}
+	return apperrors.New("request_error", lastErr.Error())
+}
+
 func isRetryableFetchError(err error) bool {
+	if isPermanentFetchError(err) {
+		return false
+	}
 	var retryable *retryableFetchError
 	if errors.As(err, &retryable) {
 		return true
@@ -481,17 +565,14 @@ func fetchOnce(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	req.Header.Set("User-Agent", "Snowman/0.2 (+Debian APT repository client)")
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil, context.Canceled
-		}
-		return nil, &retryableFetchError{err: err}
+		return nil, classifyFetchError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, apperrors.New("not_found", rawURL)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, apperrors.New("http_error", fmt.Sprintf("HTTP %d for %s", resp.StatusCode, rawURL))
+		return nil, fetchStatusError(resp.StatusCode, rawURL)
 	}
 	total := resp.ContentLength
 	if onProgress != nil {
@@ -499,7 +580,16 @@ func fetchOnce(ctx context.Context, client *http.Client, rawURL string, maxBytes
 	}
 	var buf bytes.Buffer
 	if total > 0 && total <= maxBytes {
-		buf.Grow(int(total))
+		// BUG-10: Content-Length is untrusted; cap the capacity hint so a
+		// lying server advertising the full size limit (up to 128 MiB for
+		// Packages indexes) on a stalled/tiny body cannot force a
+		// limit-sized allocation before any data arrives. Honest bodies
+		// simply grow the buffer amortized.
+		grow := total
+		if grow > maxFetchPreallocBytes {
+			grow = maxFetchPreallocBytes
+		}
+		buf.Grow(int(grow))
 	}
 	limited := io.LimitReader(resp.Body, maxBytes+1)
 	chunk := make([]byte, 32*1024)
@@ -520,10 +610,7 @@ func fetchOnce(ctx context.Context, client *http.Client, rawURL string, maxBytes
 			break
 		}
 		if readErr != nil {
-			if errors.Is(readErr, context.Canceled) {
-				return nil, context.Canceled
-			}
-			return nil, &retryableFetchError{err: readErr}
+			return nil, classifyFetchError(readErr)
 		}
 	}
 	return buf.Bytes(), nil
