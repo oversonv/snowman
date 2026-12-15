@@ -15,10 +15,6 @@ import (
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-func EnvInstall(paths platform.AppPaths, spec string) error {
-	return EnvInstallWithPlan(paths, spec, nil)
-}
-
 type PackageInstallPlan struct {
 	Changes          []domain.PackageTransactionItem
 	Roots            []PackageInstallRoot
@@ -37,28 +33,12 @@ type PackageInstallRoot struct {
 	ExplicitlyAdded bool
 }
 
-func EnvInstallWithPlan(paths platform.AppPaths, spec string, onPlan func(PackageInstallPlan)) error {
-	return EnvInstallWithProgress(paths, spec, nil, onPlan)
-}
-
-func EnvInstallWithProgress(paths platform.AppPaths, spec string, onStart func(), onPlan func(PackageInstallPlan)) error {
-	return EnvInstallForProfileWithProgress(paths, spec, "", onStart, onPlan)
-}
-
-func EnvInstallForProfileWithProgress(paths platform.AppPaths, spec, profile string, onStart func(), onPlan func(PackageInstallPlan)) error {
-	return EnvInstallManyForProfileWithProgress(paths, []string{spec}, profile, onStart, onPlan)
-}
-
 type packageInstallRequest struct {
 	Repo            string
 	Name            string
 	Version         string
 	SelectedVersion string
 	ResolvedRepo    string
-}
-
-func EnvInstallManyForProfileWithProgress(paths platform.AppPaths, specs []string, profile string, onStart func(), onPlan func(PackageInstallPlan)) error {
-	return EnvInstallManyForProfileWithProgressWithOptions(paths, specs, profile, ExecutionOptions{}, onStart, onPlan)
 }
 
 func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, specs []string, profile string, opts ExecutionOptions, onStart func(), onPlan func(PackageInstallPlan)) error {

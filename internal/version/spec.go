@@ -128,13 +128,6 @@ func ParseInstallSpec(spec string) (string, string, string, error) {
 	return ParseRepoPackageSpec(spec)
 }
 
-// ParseInstallSpecWithChannels is kept for compatibility. Syntax is always
-// local and does not depend on the repository configuration.
-func ParseInstallSpecWithChannels(spec string, isChannel func(string) bool) (string, string, string, error) {
-	_ = isChannel
-	return ParseRepoPackageSpec(spec)
-}
-
 // ParseRemoveSpec parses the explicit <name>#<version|latest> form.
 func ParseRemoveSpec(spec string) (string, string, error) {
 	return ParsePackageVersionWithLatest(spec, true)
@@ -154,12 +147,5 @@ func ParseFreezeSpec(spec string) (string, string, error) {
 
 // ParseUpdateSpec parses <repo>#<package|all>#latest.
 func ParseUpdateSpec(spec string) (string, string, error) {
-	return ParseEnvUpdateSpec(spec)
-}
-
-// ParseUpdateSpecWithChannels is kept for compatibility. Syntax never consults
-// the set of configured channels.
-func ParseUpdateSpecWithChannels(spec string, isChannel func(string) bool) (string, string, error) {
-	_ = isChannel
 	return ParseEnvUpdateSpec(spec)
 }

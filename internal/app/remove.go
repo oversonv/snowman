@@ -11,26 +11,6 @@ import (
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-func EnvRemove(paths platform.AppPaths, spec string) error {
-	return EnvRemoveWithPlan(paths, spec, nil)
-}
-
-func EnvRemoveWithPlan(paths platform.AppPaths, spec string, onPlan func([]domain.PackageTransactionItem)) error {
-	return EnvRemoveWithProgress(paths, spec, nil, onPlan)
-}
-
-func EnvRemoveWithProgress(paths platform.AppPaths, spec string, onStart func(), onPlan func([]domain.PackageTransactionItem)) error {
-	return EnvRemoveForProfileWithProgress(paths, spec, "", onStart, onPlan)
-}
-
-func EnvRemoveForProfileWithProgress(paths platform.AppPaths, spec, profile string, onStart func(), onPlan func([]domain.PackageTransactionItem)) error {
-	return EnvRemoveManyForProfileWithProgress(paths, []string{spec}, profile, onStart, onPlan)
-}
-
-func EnvRemoveManyForProfileWithProgress(paths platform.AppPaths, specs []string, profile string, onStart func(), onPlan func([]domain.PackageTransactionItem)) error {
-	return EnvRemoveManyForProfileWithProgressWithOptions(paths, specs, profile, ExecutionOptions{}, onStart, onPlan)
-}
-
 func EnvRemoveManyForProfileWithProgressWithOptions(paths platform.AppPaths, specs []string, profile string, opts ExecutionOptions, onStart func(), onPlan func([]domain.PackageTransactionItem)) error {
 	if len(specs) == 0 {
 		return apperrors.New("invalid_env_remove_format", "at least one package spec is required")

@@ -13,10 +13,6 @@ import (
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-func SetFreeze(paths platform.AppPaths, spec string, frozen bool) error {
-	return SetFreezeForProfile(paths, spec, "", frozen)
-}
-
 func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen bool) error {
 	name, version, err := gversion.ParseFreezeSpec(spec)
 	if err != nil {
@@ -69,14 +65,6 @@ func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen b
 	return commitPackagePlan(paths, db, plan, settings, settings, active, active, false)
 }
 
-func SetUpdate(paths platform.AppPaths) error {
-	return UpdateProfile(paths, "", true)
-}
-
-func UpdateProfile(paths platform.AppPaths, name string, makeCurrent bool) error {
-	return UpdateProfileWithPlan(paths, name, makeCurrent, nil)
-}
-
 type PackageUpdatePlan struct {
 	Changes       []domain.PackageTransactionItem
 	ResolvedCount int
@@ -92,16 +80,9 @@ type EnvUpdatePlan struct {
 	Unavailable []domain.InstalledPackage
 }
 
-// UpdateEnvironmentWithPlan upgrades roots in the currently loaded profile.
-// The channel is mandatory so an update never silently changes package source.
-func UpdateEnvironmentWithPlan(paths platform.AppPaths, spec string, onStart func(), onPlan func(EnvUpdatePlan)) error {
-	return UpdateEnvironmentForProfileWithPlan(paths, spec, "", onStart, onPlan)
-}
-
-func UpdateEnvironmentForProfileWithPlan(paths platform.AppPaths, spec, profile string, onStart func(), onPlan func(EnvUpdatePlan)) error {
-	return UpdateEnvironmentForProfileWithPlanWithOptions(paths, spec, profile, ExecutionOptions{}, onStart, onPlan)
-}
-
+// UpdateEnvironmentForProfileWithPlanWithOptions upgrades roots in the named
+// (or currently loaded, when empty) profile. The channel is mandatory so an
+// update never silently changes package source.
 func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spec, profile string, opts ExecutionOptions, onStart func(), onPlan func(EnvUpdatePlan)) error {
 	repo, selector, err := gversion.ParseUpdateSpec(spec)
 	if err != nil {
@@ -261,10 +242,6 @@ func compareRepositoryVersions(candidate, installed string, debian bool) (int, e
 		return gversion.CompareDebian(candidate, installed)
 	}
 	return gversion.Compare(candidate, installed)
-}
-
-func UpdateProfileWithPlan(paths platform.AppPaths, name string, makeCurrent bool, onPlan func(PackageUpdatePlan)) error {
-	return UpdateProfileWithPlanWithOptions(paths, name, makeCurrent, ExecutionOptions{}, onPlan)
 }
 
 func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, makeCurrent bool, opts ExecutionOptions, onPlan func(PackageUpdatePlan)) error {

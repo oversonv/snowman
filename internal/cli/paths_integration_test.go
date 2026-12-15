@@ -295,7 +295,7 @@ func TestAndroidEnvInstallPublishesCommandIntoPrefixBin(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.EnvInstall(paths, "main#snowman-path-test#1.0.0"); err != nil {
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#snowman-path-test#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatalf("Android-path install failed: %v", err)
 	}
 

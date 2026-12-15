@@ -79,24 +79,23 @@ func TestBareSystemGroupUsage(t *testing.T) {
 }
 
 func TestChannelDisambiguationParsers(t *testing.T) {
-	isChannel := func(name string) bool { return name == "termux" }
 	for _, invalid := range []string{"termux", "termux#latest", "termux#fastfetch", "fastfetch#2.72.x"} {
-		if _, _, _, err := version.ParseInstallSpecWithChannels(invalid, isChannel); err == nil {
+		if _, _, _, err := version.ParseInstallSpec(invalid); err == nil {
 			t.Errorf("expected strict repository specification error for %q", invalid)
 		} else if appErr, ok := apperrors.As(err); !ok || appErr.Code != "invalid_env_install_format" {
 			t.Errorf("%q error code = %v, want invalid_env_install_format", invalid, err)
 		}
 	}
-	repo, name, ver, err := version.ParseInstallSpecWithChannels("termux#fastfetch#latest", isChannel)
+	repo, name, ver, err := version.ParseInstallSpec("termux#fastfetch#latest")
 	if err != nil || repo != "termux" || name != "fastfetch" || ver != "latest" {
 		t.Fatalf("unexpected strict parse: (%q,%q,%q,%v)", repo, name, ver, err)
 	}
 	for _, invalid := range []string{"termux", "termux#all"} {
-		if _, _, err := version.ParseUpdateSpecWithChannels(invalid, isChannel); err == nil {
+		if _, _, err := version.ParseUpdateSpec(invalid); err == nil {
 			t.Errorf("expected strict update specification error for %q", invalid)
 		}
 	}
-	uRepo, uName, err := version.ParseUpdateSpecWithChannels("termux#all#latest", isChannel)
+	uRepo, uName, err := version.ParseUpdateSpec("termux#all#latest")
 	if err != nil || uRepo != "termux" || uName != "all" {
 		t.Fatalf("unexpected update parse: (%q,%q,%v)", uRepo, uName, err)
 	}
