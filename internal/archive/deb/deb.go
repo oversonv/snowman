@@ -263,6 +263,9 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 				if targetErr != nil {
 					return nil, nil, nil, 0, targetErr
 				}
+				if _, exists := metas[stored]; exists {
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+				}
 				hardlinks[stored] = mappedTarget
 				order = append(order, stored)
 				metas[stored] = payloadMeta{mode: mode}
@@ -276,18 +279,42 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 		// the spool: the EOF zero blocks are already teed in above,
 		// and re-reads stop there exactly as the live stream did.
 		_, _ = io.Copy(spoolWriter, stream)
-		for linkName, targetName := range hardlinks {
-			target, ok := metas[targetName]
+		// Resolve hardlinks deterministically (sorted), following
+		// chains (a hardlink whose target is itself a hardlink) to the
+		// terminal regular file. hardlinks is canonicalized to point
+		// straight at that terminal, so the copy pass spools only
+		// terminal targets and materialization needs no chain logic.
+		linkNames := make([]string, 0, len(hardlinks))
+		for linkName := range hardlinks {
+			linkNames = append(linkNames, linkName)
+		}
+		sort.Strings(linkNames)
+		for _, linkName := range linkNames {
+			visited := map[string]bool{linkName: true}
+			terminal := hardlinks[linkName]
+			for {
+				if visited[terminal] {
+					return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file (hardlink cycle)", terminal)
+				}
+				visited[terminal] = true
+				next, isLink := hardlinks[terminal]
+				if !isLink {
+					break
+				}
+				terminal = next
+			}
+			target, ok := metas[terminal]
 			if !ok || target.isDir || target.isLink {
-				return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file", targetName)
+				return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file", terminal)
 			}
 			// Each hardlink is materialized as a full copy, so charge
-			// the target size against the payload budget
-			// here, before any zip output is written.
+			// the terminal size against the payload budget once per
+			// link in the chain, here, before any zip output is written.
 			if target.size > maxDebPayloadSize-total {
 				return nil, nil, nil, 0, fmt.Errorf("Debian payload exceeds size limit")
 			}
 			total += target.size
+			hardlinks[linkName] = terminal
 			metas[linkName] = payloadMeta{mode: metas[linkName].mode, sha: target.sha, size: target.size}
 		}
 		return metas, order, hardlinks, total, nil

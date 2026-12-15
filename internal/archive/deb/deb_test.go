@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os/exec"
 	"reflect"
@@ -329,6 +331,173 @@ func TestDebManyHardlinksMaterializeFromSingleDecompression(t *testing.T) {
 		})
 	}
 }
+
+// BUG-06 helpers + tests: duplicate hardlink entries, chained/self/cyclic
+// hardlinks, and hardlinks to non-regular targets.
+func bug06Payloads(t *testing.T, zipBytes []byte) (map[string]string, []string, string) {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	var names []string
+	var checksums string
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if _, err := buf.ReadFrom(rc); err != nil {
+			t.Fatal(err)
+		}
+		rc.Close()
+		if f.Name == "checksums.sha256" {
+			checksums = buf.String()
+		}
+		if strings.HasPrefix(f.Name, "payload/") && !strings.HasSuffix(f.Name, "/") {
+			names = append(names, f.Name)
+			found[f.Name] = buf.String()
+		}
+	}
+	return found, names, checksums
+}
+
+func TestDebHardlinkDuplicateEntriesRejectedBUG06(t *testing.T) {
+	control := "Package: duphardlink\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
+	a := debFixtureEntry{Name: "./usr/bin/anchor-a", Data: []byte("anchor-a"), Mode: 0o755}
+	b := debFixtureEntry{Name: "./usr/bin/anchor-b", Data: []byte("anchor-b"), Mode: 0o755}
+	link := func(name, target string) debFixtureEntry {
+		return debFixtureEntry{Name: name, Linkname: target, Mode: 0o755, Type: tar.TypeLink}
+	}
+	reg := func(name, data string) debFixtureEntry {
+		return debFixtureEntry{Name: name, Data: []byte(data), Mode: 0o755}
+	}
+	cases := []struct {
+		name    string
+		entries []debFixtureEntry
+	}{
+		{"link twice same target", []debFixtureEntry{a, link("./usr/bin/dup", "./usr/bin/anchor-a"), link("./usr/bin/dup", "./usr/bin/anchor-a")}},
+		{"link twice different target", []debFixtureEntry{a, b, link("./usr/bin/dup", "./usr/bin/anchor-a"), link("./usr/bin/dup", "./usr/bin/anchor-b")}},
+		{"regular then link same path", []debFixtureEntry{a, reg("./usr/bin/dup", "regular"), link("./usr/bin/dup", "./usr/bin/anchor-a")}},
+		{"link then regular same path", []debFixtureEntry{a, link("./usr/bin/dup", "./usr/bin/anchor-a"), reg("./usr/bin/dup", "regular")}},
+		{"symlink then link same path", []debFixtureEntry{a, {Name: "./usr/bin/dup", Linkname: "anchor-a", Mode: 0o777, Type: tar.TypeSymlink}, link("./usr/bin/dup", "./usr/bin/anchor-a")}},
+		{"dir then link same path", []debFixtureEntry{a, {Name: "./usr/share/dup", Mode: 0o755, Type: tar.TypeDir}, link("./usr/share/dup", "./usr/bin/anchor-a")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deb := makeDebFixture(t, control, tc.entries, "")
+			_, err := ToZip(context.Background(), deb)
+			if err == nil {
+				t.Fatal("duplicate stored payload path accepted, want duplicate normalized payload path error")
+			}
+			if !strings.Contains(err.Error(), "duplicate normalized payload path") {
+				t.Fatalf("err = %v, want duplicate normalized payload path", err)
+			}
+		})
+	}
+}
+
+func TestDebChainedHardlinksResolveBUG06(t *testing.T) {
+	control := "Package: chainhardlink\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
+	reg := debFixtureEntry{Name: "./usr/bin/anchor", Data: []byte("chain-content"), Mode: 0o755}
+	b := debFixtureEntry{Name: "./usr/bin/link-b", Linkname: "./usr/bin/anchor", Mode: 0o755, Type: tar.TypeLink}
+	c := debFixtureEntry{Name: "./usr/bin/link-c", Linkname: "./usr/bin/link-b", Mode: 0o755, Type: tar.TypeLink}
+	d := debFixtureEntry{Name: "./usr/bin/link-d", Linkname: "./usr/bin/link-c", Mode: 0o755, Type: tar.TypeLink}
+	wantSha := sha256.Sum256([]byte("chain-content"))
+	wantLine := hex.EncodeToString(wantSha[:]) + "  "
+	cases := []struct {
+		name    string
+		entries []debFixtureEntry
+	}{
+		{"in tar order", []debFixtureEntry{reg, b, c, d}},
+		{"reverse tar order", []debFixtureEntry{d, c, b, reg}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deb := makeDebFixture(t, control, tc.entries, "")
+			got, err := ToZip(context.Background(), deb)
+			if err != nil {
+				t.Fatalf("chained hardlinks rejected: %v", err)
+			}
+			found, names, checksums := bug06Payloads(t, got)
+			for _, n := range []string{"payload/bin/anchor", "payload/bin/link-b", "payload/bin/link-c", "payload/bin/link-d"} {
+				if found[n] != "chain-content" {
+					t.Fatalf("%s = %q, want chain-content (names=%v)", n, found[n], names)
+				}
+				if !strings.Contains(checksums, wantLine+n+"\n") {
+					t.Fatalf("checksums missing %q for %s:\n%s", wantLine, n, checksums)
+				}
+			}
+			if len(names) != 4 {
+				t.Fatalf("payload file entries = %v, want exactly 4 unique entries", names)
+			}
+		})
+	}
+}
+
+func TestDebSelfCycleAndBadHardlinkTargetsRejectedBUG06(t *testing.T) {
+	control := "Package: badhardlink\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
+	link := func(name, target string) debFixtureEntry {
+		return debFixtureEntry{Name: name, Linkname: target, Mode: 0o755, Type: tar.TypeLink}
+	}
+	reg := debFixtureEntry{Name: "./usr/bin/anchor", Data: []byte("anchor"), Mode: 0o755}
+	cases := []struct {
+		name    string
+		entries []debFixtureEntry
+	}{
+		{"self hardlink", []debFixtureEntry{reg, link("./usr/bin/self", "./usr/bin/self")}},
+		{"self via alias spelling", []debFixtureEntry{reg, {Name: "./usr/bin/self", Linkname: "./bin/self", Mode: 0o755, Type: tar.TypeLink}}},
+		{"cycle no anchor", []debFixtureEntry{link("./usr/bin/x", "./usr/bin/y"), link("./usr/bin/y", "./usr/bin/x")}},
+		{"chain into cycle", []debFixtureEntry{reg, link("./usr/bin/x", "./usr/bin/y"), link("./usr/bin/y", "./usr/bin/x"), link("./usr/bin/z", "./usr/bin/x")}},
+		{"missing target", []debFixtureEntry{reg, link("./usr/bin/l", "./usr/bin/nope")}},
+		{"dir target", []debFixtureEntry{reg, {Name: "./usr/share", Mode: 0o755, Type: tar.TypeDir}, link("./usr/bin/l", "./usr/share")}},
+		{"symlink target", []debFixtureEntry{reg, {Name: "./usr/bin/sym", Linkname: "anchor", Mode: 0o777, Type: tar.TypeSymlink}, link("./usr/bin/l", "./usr/bin/sym")}},
+		{"chain to missing", []debFixtureEntry{reg, link("./usr/bin/l1", "./usr/bin/nope"), link("./usr/bin/l2", "./usr/bin/l1")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deb := makeDebFixture(t, control, tc.entries, "")
+			_, err := ToZip(context.Background(), deb)
+			if err == nil {
+				t.Fatal("bad hardlink accepted, want hardlink target error")
+			}
+			if !strings.Contains(err.Error(), "Debian hardlink target") || !strings.Contains(err.Error(), "is missing or is not a regular file") {
+				t.Fatalf("err = %v, want explicit Debian hardlink target missing/not-regular error", err)
+			}
+		})
+	}
+}
+
+func TestDebChainedHardlinkBudgetBUG06(t *testing.T) {
+	control := "Package: chainbudget\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
+	// Same inflation shape as TestDebHardlinkPayloadExceedsSizeLimit but
+	// chained: each link points at the previous link. Resolution must
+	// charge the terminal size once per link (66*8MiB > 512MiB cap), not
+	// 0 for links whose direct target was an unresolved placeholder.
+	const fileSize = 8 << 20
+	entries := []debFixtureEntry{{Name: "./usr/bin/anchor", Data: bytes.Repeat([]byte{0}, fileSize), Mode: 0o755}}
+	prev := "./usr/bin/anchor"
+	for i := 0; i < 65; i++ {
+		name := fmt.Sprintf("./usr/bin/link%d", i)
+		entries = append(entries, debFixtureEntry{Name: name, Linkname: prev, Mode: 0o755, Type: tar.TypeLink})
+		prev = name
+	}
+	deb := makeDebFixture(t, control, entries, "")
+	var out bytes.Buffer
+	err := ToZipToWriter(context.Background(), deb, &out)
+	if err == nil {
+		t.Fatal("chained hardlink-inflated payload accepted over size limit")
+	}
+	if !strings.Contains(err.Error(), "Debian payload exceeds size limit") {
+		t.Fatalf("err = %v, want Debian payload exceeds size limit", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("conversion wrote %d bytes before rejecting over-limit chained payload", out.Len())
+	}
+}
+
 func TestDebCompressionReaderLimit(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 1024)
 	var buf bytes.Buffer
