@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -76,20 +77,37 @@ func readLegacySettings(paths platform.AppPaths) (domain.Settings, bool, error) 
 	return legacy, true, nil
 }
 
+// channelPairKey identifies a channel by trimmed name+URL for
+// before/after merge comparison (NormalizeSettings may fill other
+// fields, but never rewrites name/URL identity).
+func channelPairKey(channel domain.Channel) string {
+	return strings.TrimSpace(channel.Name) + "\x00" + strings.TrimSpace(channel.URL)
+}
+
 // channelsWithLegacyMerge resolves channels.json merged (in memory only)
 // with any legacy settings.toml channels, exactly as both the read-only
 // loader and EnsureConfiguration historically did inline: synthesized
 // defaults when channels.json is absent, legacy-first merge in that case
 // so defaults do not shadow an explicitly configured legacy channel, and
 // a channels-only NormalizeSettings. It returns whether channels.json
-// existed; writing it back remains the caller's decision.
-func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, legacyExists bool) ([]domain.Channel, bool, error) {
+// existed and whether the legacy file actually contributed a surviving
+// channel (a merged name+URL pair that was not already present before
+// the legacy merge — so an empty legacy channels list, a legacy channel
+// dropped as a duplicate, or defaults identical to the synthesized
+// defaults do not count). Writing it back remains the caller's decision.
+func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, legacyExists bool) ([]domain.Channel, bool, bool, error) {
 	channels, exists, err := ReadChannels(paths.Channels)
 	if err != nil {
-		return nil, exists, err
+		return nil, exists, false, err
 	}
 	if !exists {
 		channels = settingsformat.DefaultSettings().Channels
+	}
+	preMergePairs := map[string]bool{}
+	if legacyExists {
+		for _, channel := range channels {
+			preMergePairs[channelPairKey(channel)] = true
+		}
 	}
 	if legacyExists && !exists {
 		// Synthesized defaults must not shadow an explicitly
@@ -102,9 +120,89 @@ func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, le
 	}
 	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
 	if err := settingsformat.NormalizeSettings(&channelSettings); err != nil {
-		return nil, exists, err
+		return nil, exists, false, err
 	}
-	return channelSettings.Channels, exists, nil
+	contributed := false
+	if legacyExists {
+		for _, channel := range channelSettings.Channels {
+			if !preMergePairs[channelPairKey(channel)] {
+				contributed = true
+				break
+			}
+		}
+	}
+	return channelSettings.Channels, exists, contributed, nil
+}
+
+// enabledSpecKey identifies a stored enabled entry by normalized package
+// name + version, so legacy forms (e.g. name==version) compare equal to
+// their normalized name#version form in the final settings.
+func enabledSpecKey(spec string) (string, bool) {
+	name, version, err := pkgversion.ParseStoredPackageVersion(spec)
+	if err != nil {
+		return "", false
+	}
+	return pkgversion.NormalizePackageName(name) + "\x00" + version, true
+}
+
+// legacyEnabledContributed reports whether any legacy enabled entry
+// survived into the final enabled list without already being present (as
+// the same name+version) before the legacy merge — i.e. the legacy file
+// actually added an entry, rather than merely duplicating the profile's.
+func legacyEnabledContributed(before, legacyEnabled, final []string) bool {
+	beforeKeys := map[string]bool{}
+	for _, spec := range before {
+		if key, ok := enabledSpecKey(spec); ok {
+			beforeKeys[key] = true
+		}
+	}
+	finalKeys := map[string]bool{}
+	for _, spec := range final {
+		if key, ok := enabledSpecKey(spec); ok {
+			finalKeys[key] = true
+		}
+	}
+	for _, spec := range legacyEnabled {
+		key, ok := enabledSpecKey(spec)
+		if ok && finalKeys[key] && !beforeKeys[key] {
+			return true
+		}
+	}
+	return false
+}
+
+// legacyDeprecationWarned deduplicates the LEG-01 deprecation warning per
+// process, keyed by cleaned legacy settings path. A single CLI invocation
+// can re-enter the read-only loader several times (cli.go load plus
+// app-layer reloads on dry-run install/update/remove), so gating on
+// legacyExists alone would print the identical line 2-3x per invocation.
+var legacyDeprecationWarned = struct {
+	sync.Mutex
+	seen map[string]bool
+}{seen: map[string]bool{}}
+
+// warnLegacySettingsDeprecatedOnce emits the LEG-01 deprecation warning
+// the first time a given legacy settings file is seen contributing to a
+// read-only load in this process; later loads of the same file are silent.
+func warnLegacySettingsDeprecatedOnce(path string) {
+	key := filepath.Clean(path)
+	legacyDeprecationWarned.Lock()
+	if legacyDeprecationWarned.seen[key] {
+		legacyDeprecationWarned.Unlock()
+		return
+	}
+	legacyDeprecationWarned.seen[key] = true
+	legacyDeprecationWarned.Unlock()
+	reportWarning(fmt.Sprintf("deprecated legacy settings file %s: its channels/enabled were merged in memory by this read-only load; legacy settings.toml support will be removed in the next major version — run a writable command to migrate it into profiles/channels.json and archive it", path))
+}
+
+// resetLegacySettingsDeprecationWarnings clears the warn-once dedupe set.
+// Test seam only (in-package tests): production CLI processes are
+// one-shot, so per-process-once equals once-per-invocation there.
+func resetLegacySettingsDeprecationWarnings() {
+	legacyDeprecationWarned.Lock()
+	defer legacyDeprecationWarned.Unlock()
+	legacyDeprecationWarned.seen = map[string]bool{}
 }
 
 // mergeLegacyEnabledWarned merges legacy enabled entries into enabled,
@@ -244,7 +342,7 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if err != nil {
 		return domain.Settings{}, err
 	}
-	channels, _, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
+	channels, _, legacyChannelsContributed, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
 	if err != nil {
 		return domain.Settings{}, err
 	}
@@ -304,6 +402,7 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if err != nil {
 		return domain.Settings{}, err
 	}
+	enabledBeforeLegacyMerge := enabled
 	if legacyExists {
 		enabled = mergeLegacyEnabledWarned(enabled, legacy.Enabled)
 	}
@@ -320,14 +419,17 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		return domain.Settings{}, err
 	}
-	if legacyExists {
+	if legacyExists && (legacyChannelsContributed || legacyEnabledContributed(enabledBeforeLegacyMerge, legacy.Enabled, settings.Enabled)) {
 		// LEG-01 sunset: the read-only loader merges legacy settings.toml
 		// in memory but never migrates it, so without this warning the
-		// merge would stay reachable indefinitely and silently. Warn once
-		// per successful load, naming the file; removal is scheduled for
-		// the next major version. The writable path needs no warning: it
-		// migrates and archives the file (see EnsureConfiguration).
-		reportWarning(fmt.Sprintf("deprecated legacy settings file %s was merged in memory by this read-only load; legacy settings.toml support will be removed in the next major version — run a writable command to migrate it into profiles/channels.json and archive it", paths.Settings))
+		// merge would stay reachable indefinitely and silently. Warn only
+		// when this load actually contributed legacy channels/enabled (an
+		// empty or fully-duplicated legacy file merges nothing), at most
+		// once per process per file (dry-run flows reload settings in the
+		// app layer); removal is scheduled for the next major version. The
+		// writable path needs no warning: it migrates and archives the
+		// file (see EnsureConfiguration).
+		warnLegacySettingsDeprecatedOnce(paths.Settings)
 	}
 	return settings, nil
 }
@@ -367,7 +469,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		return apperrors.New("io_error", err.Error())
 	}
 
-	channels, channelsExist, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
+	channels, channelsExist, _, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
 	if err != nil {
 		return err
 	}
