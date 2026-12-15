@@ -247,8 +247,16 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		}
 		report.InstalledPath = installedPath
 		// Demo-parity final step (main.py: "Preparation of Snowman
-		// catalogs"): verify the freshly installed binary actually runs.
+		// catalogs"): the single catalog mechanism also runs here on
+		// update, then the freshly installed binary must actually run.
 		verify := func() error {
+			home, err := platform.FetchHome()
+			if err != nil {
+				return appError("io_error", err.Error())
+			}
+			if _, err := platform.EnsureCatalogs(platform.PrepareWritablePaths(platform.PathsForHome(home))); err != nil {
+				return appError("io_error", err.Error())
+			}
 			if _, err := exec.CommandContext(ctx, installedPath, "--version").Output(); err != nil {
 				return appError("io_error", "installed binary verification failed: "+safeHTTPErrorText(err))
 			}

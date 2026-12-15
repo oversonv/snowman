@@ -47,12 +47,15 @@ func TestInstallerUINonColorSpinnerAndShimmer(t *testing.T) {
 
 func TestInstallerUINonColorSpinnerErrorPropagates(t *testing.T) {
 	ui, buf := testUI(false)
-	err := ui.Spinner("Checking for updates", "", func() error { return errors.New("boom") })
+	err := ui.Spinner("Checking your linux", "Catalogs Snowman are built", func() error { return errors.New("boom") })
 	if err == nil || err.Error() != "boom" {
 		t.Fatalf("spinner error = %v, want boom", err)
 	}
-	if !strings.Contains(buf.String(), "Checking for updates\n") {
+	if !strings.Contains(buf.String(), "Checking your linux\n") {
 		t.Fatalf("label not printed on error path:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), "Catalogs Snowman are built") {
+		t.Fatalf("success text printed on error path:\n%s", buf.String())
 	}
 }
 

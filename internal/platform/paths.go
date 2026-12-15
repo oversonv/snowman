@@ -98,6 +98,56 @@ func PathsForPlatformAsRoot(home, goos, prefix string, isRoot bool) AppPaths {
 	}
 }
 
+// CatalogDirectories lists every directory of the Snowman layout for
+// paths, in creation order. This is the single catalog definition:
+// manual `snowman env catalogs`, first install (install.sh invokes the
+// installed binary), and self-update all create exactly these.
+func CatalogDirectories(paths AppPaths) []string {
+	candidates := []string{
+		paths.Root,
+		paths.Store,
+		paths.Cache,
+		paths.Set,
+		paths.Profiles,
+		paths.Staging,
+		paths.LegacyBin,
+		paths.Bin,
+		paths.LegacyLocalBin,
+	}
+	seen := map[string]bool{}
+	dirs := []string{}
+	for _, dir := range candidates {
+		if dir == "" {
+			continue
+		}
+		clean := filepath.Clean(dir)
+		if !filepath.IsAbs(clean) {
+			abs, err := filepath.Abs(clean)
+			if err != nil {
+				continue
+			}
+			clean = abs
+		}
+		if !seen[clean] {
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	return dirs
+}
+
+// EnsureCatalogs creates every catalog directory for paths (idempotent)
+// and returns the absolute catalog paths it ensured.
+func EnsureCatalogs(paths AppPaths) ([]string, error) {
+	dirs := CatalogDirectories(paths)
+	for _, dir := range dirs {
+		if err := EnsureDirectory(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create catalog %s: %w", dir, err)
+		}
+	}
+	return dirs, nil
+}
+
 // SystemBinDirectory resolves the host's /bin directory through symlinks.
 func SystemBinDirectory() string {
 	resolved, err := filepath.EvalSymlinks("/bin")

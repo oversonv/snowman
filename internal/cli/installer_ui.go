@@ -102,6 +102,12 @@ func (ui *installerUI) doneOr(label, done string) string {
 func (ui *installerUI) Spinner(label, done string, work func() error) error {
 	if !ui.color {
 		err := work()
+		if err != nil {
+			// Honest failure: print the step label, never the
+			// success text (e.g. "Catalogs Snowman are built").
+			fmt.Fprintln(ui.out, label)
+			return err
+		}
 		fmt.Fprintln(ui.out, ui.doneOr(label, done))
 		return err
 	}
@@ -118,7 +124,11 @@ func (ui *installerUI) Spinner(label, done string, work func() error) error {
 				ui.drawSpinnerFrame(label, frames)
 				time.Sleep(ui.pause)
 			}
-			ui.finish(ui.paint(ui.doneOr(label, done), uiWhite))
+			finishText := ui.doneOr(label, done)
+			if err != nil {
+				finishText = label
+			}
+			ui.finish(ui.paint(finishText, uiWhite))
 			return err
 		default:
 		}
@@ -141,6 +151,8 @@ func (ui *installerUI) Shimmer(label, word string, work func() error) error {
 		fmt.Fprintf(ui.out, "%s%s\n", label, word)
 		return err
 	}
+	// (color path below likewise finishes with the fully swept word;
+	// the caller reports any error right after)
 	errCh := make(chan error, 1)
 	go func() { errCh <- work() }()
 	runes := []rune(word)

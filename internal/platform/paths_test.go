@@ -1,7 +1,9 @@
 package platform
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -43,5 +45,43 @@ func TestLinuxRootUsesSystemPathsAndFallsBackWhenUnavailable(t *testing.T) {
 	termuxPaths := PathsForPlatformAsRoot(home, "android", "/data/data/com.termux/files/usr", true)
 	if termuxPaths.Root != filepath.Join(home, "snow") || termuxPaths.Bin != "/data/data/com.termux/files/usr/bin" {
 		t.Fatalf("root identity must not change Termux paths: %#v", termuxPaths)
+	}
+}
+
+func TestEnsureCatalogsCreatesWholeLayoutIdempotently(t *testing.T) {
+	home := t.TempDir()
+	prefix := filepath.Join(t.TempDir(), "prefix")
+	paths := PathsForPlatform(home, "android", prefix)
+	dirs, err := EnsureCatalogs(paths)
+	if err != nil {
+		t.Fatalf("EnsureCatalogs: %v", err)
+	}
+	if len(dirs) == 0 || dirs[0] != filepath.Join(home, "snow") {
+		t.Fatalf("catalogs = %v, want root first", dirs)
+	}
+	for _, want := range []string{paths.Store, paths.Cache, paths.Set, paths.Profiles, paths.Staging, paths.LegacyBin, paths.Bin} {
+		info, err := os.Stat(want)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("catalog %s not a directory after EnsureCatalogs: %v", want, err)
+		}
+		if !filepath.IsAbs(want) {
+			t.Fatalf("catalog path must be absolute: %q", want)
+		}
+	}
+	again, err := EnsureCatalogs(paths)
+	if err != nil || len(again) != len(dirs) {
+		t.Fatalf("second EnsureCatalogs = %v, %v; want idempotent", again, err)
+	}
+}
+
+func TestEnsureCatalogsFailsWhenHomeComponentIsFile(t *testing.T) {
+	base := t.TempDir()
+	blocker := filepath.Join(base, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	paths := PathsForPlatform(filepath.Join(blocker, "home"), "linux", "")
+	if _, err := EnsureCatalogs(paths); err == nil || !strings.Contains(err.Error(), "create catalog") {
+		t.Fatalf("EnsureCatalogs under a regular file = %v, want create-catalog error", err)
 	}
 }

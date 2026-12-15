@@ -334,8 +334,31 @@ mv -f "$TMP_DIR/$TARGET" "$INSTALL_DIR/snowman" || fail "cannot install binary t
 shimmer_end
 
 step_begin "Preparation of Snowman catalogs"
-mkdir -p "$INSTALL_DIR" || fail "cannot create install directory: $INSTALL_DIR"
-step_end "$(paint 'Catalogs Snowman are built' "$UI_WHITE")"
+# Single catalog mechanism: invoke the just-installed binary by its
+# absolute, symlink-resolved path (never a hardcoded location). If it
+# cannot run or cannot create the catalogs, fail honestly: nonzero
+# exit, no "ready" line, animator stopped and cursor restored by
+# fail(); the installed binary stays in place so the user can retry
+# with: snowman env catalogs
+INSTALL_BIN_DIR=$(CDPATH= cd -- "$INSTALL_DIR" && pwd -P) || fail "cannot resolve install directory: $INSTALL_DIR"
+if "$INSTALL_BIN_DIR/snowman" env catalogs --json >/dev/null 2>"$TMP_DIR/catalogs.err"; then
+	step_end "$(paint 'Catalogs Snowman are built' "$UI_WHITE")"
+elif grep -q "Unknown subcommand" "$TMP_DIR/catalogs.err" 2>/dev/null; then
+	# Release skew: install.sh tracks main, the downloaded binary is
+	# the latest release, which may predate `env catalogs`. The single
+	# creation mechanism lives in the binary, so do not fake catalogs
+	# here — warn and let first use create them (bootstrap ensures
+	# the core dirs on any command). Once a release containing
+	# `env catalogs` is published this branch is dead.
+	animator_stop
+	if [ "$COLOR" = true ]; then
+		finish "$(paint "Warning: installed binary predates 'env catalogs'; catalogs will be created on first use" "$UI_GRAY")"
+	else
+		printf '%s\n' "$(paint "Warning: installed binary predates 'env catalogs'; catalogs will be created on first use" "$UI_GRAY")"
+	fi
+else
+	fail "cannot create snowman catalogs (retry with: $INSTALL_BIN_DIR/snowman env catalogs)"
+fi
 show_cursor
 printf '%s%s%s\n' "$(paint 'Snowman is ready' "$UI_WHITE")" "$(paint ' — run ' "$UI_GRAY")" "$(paint 'snowman --help' "$UI_BLUE")"
 case ":${PATH:-}:" in

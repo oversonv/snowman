@@ -10,9 +10,16 @@ import (
 
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	versionpkg "github.com/oversonv/snowman/internal/version"
 )
+
+// catalogsReport lists the catalog directories ensured by env catalogs.
+type catalogsReport struct {
+	Root     string   `json:"root"`
+	Catalogs []string `json:"catalogs"`
+}
 
 // installedPackageJSON re-exposes the frozen flag in JSON output.
 // Frozen state is per-profile and canonical in Database.ProfileFrozen;
@@ -238,6 +245,43 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		} else {
 			fmt.Print(removeOut.String())
 		}
+	case "env catalogs":
+		// Single catalog-creation mechanism (platform.EnsureCatalogs):
+		// manual `env catalogs`, first install (install.sh invokes the
+		// installed binary), and self-update all funnel through it.
+		ensure := func() ([]string, error) {
+			dirs, err := platform.EnsureCatalogs(paths)
+			if err != nil {
+				return nil, appError("io_error", err.Error())
+			}
+			return dirs, nil
+		}
+		if options.jsonOutput {
+			dirs, err := ensure()
+			if err != nil {
+				return reportError(cliCtx, err)
+			}
+			if err := renderJSONOutput(catalogsReport{Root: paths.Root, Catalogs: dirs}); err != nil {
+				return reportError(cliCtx, err)
+			}
+			break
+		}
+		ui := newInstallerUI(os.Stdout)
+		ui.Begin()
+		_, err := func() ([]string, error) {
+			var dirs []string
+			spinErr := ui.Spinner("Preparation of Snowman catalogs", "Catalogs Snowman are built", func() error {
+				var err error
+				dirs, err = ensure()
+				return err
+			})
+			return dirs, spinErr
+		}()
+		ui.End()
+		if err != nil {
+			return reportError(cliCtx, err)
+		}
+		return 0
 	case "env list":
 		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {

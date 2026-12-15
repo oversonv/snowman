@@ -27,6 +27,7 @@ var cliAliasDefinitions = []cliAliasDefinition{
 	{Display: "freeze", Words: []string{"freeze"}, Args: "<package>#<version>", Group: "env", Action: "freeze"},
 	{Display: "unfreeze", Words: []string{"unfreeze"}, Args: "<package>#<version>", Group: "env", Action: "unfreeze"},
 	{Display: "frozen", Words: []string{"frozen"}, Group: "env", Action: "frozen"},
+	{Display: "catalogs", Words: []string{"catalogs"}, Group: "env", Action: "catalogs"},
 }
 
 type cliCommandDefinition struct {
@@ -63,6 +64,7 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "env freeze", Group: "env", Action: "freeze", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, Profile: true},
 	{Name: "env unfreeze", Group: "env", Action: "unfreeze", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, Profile: true},
 	{Name: "env frozen", Group: "env", Action: "frozen", MinArgs: 0, MaxArgs: 0, JSON: true, Profile: true},
+	{Name: "env catalogs", Group: "env", Action: "catalogs", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "env update", Group: "env", Action: "update", Args: "<repo>#<package|all>#latest", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true},
 
 	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] <url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true, Keyring: true, ChannelName: true},
