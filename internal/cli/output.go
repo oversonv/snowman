@@ -79,7 +79,9 @@ func uvDim(value string) string {
 }
 
 func uvPackageRef(name, version string) string {
-	return fmt.Sprintf("%s%s", uvBold(name), uvDim("=="+version))
+	// Display form is `name#version` in help cyan (96), matching
+	// env search/list lines — not the legacy `name==version` spelling.
+	return styleUsage(name+"#"+version, colorUsageCyan, uvColorsEnabled())
 }
 
 func uvPackageChange(action string, pkg InstalledPackage) string {
@@ -95,7 +97,7 @@ func uvPackageChange(action string, pkg InstalledPackage) string {
 	if uvColorsEnabled() {
 		return fmt.Sprintf(" \033[%sm%s%s %s", color, marker, colorResetFg, uvPackageRef(pkg.Name, pkg.Version))
 	}
-	return fmt.Sprintf(" %s %s==%s", marker, pkg.Name, pkg.Version)
+	return fmt.Sprintf(" %s %s#%s", marker, pkg.Name, pkg.Version)
 }
 
 func formatOperationDuration(duration time.Duration) string {

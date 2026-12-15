@@ -83,7 +83,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		execOpts.OnResolveStep = func(name, version string) {
 			if progress != nil {
-				progress.setResolving(name + "==" + version)
+				progress.setResolving(name + "#" + version)
 			}
 		}
 		execOpts.OnDownloadStart = func(items []app.DownloadProgressItem) {
@@ -372,7 +372,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		execOpts.OnResolveStep = func(name, version string) {
 			if progress != nil {
-				progress.setResolving(name + "==" + version)
+				progress.setResolving(name + "#" + version)
 			}
 		}
 		execOpts.OnDownloadStart = func(items []app.DownloadProgressItem) {
