@@ -82,8 +82,8 @@ func TestProgressSpinnerMatchesBrailleFramesAndRates(t *testing.T) {
 			t.Fatalf("frame %d = %q, want %q", i, progressFrames[i], want[i])
 		}
 	}
-	if progressTickInterval != 40*time.Millisecond {
-		t.Fatalf("tick interval = %s, want 40ms", progressTickInterval)
+	if progressTickInterval != 80*time.Millisecond {
+		t.Fatalf("tick interval = %s, want 80ms (C-6)", progressTickInterval)
 	}
 	if spinnerFrameInterval != 80*time.Millisecond {
 		t.Fatalf("spinner frame interval = %s, want 80ms", spinnerFrameInterval)

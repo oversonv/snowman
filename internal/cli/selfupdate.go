@@ -208,7 +208,15 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		return selfUpdateReport{}, err
 	}
 	report := selfUpdateReport{Current: metadata.Version, CheckedOnly: checkOnly || dryRun}
-	var tag string
+	// M-1 (PERF-E police): the check closure writes LOCAL captures
+	// only; report fields are assigned on this goroutine solely after
+	// the spinner/check returns nil (errCh happened-before). On any
+	// error — including SpinnerCtx abandonment, where the work
+	// goroutine may still be running — report keeps only the pre-work
+	// snapshot (Current/CheckedOnly) and no capture is read. Dispatch
+	// discards report on error (cli_dispatch.go), so nothing is lost.
+	var tag, assetName, latest string
+	var updateAvail bool
 	check := func() error {
 		// Platform check BEFORE any network fetch (D6): an offline
 		// unsupported box must report unsupported_platform, not a DNS
@@ -218,25 +226,34 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		if err != nil {
 			return err
 		}
-		report.Asset = asset
-		tag, err = fetchLatestReleaseTag(ctx)
+		assetName = asset
+		fetchedTag, err := fetchLatestReleaseTag(ctx)
 		if err != nil {
 			return err
 		}
-		if err := validateReleaseTag(tag); err != nil {
+		if err := validateReleaseTag(fetchedTag); err != nil {
 			return err
 		}
-		report.Latest = strings.TrimPrefix(tag, "v")
-		report.UpdateAvail = isUpdateAvailable(report.Latest, metadata.Version)
+		tag = fetchedTag
+		latest = strings.TrimPrefix(tag, "v")
+		updateAvail = isUpdateAvailable(latest, metadata.Version)
 		return nil
 	}
+	assignCheckResults := func() {
+		report.Asset = assetName
+		report.Latest = latest
+		report.UpdateAvail = updateAvail
+	}
 	if ui != nil {
-		if err := ui.Spinner("Checking your linux", "", check); err != nil {
+		if err := ui.SpinnerCtx(ctx, "Checking your linux", "", check); err != nil {
 			return report, err
 		}
+		assignCheckResults()
 		ui.PrintVersionLine(report.Latest)
 	} else if err := check(); err != nil {
 		return report, err
+	} else {
+		assignCheckResults()
 	}
 	asset := report.Asset
 	if checkOnly || dryRun {
@@ -269,10 +286,15 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		return err
 	}
 	if ui != nil {
-		if err := ui.Spinner("Downloading Snowman", "", download); err != nil {
+		// M-1: download/install closures write only locals
+		// (binary/sums/installedPath); report is never written by them
+		// and InstalledPath is assigned below only after the install
+		// spinner succeeds — so returning report on error never reads
+		// state an abandoned goroutine may still write.
+		if err := ui.SpinnerCtx(ctx, "Downloading Snowman", "", download); err != nil {
 			return report, err
 		}
-		if err := ui.Shimmer("Installing ", "Snowman", install); err != nil {
+		if err := ui.ShimmerCtx(ctx, "Installing ", "Snowman", install); err != nil {
 			return report, err
 		}
 		report.InstalledPath = installedPath
@@ -292,7 +314,10 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 			}
 			return nil
 		}
-		if err := ui.Spinner("Preparation of Snowman catalogs", "Catalogs Snowman are built", verify); err != nil {
+		// verify writes no shared captures (it only reads the
+		// main-goroutine-assigned installedPath), so this error return
+		// is likewise abandonment-safe (M-1).
+		if err := ui.SpinnerCtx(ctx, "Preparation of Snowman catalogs", "Catalogs Snowman are built", verify); err != nil {
 			return report, err
 		}
 	} else {

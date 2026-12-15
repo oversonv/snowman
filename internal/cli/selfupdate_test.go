@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -357,6 +358,72 @@ func TestFetchLatestReleaseTagBadTagViaSeam(t *testing.T) {
 	}
 	if strings.Contains(detail, "evil") {
 		t.Fatalf("detail echoes rejected tag: %q", detail)
+	}
+}
+
+// M-1 (PERF-E police) regression: cancelling ctx during the check
+// spinner abandons the work goroutine (blocked in the fetch). The
+// returned report must be the pre-work snapshot only — Latest/Asset/
+// UpdateAvail/InstalledPath zeroed, never read from captures the
+// abandoned goroutine may still write — and the return must be prompt.
+func TestRunSelfUpdateUICtxCancelReturnsSnapshotReport(t *testing.T) {
+	if _, err := selfUpdateAssetName(); err != nil {
+		t.Skipf("host platform unsupported: %v", err)
+	}
+	orig := selfUpdateAPIBaseURL
+	defer func() { selfUpdateAPIBaseURL = orig }()
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		<-release // block past the client cancel: work stays abandoned
+	}))
+	// LIFO: close(release) must run BEFORE srv.Close() (Close waits for
+	// the blocked handler).
+	defer srv.Close()
+	defer close(release)
+	selfUpdateAPIBaseURL = srv.URL
+
+	metadata, err := loadMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, color := range []bool{true, false} {
+		ui, _ := testUI(color)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct {
+			report selfUpdateReport
+			err    error
+		}, 1)
+		go func() {
+			report, err := runSelfUpdateUI(ctx, true, false, ui)
+			done <- struct {
+				report selfUpdateReport
+				err    error
+			}{report: report, err: err}
+		}()
+		// Reseed a fresh started signal per iteration is unnecessary:
+		// the first iteration already proved the fetch blocks; later
+		// iterations block on the same handler/release.
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("color=%v: check fetch never started", color)
+		}
+		cancel()
+		select {
+		case res := <-done:
+			if !errors.Is(res.err, context.Canceled) {
+				t.Fatalf("color=%v: err = %v, want context.Canceled", color, res.err)
+			}
+			want := selfUpdateReport{Current: metadata.Version, CheckedOnly: true}
+			if res.report != want {
+				t.Fatalf("color=%v: report = %+v, want pre-work snapshot %+v", color, res.report, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("color=%v: runSelfUpdateUI did not return promptly after cancel", color)
+		}
 	}
 }
 

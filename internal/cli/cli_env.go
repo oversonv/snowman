@@ -269,12 +269,19 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		ui.Begin()
 		_, err := func() ([]string, error) {
 			var dirs []string
-			spinErr := ui.Spinner("Preparation of Snowman catalogs", "Catalogs Snowman are built", func() error {
+			spinErr := ui.SpinnerCtx(cliCtx, "Preparation of Snowman catalogs", "Catalogs Snowman are built", func() error {
 				var err error
 				dirs, err = ensure()
 				return err
 			})
-			return dirs, spinErr
+			// M-1 (PERF-E police): on a SpinnerCtx abandonment
+			// (ctx.Err()) the work goroutine may still be writing
+			// dirs — never read the capture on the error path. The
+			// caller discards dirs on any error anyway.
+			if spinErr != nil {
+				return nil, spinErr
+			}
+			return dirs, nil
 		}()
 		ui.End()
 		if err != nil {

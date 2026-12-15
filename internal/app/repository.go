@@ -29,6 +29,41 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	return downloadRepositoryPackage(ctx, baseURL, packageName, version, entry, source, onProgress, nil)
 }
 
+// convertDebToZip runs the deb conversion under debConvertSem (when
+// non-nil): it reads the downloaded deb, re-verifies its digest (SEC-10),
+// and streams the converted zip to tmpFile. The semaphore token is held
+// only for this conversion; the release is deferred immediately after a
+// successful acquire (C-4) so a panic inside the conversion cannot leave
+// the token held and deadlock sibling workers — the caller's inspect tail
+// runs after the token is released, exactly as with the manual releases
+// this replaces.
+func convertDebToZip(ctx context.Context, downloadedPath, expected, packageName, version string, tmpFile *os.File, debConvertSem chan struct{}) error {
+	if debConvertSem != nil {
+		select {
+		case debConvertSem <- struct{}{}:
+			defer func() { <-debConvertSem }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	raw, readErr := os.ReadFile(downloadedPath)
+	if readErr != nil {
+		return apperrors.New("io_error", readErr.Error())
+	}
+	// SEC-10: the download temp is reopened by path here, after the
+	// streaming digest check in the fetcher. Re-verify the in-memory
+	// bytes against the index digest so a swap of the temp file
+	// between fetch and conversion cannot substitute an unverified
+	// deb (the bytes are already resident; hashing them is one pass).
+	if rawSum := sha256.Sum256(raw); hex.EncodeToString(rawSum[:]) != expected {
+		return apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
+	}
+	if convertErr := deb.ToZipToWriter(ctx, raw, tmpFile); convertErr != nil {
+		return apperrors.New("invalid_package", convertErr.Error())
+	}
+	return nil
+}
+
 // downloadRepositoryPackage downloads to a temp file (streaming hash, never
 // whole-package RAM: PERF-03) and verifies it against the index entry.
 // debConvertSem, when non-nil, bounds deb conversion to one package in RAM
@@ -107,41 +142,9 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
 		}
 		cleanup := func() { tmpFile.Close(); os.Remove(tmpFile.Name()) }
-		if debConvertSem != nil {
-			select {
-			case debConvertSem <- struct{}{}:
-			case <-ctx.Done():
-				cleanup()
-				return domain.PackageArtifact{}, ctx.Err()
-			}
-		}
-		releaseConvert := func() {
-			if debConvertSem != nil {
-				<-debConvertSem
-			}
-		}
-		raw, readErr := os.ReadFile(downloaded.Path)
-		if readErr != nil {
-			releaseConvert()
+		if err := convertDebToZip(ctx, downloaded.Path, expected, packageName, version, tmpFile, debConvertSem); err != nil {
 			cleanup()
-			return domain.PackageArtifact{}, apperrors.New("io_error", readErr.Error())
-		}
-		// SEC-10: the download temp is reopened by path here, after the
-		// streaming digest check in the fetcher. Re-verify the in-memory
-		// bytes against the index digest so a swap of the temp file
-		// between fetch and conversion cannot substitute an unverified
-		// deb (the bytes are already resident; hashing them is one pass).
-		if rawSum := sha256.Sum256(raw); hex.EncodeToString(rawSum[:]) != expected {
-			releaseConvert()
-			cleanup()
-			return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
-		}
-		convertErr := deb.ToZipToWriter(ctx, raw, tmpFile)
-		raw = nil
-		releaseConvert()
-		if convertErr != nil {
-			cleanup()
-			return domain.PackageArtifact{}, apperrors.New("invalid_package", convertErr.Error())
+			return domain.PackageArtifact{}, err
 		}
 		info, err := tmpFile.Stat()
 		if err != nil {
