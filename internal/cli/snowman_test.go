@@ -411,6 +411,14 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if metadata.Name != "snowman" || metadata.Version != "1.3.12" || metadata.Status != "release" || metadata.Data != "2026-12-15" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
+	// QUAL-06 defense in depth: scripts/check-release-version.sh is the
+	// primary pre-build gate; when a release tag is supplied via env
+	// (release workflow), the embedded version must match it too.
+	if tag := os.Getenv("SNOWMAN_RELEASE_TAG"); tag != "" {
+		if got := strings.TrimPrefix(tag, "v"); got != metadata.Version {
+			t.Fatalf("release tag %q (version %s) != embedded version %s", tag, got, metadata.Version)
+		}
+	}
 	var output bytes.Buffer
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)

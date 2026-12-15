@@ -15,7 +15,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.20.x'
+      # QUAL-06: fail fast before test/build/publish if tag != embedded version.
+      # Tag is passed via env (not interpolated into the shell script).
+      - name: Check tag matches embedded version
+        env:
+          SNOWMAN_RELEASE_TAG: ${{ github.ref_name }}
+        run: sh scripts/check-release-version.sh
       - name: Verify release source
+        env:
+          SNOWMAN_RELEASE_TAG: ${{ github.ref_name }}
         run: |
           go test ./...
           go vet ./...
