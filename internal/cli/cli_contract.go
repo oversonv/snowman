@@ -15,18 +15,18 @@ type cliAliasDefinition struct {
 // cliAliasDefinitions is the single source for top-level env shortcuts,
 // their help text, and their completion entries.
 var cliAliasDefinitions = []cliAliasDefinition{
-	{Display: "install", Words: []string{"install"}, Args: "<repo>#<package>#<version>...", Description: "alias for env install", Group: "env", Action: "install"},
-	{Display: "remove", Words: []string{"remove"}, Args: "<package>#<version|latest>...", Description: "alias for env remove", Group: "env", Action: "remove"},
-	{Display: "update", Words: []string{"update"}, Args: "<repo>#<package|all>#latest", Description: "alias for env update", Group: "env", Action: "update"},
-	{Display: "list", Words: []string{"list"}, Description: "alias for env list", Group: "env", Action: "list"},
-	{Display: "search", Words: []string{"search"}, Args: "[--installed] [query...]", Description: "alias for env search", Group: "env", Action: "search"},
-	{Display: "info, show", Words: []string{"info", "show"}, Args: "<repo>#<package>#<version>", Description: "alias for env info", Group: "env", Action: "info"},
-	{Display: "files", Words: []string{"files"}, Args: "<package>#<version>", Description: "alias for env files", Group: "env", Action: "files"},
-	{Display: "owns", Words: []string{"owns"}, Args: "<command|path>", Description: "alias for env owns", Group: "env", Action: "owns"},
-	{Display: "why, rdepends", Words: []string{"why", "rdepends"}, Args: "<package>#<version>", Description: "alias for env why", Group: "env", Action: "why"},
-	{Display: "freeze", Words: []string{"freeze"}, Args: "<package>#<version>", Description: "alias for env freeze", Group: "env", Action: "freeze"},
-	{Display: "unfreeze", Words: []string{"unfreeze"}, Args: "<package>#<version>", Description: "alias for env unfreeze", Group: "env", Action: "unfreeze"},
-	{Display: "frozen", Words: []string{"frozen"}, Description: "alias for env frozen", Group: "env", Action: "frozen"},
+	{Display: "install", Words: []string{"install"}, Args: "<repo>#<package>#<version>...", Description: "deprecated alias for env install", Group: "env", Action: "install"},
+	{Display: "remove", Words: []string{"remove"}, Args: "<package>#<version|latest>...", Description: "deprecated alias for env remove", Group: "env", Action: "remove"},
+	{Display: "update", Words: []string{"update"}, Args: "<repo>#<package|all>#latest", Description: "deprecated alias for env update", Group: "env", Action: "update"},
+	{Display: "list", Words: []string{"list"}, Description: "deprecated alias for env list", Group: "env", Action: "list"},
+	{Display: "search", Words: []string{"search"}, Args: "[--installed] [query...]", Description: "deprecated alias for env search", Group: "env", Action: "search"},
+	{Display: "info, show", Words: []string{"info", "show"}, Args: "<repo>#<package>#<version>", Description: "deprecated alias for env info", Group: "env", Action: "info"},
+	{Display: "files", Words: []string{"files"}, Args: "<package>#<version>", Description: "deprecated alias for env files", Group: "env", Action: "files"},
+	{Display: "owns", Words: []string{"owns"}, Args: "<command|path>", Description: "deprecated alias for env owns", Group: "env", Action: "owns"},
+	{Display: "why, rdepends", Words: []string{"why", "rdepends"}, Args: "<package>#<version>", Description: "deprecated alias for env why", Group: "env", Action: "why"},
+	{Display: "freeze", Words: []string{"freeze"}, Args: "<package>#<version>", Description: "deprecated alias for env freeze", Group: "env", Action: "freeze"},
+	{Display: "unfreeze", Words: []string{"unfreeze"}, Args: "<package>#<version>", Description: "deprecated alias for env unfreeze", Group: "env", Action: "unfreeze"},
+	{Display: "frozen", Words: []string{"frozen"}, Description: "deprecated alias for env frozen", Group: "env", Action: "frozen"},
 }
 
 type cliCommandDefinition struct {
