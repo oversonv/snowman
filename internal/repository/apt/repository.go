@@ -469,11 +469,17 @@ type cachedIndexFile struct {
 }
 
 type cachedRepositoryIndex struct {
-	ChannelURL string                                         `json:"channel_url"`
-	Keyring    string                                         `json:"keyring,omitempty"`
-	FetchedAt  time.Time                                      `json:"fetched_at"`
-	Debian     bool                                           `json:"debian"`
-	Packages   map[string]map[string]domain.RepositoryVersion `json:"packages"`
+	ChannelURL string    `json:"channel_url"`
+	Keyring    string    `json:"keyring,omitempty"`
+	FetchedAt  time.Time `json:"fetched_at"`
+	Debian     bool      `json:"debian"`
+	// Packages is the legacy (pre-SEC-02) parsed index. PERF-05: verified
+	// hits never decode it (verifyCachedIndex re-parses IndexFiles), so it
+	// is kept only as raw JSON for cache files written by the legacy
+	// SaveRepositoryIndexToDiskCache path, and omitted from verified saves.
+	// A json.RawMessage is not decoded into the nested Packages map on
+	// read, avoiding a full-index allocation that was then discarded.
+	Packages json.RawMessage `json:"packages,omitempty"`
 	// Verification material (SEC-02): the signed Release and the exact
 	// Packages bytes it covers. Absent in legacy caches, which are misses.
 	ReleaseKind      string            `json:"release_kind,omitempty"`
@@ -590,12 +596,16 @@ func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (
 	if cacheDir == "" {
 		return domain.RepositoryIndex{}, false
 	}
-	raw, err := os.ReadFile(repositoryDiskCachePath(cacheDir, channel))
+	// PERF-05: stream-decode instead of os.ReadFile + Unmarshal so the
+	// whole cache file is not held as a second []byte copy alongside the
+	// decoded signed Release / index files.
+	cacheFile, err := os.Open(repositoryDiskCachePath(cacheDir, channel))
 	if err != nil {
 		return domain.RepositoryIndex{}, false
 	}
+	defer cacheFile.Close()
 	var cached cachedRepositoryIndex
-	if err := json.Unmarshal(raw, &cached); err != nil {
+	if err := json.NewDecoder(cacheFile).Decode(&cached); err != nil {
 		return domain.RepositoryIndex{}, false
 	}
 	now := time.Now()
@@ -611,7 +621,8 @@ func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (
 
 // verifyCachedIndex re-verifies cached verification material against the
 // channel keyring and rebuilds the index from the hash-checked Packages
-// bytes. cached.Packages is deliberately ignored.
+// bytes. cached.Packages is deliberately ignored (and, PERF-05, never
+// decoded from the cache JSON in the first place).
 func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now time.Time) (domain.RepositoryIndex, bool) {
 	channel = DefaultChannel(channel)
 	if !ValidToken(channel.Distribution) || !ValidToken(channel.Component) || !ValidDebianArchitecture(channel.Architecture) {
@@ -701,12 +712,16 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 // treats such an entry as a miss and refetches (SEC-02). Verified fetches go
 // through saveVerifiedRepositoryIndexToDiskCache from LoadRepositoryIndex.
 func SaveRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, index domain.RepositoryIndex) {
+	// Legacy writer: kept only so callers/tests can seed a pre-SEC-02 style
+	// cache entry. Such entries are always misses on load (no verification
+	// material); the verified path below omits Packages entirely (PERF-05).
+	packages, _ := json.Marshal(index.Packages)
 	saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
 		ChannelURL: channel.URL,
 		Keyring:    ChannelKeyringPath(channel),
 		FetchedAt:  time.Now().UTC(),
 		Debian:     index.Debian,
-		Packages:   index.Packages,
+		Packages:   packages,
 	})
 }
 
@@ -714,12 +729,20 @@ func saveVerifiedRepositoryIndexToDiskCache(cacheDir string, channel domain.Chan
 	if material == nil {
 		return
 	}
+	// PERF-05: Packages is deliberately omitted. Verified hits re-parse
+	// IndexFiles after re-verification, so writing the parsed map as JSON
+	// only added a full extra marshal copy and a much larger cache file
+	// that every subsequent load used to unmarshal and discard. Readers
+	// that understand the SEC-02 verification material ignore Packages
+	// anyway, so both old (SEC-02) and new binaries read this cache via
+	// IndexFiles; only pre-SEC-02 binaries (which trusted Packages and
+	// cannot verify v2 material) would see an empty index on downgrade,
+	// within the 15-minute TTL of a disposable cache.
 	saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
 		ChannelURL:       channel.URL,
 		Keyring:          ChannelKeyringPath(channel),
 		FetchedAt:        time.Now().UTC(),
 		Debian:           index.Debian,
-		Packages:         index.Packages,
 		ReleaseKind:      material.Kind,
 		SignedRelease:    material.SignedRelease,
 		ReleaseSignature: material.ReleaseSignature,

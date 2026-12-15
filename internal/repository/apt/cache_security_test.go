@@ -42,9 +42,16 @@ func TestDiskCacheRejectsTamperedPackagesEntries(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	pkgs := doc["packages"].(map[string]any)["demo"].(map[string]any)["1.0-1"].(map[string]any)
-	pkgs["file"] = "pool/evil/evil_1.0-1_aarch64.deb"
-	pkgs["sha256"] = strings.Repeat("e", 64)
+	// PERF-05: verified saves no longer write a "packages" field at all.
+	// Inject one with attacker entries; it must still be ignored.
+	doc["packages"] = map[string]any{
+		"demo": map[string]any{
+			"1.0-1": map[string]any{
+				"file":   "pool/evil/evil_1.0-1_aarch64.deb",
+				"sha256": strings.Repeat("e", 64),
+			},
+		},
+	}
 	tampered, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -132,5 +139,58 @@ func TestDiskCacheVerifiedHitWithoutNetwork(t *testing.T) {
 	}
 	if dirInfo.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("cache dir permissions = %o, want owner-only", dirInfo.Mode().Perm())
+	}
+}
+
+// PERF-05: verified cache saves omit the legacy parsed "packages" JSON
+// (verified hits re-parse IndexFiles), and a verified hit does not decode
+// a "packages" field even when one is present with a shape that cannot
+// decode into the old nested map type.
+func TestDiskCacheVerifiedSaveOmitsPackagesAndHitIgnoresIt(t *testing.T) {
+	packages := []string{
+		"Package: demo\nVersion: 1.0-1\nArchitecture: aarch64\nFilename: pool/main/d/demo/demo_1.0-1_aarch64.deb\nSize: 800\nSHA256: " + strings.Repeat("a", 64) + "\n",
+	}
+	server := testAPTRepository(t, "aarch64", packages)
+	channel := domain.Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}
+	cacheDir := t.TempDir()
+	if _, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	cachePath := repositoryDiskCachePath(cacheDir, channel)
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"packages":`) {
+		t.Fatalf("verified cache save still writes legacy packages field: %.200s", raw)
+	}
+	if !strings.Contains(string(raw), `"index_files":`) {
+		t.Fatal("verified cache save is missing index_files verification material")
+	}
+
+	// Inject a packages field whose value could never decode into the old
+	// map type. A verified hit must not decode (or be poisoned by) it.
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["packages"] = json.RawMessage(`"not-a-packages-map"`)
+	tampered, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server.Close() // hit must come from disk cache, not the network
+
+	loaded, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel)
+	if !ok {
+		t.Fatal("verified cache with undecodable legacy packages field should still hit")
+	}
+	got := loaded.Packages["demo"]["1.0-1"]
+	if got.File != "pool/main/d/demo/demo_1.0-1_aarch64.deb" || got.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("offline cache entry mismatch: %#v", got)
 	}
 }

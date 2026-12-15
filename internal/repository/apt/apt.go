@@ -633,6 +633,16 @@ func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix st
 }
 
 func decompressAPTIndex(ctx context.Context, raw []byte, kind string) ([]byte, error) {
+	if kind == "plain" {
+		// PERF-05: alias instead of io.ReadAll copy. Both callers only
+		// read the result (ParseAPTPackages copies to string internally
+		// and never mutates its input), and fetchAPTIndexAt must retain
+		// raw for the verified cache material in any case.
+		if int64(len(raw)) > maxAPTIndexDecompressed {
+			return nil, fmt.Errorf("decompressed Packages index exceeds size limit")
+		}
+		return raw, nil
+	}
 	var reader io.Reader
 	switch kind {
 	case "plain":
