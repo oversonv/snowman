@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -670,6 +671,19 @@ func FrozenPackages(db domain.Database) []string {
 }
 
 func validateDatabase(db domain.Database, storePath string) error {
+	// Records duplicated across Packages/Artifacts (LoadDatabase copies
+	// every Packages entry into Artifacts by Dir) are body-validated once:
+	// the expensive checks (file/mode maps, dependency parsing, Lstat)
+	// are skipped for an identical record that already passed in this
+	// sweep. The cheap per-entry checks above the dedupe point (name/
+	// version/Dir, map-key match, build identity) still run for every
+	// entry, and legacy/non-legacy sweeps never share a verdict because
+	// only the latter applies the build-identity check.
+	type validatedRecordKey struct {
+		dir    string
+		legacy bool
+	}
+	validated := map[validatedRecordKey]domain.InstalledPackage{}
 	validateRecord := func(key string, p domain.InstalledPackage, legacy bool) error {
 		if !versionpkg.IsValidPackageName(p.Name) || databasePackageKey(p.Name) == "" || !versionpkg.IsValid(p.Version) || !SafeStoreDirectoryName(p.Dir) {
 			return fmt.Errorf("invalid package database record %q", key)
@@ -684,6 +698,10 @@ func validateDatabase(db domain.Database, storePath string) error {
 			if !isSHA256(p.Hash) || p.Dir != PackageDirectory(p.Hash, p.Name, p.Version) || !isSHA256(p.ManifestHash) || !isSHA256(p.ChecksumsHash) {
 				return fmt.Errorf("invalid package build identity in database: %q", key)
 			}
+		}
+		seenKey := validatedRecordKey{dir: p.Dir, legacy: legacy}
+		if prev, ok := validated[seenKey]; ok && reflect.DeepEqual(prev, p) {
+			return nil
 		}
 		for _, file := range p.Files {
 			if !platform.SafeArchivePath(file) {
@@ -717,6 +735,7 @@ func validateDatabase(db domain.Database, storePath string) error {
 		if _, err := os.Lstat(filepath.Join(storePath, p.Dir)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		validated[seenKey] = p
 		return nil
 	}
 	for key, p := range db.Packages {
@@ -1006,8 +1025,20 @@ func ValidateProfileGeneration(paths platform.AppPaths, generation domain.Profil
 		return err
 	}
 	settings := domain.Settings{ProfileName: generation.Profile, Enabled: generation.Enabled}
-	checkDB := CloneDatabase(db)
+	// EnsureProfileClosure only reads db, so a shallow view suffices:
+	// copy the two outer profile maps (never the package records) and
+	// override this profile's closure/frozen in the copy. This avoids a
+	// full CloneDatabase deep copy of every record per validation.
+	checkDB := db
+	checkDB.ProfileClosures = make(map[string]map[string]string, len(db.ProfileClosures)+1)
+	for profile, closure := range db.ProfileClosures {
+		checkDB.ProfileClosures[profile] = closure
+	}
 	checkDB.ProfileClosures[generation.Profile] = cloneStringMap(generation.Closure)
+	checkDB.ProfileFrozen = make(map[string]map[string]string, len(db.ProfileFrozen)+1)
+	for profile, frozen := range db.ProfileFrozen {
+		checkDB.ProfileFrozen[profile] = frozen
+	}
 	checkDB.ProfileFrozen[generation.Profile] = cloneStringMap(generation.Frozen)
 	return EnsureProfileClosure(paths, &checkDB, settings)
 }
