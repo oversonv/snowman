@@ -441,13 +441,15 @@ func channelHeading(channel string) string {
 
 func renderPackageInfo(info PackageInfo) {
 	colored := uvColorsEnabled()
-	// Help palette, no bold anywhere: blue labels (34), regular
-	// white/gray values (37), list items indented two spaces.
+	// Layout per info.py demo: blue label+colon, single space,
+	// bright-white value; lists are a blue heading followed by
+	// bright-cyan items at column zero. No padding, no bold codes
+	// beyond the plain bright colors themselves.
 	printField := func(label, value string) {
 		if value == "" {
 			return
 		}
-		fmt.Printf("%s %s\n", styleUsage(fmt.Sprintf("%-14s", label+":"), colorUsageHeading, colored), styleUsage(value, colorUsageGray, colored))
+		fmt.Printf("%s %s\n", styleUsage(label+":", colorUsageHeading, colored), styleUsage(value, colorUsageBright, colored))
 	}
 	printList := func(label string, items []string) {
 		if len(items) == 0 {
@@ -455,7 +457,7 @@ func renderPackageInfo(info PackageInfo) {
 		}
 		fmt.Println(styleUsage(label+":", colorUsageHeading, colored))
 		for _, item := range items {
-			fmt.Printf("  %s\n", styleUsage(item, colorUsageGray, colored))
+			fmt.Println(styleUsage(item, colorUsageCyan, colored))
 		}
 	}
 	printField("Package", info.Name)
@@ -477,7 +479,7 @@ func renderPackageInfo(info PackageInfo) {
 				deps = append(deps, dep)
 			}
 		}
-		printList("Dependencies", deps)
+		printList("Depends", deps)
 	}
 	printList("Host dependencies", info.HostDependencies)
 	if info.Provides != "" {
@@ -491,10 +493,16 @@ func renderPackageInfo(info PackageInfo) {
 	}
 	printList("Versions", info.AvailableVersions)
 	if info.Description != "" {
-		fmt.Println(styleUsage("Description:", colorUsageHeading, colored))
+		lines := []string{}
 		for _, line := range strings.Split(info.Description, "\n") {
 			if line = strings.TrimSpace(line); line != "" {
-				fmt.Printf("  %s\n", styleUsage(line, colorUsageGray, colored))
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) > 0 {
+			fmt.Printf("%s %s\n", styleUsage("Description:", colorUsageHeading, colored), styleUsage(lines[0], colorUsageBright, colored))
+			for _, line := range lines[1:] {
+				fmt.Println(styleUsage(line, colorUsageBright, colored))
 			}
 		}
 	}

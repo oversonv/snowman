@@ -43,26 +43,25 @@ func TestRenderPackageInfoFieldsAndLists(t *testing.T) {
 		})
 		return 0
 	})
-	want := "Package:       python\n" +
-		"Version:       3.15.2\n" +
-		"Channel:       termux\n" +
-		"Architecture:  aarch64\n" +
-		"Size:          1.00 MiB\n" +
-		"Status:        installed (3.15.2)\n" +
-		"Dependencies:\n" +
-		"  libc6 (>= 2.17)\n" +
-		"  libssl3\n" +
-		"  zlib1g | libz\n" +
+	want := "Package: python\n" +
+		"Version: 3.15.2\n" +
+		"Channel: termux\n" +
+		"Architecture: aarch64\n" +
+		"Size: 1.00 MiB\n" +
+		"Status: installed (3.15.2)\n" +
+		"Depends:\n" +
+		"libc6 (>= 2.17)\n" +
+		"libssl3\n" +
+		"zlib1g | libz\n" +
 		"Host dependencies:\n" +
-		"  ca-certificates\n" +
+		"ca-certificates\n" +
 		"Provides:\n" +
-		"  python3\n" +
+		"python3\n" +
 		"Versions:\n" +
-		"  3.14.0\n" +
-		"  3.15.2\n" +
-		"Description:\n" +
-		"  Line one.\n" +
-		"  Line two.\n"
+		"3.14.0\n" +
+		"3.15.2\n" +
+		"Description: Line one.\n" +
+		"Line two.\n"
 	if out != want {
 		t.Fatalf("info = %q\nwant %q", out, want)
 	}
