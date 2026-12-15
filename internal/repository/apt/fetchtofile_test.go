@@ -64,6 +64,11 @@ func TestFetchToFileLimitedWithProgressStreamsAndHashes(t *testing.T) {
 }
 
 func TestFetchToFileLimitedWithProgressOversizeRemovesTemp(t *testing.T) {
+	// Package test binaries run in parallel under `go test ./...` and
+	// share os.TempDir(); the app package's download tests create
+	// snowman-download-* temps there too, which the snapshot-diff below
+	// would misread as leaks (observed CI flake). Isolate TMPDIR.
+	t.Setenv("TMPDIR", t.TempDir())
 	payload := bytes.Repeat([]byte("x"), 4096)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Write(payload)

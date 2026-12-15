@@ -85,6 +85,11 @@ func TestDownloadRepositoryPackageFileBackedArtifact(t *testing.T) {
 }
 
 func TestDownloadRepositoryPackageMismatchesRemoveTemp(t *testing.T) {
+	// Package test binaries run in parallel under `go test ./...` and
+	// share os.TempDir(); the apt package's download tests create
+	// snowman-download-* temps there too, which the snapshot-diff below
+	// would misread as leaks (observed CI flake). Isolate TMPDIR.
+	t.Setenv("TMPDIR", t.TempDir())
 	raw := rawPathTestZip(t, "foo")
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
