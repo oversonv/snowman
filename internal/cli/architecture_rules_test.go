@@ -191,14 +191,11 @@ var architectureLayerRanks = map[string]int{
 // entries are not an error. Every entry needs a justification; remove
 // the entry when the edge is removed.
 var architectureUpwardEdgeAllowlist = map[string]bool{
-	// ARCH-03 pending: settingsformat uses apt.DefaultChannel,
-	// apt.ValidToken and apt.ValidDebianArchitecture (pure helpers);
-	// move them to domain/version and delete this entry.
-	"github.com/oversonv/snowman/internal/settingsformat -> github.com/oversonv/snowman/internal/repository/apt": true,
-	// ARCH-03 pending: store uses only apt.MaxPackagePayloadSize
-	// (internal/store/package.go); move the constant to platform/domain
-	// and delete this entry.
-	"github.com/oversonv/snowman/internal/store -> github.com/oversonv/snowman/internal/repository/apt": true,
+	// No upward edges are currently allowlisted: ARCH-03 moved
+	// MaxPackagePayloadSize/DefaultChannel/ValidToken/
+	// ValidDebianArchitecture to domain, removing the last two.
+	// Add an entry (with justification) only when a deliberate
+	// upward edge is introduced.
 }
 
 // architectureUpwardEdge reports whether importer -> imported crosses
@@ -280,12 +277,15 @@ func TestArchitectureUpwardEdgesRejectUnlistedAndAllowRemoval(t *testing.T) {
 		t.Fatal("a new unallow-listed upward edge was accepted")
 	}
 	// Ratchet: an allow-listed edge that has been removed (detected is a
-	// strict subset of the allowlist) must still pass.
+	// strict subset of the allowlist) must still pass. Uses a synthetic
+	// allowlist so the test does not depend on which edges production
+	// currently allowlists (the real allowlist is now empty post-ARCH-03).
+	syntheticAllowlist := map[string]bool{prefix + "store -> " + prefix + "repository/apt": true}
 	subset := map[string]bool{prefix + "store -> " + prefix + "repository/apt": true}
-	if err := checkArchitectureUpwardEdges(subset, architectureUpwardEdgeAllowlist); err != nil {
+	if err := checkArchitectureUpwardEdges(subset, syntheticAllowlist); err != nil {
 		t.Fatalf("removing an allow-listed upward edge failed (must be a ratchet): %v", err)
 	}
-	if err := checkArchitectureUpwardEdges(map[string]bool{}, architectureUpwardEdgeAllowlist); err != nil {
+	if err := checkArchitectureUpwardEdges(map[string]bool{}, syntheticAllowlist); err != nil {
 		t.Fatalf("removing all allow-listed upward edges failed (must be a ratchet): %v", err)
 	}
 }
