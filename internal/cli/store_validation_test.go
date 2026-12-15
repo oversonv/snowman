@@ -37,11 +37,13 @@ func TestLegacyDatabaseMigrationPreservesVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if db.Packages["demo"].Version != "2.0.0" || len(db.LegacyPackages) != 1 {
+	// LEG-02: legacy records are promoted into Artifacts on load and the
+	// LegacyPackages map is purged (tombstone field kept for decode compat).
+	if db.Packages["demo"].Version != "2.0.0" || len(db.LegacyPackages) != 0 {
 		t.Fatalf("migration did not preserve both versions: %#v", db)
 	}
-	if len(db.LegacyPackages) != 1 || db.LegacyPackages["demo#1.0.0"].Version != "1.0.0" || db.Packages["demo"].Version != "2.0.0" {
-		t.Fatalf("migration did not preserve active and legacy versions: active=%#v legacy=%#v", db.Packages["demo"], db.LegacyPackages)
+	if db.Artifacts["abc-demo-1.0.0"].Version != "1.0.0" || db.Packages["demo"].Version != "2.0.0" {
+		t.Fatalf("migration did not preserve active and legacy versions: active=%#v artifacts=%#v", db.Packages["demo"], db.Artifacts)
 	}
 }
 
