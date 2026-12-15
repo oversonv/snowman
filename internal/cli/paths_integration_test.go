@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -369,6 +370,112 @@ func TestLegacyMigrationReplacesStaleSnowmanLinkInTermuxBin(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(paths.LegacyBin, "neofetch")); !os.IsNotExist(err) {
 		t.Fatalf("legacy Snowman link was not removed: %v", err)
+	}
+}
+
+// LEG-04: a read-only command on a legacy layout must warn (sunset,
+// removal next major) and must NOT migrate anything.
+func TestReadOnlyLegacyLayoutWarnsAndDoesNotMigrate(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	home := t.TempDir()
+	paths := sandboxPathsForHome(t, home)
+	entrypoint := filepath.Join(paths.Store, "demo-1.0", "payload", "bin", "demo")
+	if err := os.MkdirAll(filepath.Dir(entrypoint), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entrypoint, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.LegacyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyLink := filepath.Join(paths.LegacyBin, "demo")
+	if err := os.Symlink(entrypoint, legacyLink); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"--json", "env", "list"})
+	})
+	if code != 0 {
+		t.Fatalf("read-only env list failed: code=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "deprecated legacy layout") || !strings.Contains(stderr, paths.LegacyBin) || !strings.Contains(stderr, "next major") {
+		t.Fatalf("read-only legacy layout must warn naming the location and the next-major removal: %q", stderr)
+	}
+	if target, err := os.Readlink(legacyLink); err != nil || target != entrypoint {
+		t.Fatalf("read-only command must not migrate the legacy link: target=%q err=%v", target, err)
+	}
+	if _, err := os.Lstat(filepath.Join(paths.Bin, "demo")); !os.IsNotExist(err) {
+		t.Fatalf("read-only command published a current-bin link: err=%v", err)
+	}
+}
+
+func TestReadOnlyModernLayoutNoLegacyDeprecationWarning(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	home := t.TempDir()
+	_ = sandboxPathsForHome(t, home)
+
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"--json", "env", "list"})
+	})
+	if code != 0 {
+		t.Fatalf("read-only env list failed: code=%d stderr=%s", code, stderr)
+	}
+	if strings.Contains(stderr, "deprecated legacy layout") {
+		t.Fatalf("modern layout must not warn: %q", stderr)
+	}
+}
+
+// LEG-04: a writable mutating env command migrates the legacy link as
+// before (cli.go pre-dispatch migration) and emits no sunset warning.
+func TestLegacyWritableFreezeMigratesWithoutWarning(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	artifact := makeTestPackage(t, "demo", "1.0.0", nil, []byte("#!/bin/sh\necho demo\n"))
+	server := newTestRepository(t, map[string][]byte{"demo": artifact})
+	defer server.Close()
+
+	home := t.TempDir()
+	paths := sandboxPathsForHome(t, home)
+	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI(context.Background(), []string{"env", "install", "main#demo#1.0.0"}); code != 0 {
+		t.Fatalf("initial install failed with exit code %d", code)
+	}
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := db.ProfileClosures["default.toml"]["demo"]
+	entrypoint := filepath.Join(paths.Store, dir, "payload", "bin", "demo")
+	if err := os.MkdirAll(paths.LegacyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyLink := filepath.Join(paths.LegacyBin, "demo")
+	if err := os.Symlink(entrypoint, legacyLink); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"env", "freeze", "demo#1.0.0"})
+	})
+	if code != 0 {
+		t.Fatalf("env freeze failed: code=%d stderr=%s", code, stderr)
+	}
+	if strings.Contains(stderr, "deprecated legacy layout") {
+		t.Fatalf("writable migration must not emit the sunset warning: %q", stderr)
+	}
+	if _, err := os.Lstat(legacyLink); !os.IsNotExist(err) {
+		t.Fatalf("writable command did not migrate/remove the legacy link: err=%v", err)
+	}
+	// The desired link target is the generation launcher when the loaded
+	// settings carry a GenerationID (it does after a real install), else
+	// the store entrypoint; either is a valid migrated target.
+	target, err := os.Readlink(filepath.Join(paths.Bin, "demo"))
+	if err != nil || (target != entrypoint && !strings.HasPrefix(target, paths.Profiles)) {
+		t.Fatalf("current-bin link wrong after migration: target=%q err=%v", target, err)
 	}
 }
 

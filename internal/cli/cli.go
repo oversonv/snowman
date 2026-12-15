@@ -469,6 +469,19 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if err != nil {
 		return reportError(ctx, err)
 	}
+	if readOnly {
+		// LEG-04 sunset: read-only commands never rename a legacy root or
+		// migrate legacy command links, so without this warning the legacy
+		// layout would stay reachable indefinitely and silently. Warn once
+		// per invocation, only after a successful load, and only when a
+		// legacy location actually needs migration; writable runs migrate
+		// it instead (AcquirePathsLock / MigrateLegacyCommandLinks below)
+		// and need no warning. Removal is scheduled for the next major
+		// version, mirroring LEG-01 (legacy settings.toml).
+		if legacy := app.LegacyLayoutPresent(paths); len(legacy) > 0 {
+			reportWarning(fmt.Sprintf("deprecated legacy layout %s: run a writable (non-read-only) command to migrate the legacy root/command links to the current layout; legacy root/link migration support will be removed in the next major version", strings.Join(legacy, ", ")))
+		}
+	}
 	if paths.SystemRoot && !readOnly {
 		if err := app.MigrateLegacyCommandLinks(paths, db, settings); err != nil {
 			return reportError(ctx, err)
