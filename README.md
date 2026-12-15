@@ -7,7 +7,8 @@
 <h1 align="center">❄️ Snowman</h1>
 
 <p align="center">
-  A profile-based Debian package manager for Linux and Android/Bionic.
+  Profile-based package manager for Linux and Android/Bionic.<br>
+  Installs <code>.deb</code> and <code>.spkg</code> packages into its own Store — host packages stay untouched.
 </p>
 
 <p align="center">
@@ -20,18 +21,6 @@
 <a id="english"></a>
 ## 🇺🇸 English
 
-Snowman installs Debian `.deb` packages — and SPKG/2 `.spkg` packages (zstd-compressed tar) from the default `snowpkg` channel — into its own Store instead of registering them in the host's package database. It keeps package environments in separate profiles and exposes commands from the active profile through your `PATH`.
-
-### Why Snowman?
-
-- **Profiles:** keep separate package sets for different tasks.
-- **Rollback:** restore a saved profile generation without downloading packages again, as long as its Store artifacts are retained.
-- **Verified repositories:** check signed APT metadata and SHA-256 hashes with `gpgv`.
-- **Recoverable operations:** journal package changes so interrupted transactions can be recovered.
-- **Bionic support:** publish commands in `$PREFIX/bin` and read installed host packages to satisfy dependencies.
-
-Snowman works alongside the host package manager. It does not install, remove, or upgrade host packages.
-
 ### Install
 
 The `v1.6.0` release provides:
@@ -42,23 +31,21 @@ The `v1.6.0` release provides:
 | `snowman-linux-arm64` | Linux ARM64 |
 | `snowman-android-arm64` | Android / Bionic ARM64 |
 
-Install with:
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-The installer requires `curl` or `wget` and verifies the downloaded binary against the release `SHA256SUMS` before installing it.
-
-APT signature verification requires `gpgv`; XZ-compressed indexes or package archives require `xz`; `.spkg` archives require `zstd`. On Bionic:
-
-```sh
-pkg install gpgv xz
-```
+Requires `curl` or `wget`, `gpgv`, `xz`, and `zstd` where needed. On Bionic: `pkg install gpgv xz zstd`. The installer verifies the download against the release `SHA256SUMS`.
 
 ### Quick start
 
-**Android/Termux** — the `termux` channel (`https://packages-cf.termux.dev/apt/termux-main`, distribution `stable`, component `main`, keyring `$PREFIX/share/termux-keyring`) is configured by default:
+Default channels:
+
+| Channel | Source | Format |
+|---|---|---|
+| `termux` | `packages-cf.termux.dev` (Android) | `.deb` / APT |
+| `debian` | `deb.debian.org` (Linux) | `.deb` / APT |
+| `snowpkg` | `oversonv.github.io/snowpkg` | `.spkg` / signed `index.json` |
 
 ```sh
 snowman env search neofetch
@@ -67,72 +54,91 @@ snowman env list
 snowman system self-update
 ```
 
-**Linux** — the `debian` channel (`https://deb.debian.org/debian`, distribution `stable`, component `main`, keyring `/usr/share/keyrings/debian-archive-keyring.gpg`) is configured by default:
+Add another repository (name comes from the URL's last path segment):
 
 ```sh
-snowman env search <package>
-snowman env install debian#<package>#latest
+snowman channel install --keyring "$HOME/.config/keys/archive.gpg" https://packages.example.org/apt/stable
+snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.org/snowpkg/
 ```
 
-To use another APT repository, add it with its trusted keyring first:
+### Commands
 
-```sh
-snowman channel install --keyring "$HOME/.config/keys/archive.gpg" \\
-  https://packages.example.org/apt/stable
-snowman env install stable#tool#1.2.3
-```
+`env` — packages (the `env` prefix is optional: `snowman install ...` works too):
 
-Replace the example URL, keyring, and package with values from a repository you trust. The channel name is derived from the last path component of the repository URL (`stable` above).
+| Command | Description |
+|---|---|
+| `install <repo>#<pkg>#<ver\|latest>` | Install a package |
+| `remove <pkg>#<ver\|latest>` | Remove a package (physically, when unreferenced) |
+| `list` | List every package physically in the store |
+| `search [--installed] [query...]` | Search channels |
+| `info`, `show <repo>#<pkg>#<ver>` | Show package info |
+| `files <pkg>#<ver>` | List an installed package's files |
+| `owns <command\|path>` | Find the package owning a command or file |
+| `why`, `rdepends <pkg>#<ver>` | Show reverse dependencies |
+| `update <repo>#<pkg\|all>#latest` | Update in the store (all profiles; frozen skipped) |
+| `freeze` / `unfreeze <pkg>#<ver>` | Pin / unpin a version globally (never removes from profiles) |
+| `frozen` | List frozen packages |
+| `shellenv <bash\|zsh\|fish>` | Print activation env: `eval "$(snowman shellenv bash)"` |
 
-### Profiles
+`channel` — repositories:
 
-A profile contains explicitly requested packages and their resolved dependencies. Profiles share the Store but keep separate package closures.
+| Command | Description |
+|---|---|
+| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Add a channel |
+| `remove <name>...` | Remove channels |
+| `list` | List channels |
+| `fetch [name\|all]` | Check channel availability |
+
+`profiles` — environments with generations and rollback:
+
+| Command | Description |
+|---|---|
+| `list` | List profiles |
+| `install <name>` | Create a profile |
+| `default <name>` | Set the fallback profile |
+| `remove <name>...` | Delete profiles |
+| `use`, `switch <name>` | Switch the active profile (no upgrade) |
+| `generations <name>` | List profile generations |
+| `show <name> [generation]` | Show a profile or generation |
+| `rollback <name> [generation]` | Restore a generation |
+| `prune <name> <keep> [--gc]` | Drop old generations (optionally garbage-collect) |
+| `update [name]` | Reconcile a profile with its pinned versions |
+
+`system` / `store` / top level:
+
+| Command | Description |
+|---|---|
+| `system doctor` / `doctor` | Health check |
+| `system clean` / `clean` | Garbage-collect store, caches, staging |
+| `system self-update [--check]` / `self-update` | Install the latest release |
+| `store gc` | Remove unreferenced store artifacts and caches |
+| `help [group]`, `version` | Help and version |
+| `completion <bash\|zsh\|fish>` | Shell completions |
+
+Common flags: `--json` (machine-readable output), `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`.
+
+### Profiles & store
+
+A profile is an explicit package set plus resolved dependencies; profiles share one Store. Generations snapshot a profile for rollback; `prune` drops old ones, `store gc` reclaims unreferenced files.
 
 ```sh
 snowman profiles install work
 snowman --profile work env install termux#eza#latest
-snowman profiles use work
-snowman profiles generations work
-snowman profiles show work
 snowman profiles rollback work 2
 ```
 
-`profiles use` switches to an existing profile without upgrading it. `profiles default` changes the fallback profile; it does not switch the active one. `env update` upgrades a package everywhere in the store (every profile referencing it, plus store-only artifacts; frozen packages are skipped and reported), while `profiles update` reconciles a profile with its already pinned versions. `env freeze` pins a package version store-wide without removing it from any profile; `env frozen` lists all frozen packages.
+### Formats & security
 
-Remove old generation history and reclaim unreferenced Store files with:
+- **`.deb`** — signed APT metadata verified with `gpgv`, SHA-256 checked downloads.
+- **`.spkg`** — SPKG/2 (zstd tar: `package.toml`, `checksums.sha256`, `payload/`, `maintainer/`), converted to the same internal artifact. Spec and repacker: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- Maintainer scripts are recorded and **never executed** (declarative installs, like `nix profile install`). Packages that depend on script side effects (users, alternatives, caches) may be incomplete. Not a full `dpkg` replacement: no conffiles, no full Multi-Arch.
+- Packages run as your user. The Store is not a sandbox.
 
-```sh
-snowman profiles prune work 5
-snowman store gc
-```
-
-`snowman profiles prune work 5 --gc` removes old generations and then runs the same store garbage collection as `store gc`.
-
-### Compatibility and security
-
-Snowman is **not a full `dpkg` replacement**. It supports common Debian package metadata and payload files, including packages that contain maintainer scripts or triggers. Like `nix profile install`, installs are declarative: Snowman never executes maintainer scripts (`preinst`, `postinst`, `prerm`, `postrm`) — it only unpacks the content-addressed store artifact and switches profile links. Declared maintainer scripts are recorded in package metadata and extracted into the store for transparency only, so packages that rely on maintainer scripts for functionality (creating users, registering alternatives, building caches) may not work fully. It does not provide complete `dpkg` behavior, conffile management, or full Multi-Arch semantics. Virtual-package `Provides` handling is name-based, not a complete implementation of Debian's versioned semantics.
-
-Packages run with the permissions of the user who launches them. The Store and profiles are not a security sandbox.
-
-### Commands and links
-
-Run `snowman --help` or `snowman help GROUP` for the full command list.
-
-- `env` — `install`, `remove`, `list`, `search`, `shellenv`, `info`, `show`, `files`, `owns`, `why`, `rdepends`, `freeze`, `unfreeze`, `frozen`, `update`
-- `channel` — `install`, `remove`, `list`, `fetch`
-- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `show`, `rollback`, `prune [--gc]`, `update`
-- `store gc`, `system doctor|clean|self-update`, top-level `help`, `version`, `doctor`, `clean`, `self-update`, `shellenv`, `completion`
-
-Full-word top-level shortcuts for `env` actions are accepted too (e.g. `snowman install termux#neofetch#latest` is the same as `snowman env install ...`). Since v1.3.12 there are **no one/two-letter aliases** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` were removed) — only full action words work.
-
-**Deprecated (removal in the next major version):** the top-level `env` shortcuts (`install`, `remove`, `list`, …), bare `doctor`/`clean`/`self-update`/`shellenv`, and the duplicates `env show`/`env rdepends` still work but print a deprecation warning naming the canonical grouped form (`env install`, `system doctor`, `env info`, …) — please switch scripts to the grouped forms; the deprecated forms will be removed in the next major version.
-
-Shell completions are available with `snowman completion bash|zsh|fish`. Supported read-only queries also accept `--json`.
-
-**What's new in v1.6.0:** env commands operate on the physical store — `env remove` deletes artifacts for real, `env files/owns/why` see store-wide packages, `env update` updates everywhere (all referencing profiles + store-only artifacts, old artifacts physically removed), and freeze is now a global pin (`env freeze` pins without removing from profiles; update skips frozen). Details in the v1.6.0 release notes.
+### Links
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Releases](https://github.com/oversonv/snowman/releases)
+- [snowpkg channel](https://github.com/oversonv/snowpkg)
 - [Issues](https://github.com/oversonv/snowman/issues)
 - [MIT License](LICENSE)
 
@@ -140,18 +146,6 @@ Shell completions are available with `snowman completion bash|zsh|fish`. Support
 
 <a id="русский"></a>
 ## 🇷🇺 Русский
-
-Snowman устанавливает Debian-пакеты `.deb` в собственное хранилище Store, не регистрируя их в базе системного пакетного менеджера. Пакеты можно разделять по профилям, а команды активного профиля становятся доступны через `PATH`.
-
-### Зачем нужен Snowman?
-
-- **Профили:** отдельные наборы пакетов для разных задач.
-- **Откат:** восстановление сохранённого состояния профиля без повторного скачивания пакетов, пока нужные файлы остаются в Store.
-- **Проверка репозиториев:** проверка подписанных APT-метаданных и SHA-256 через `gpgv`.
-- **Восстановление операций:** журналирование изменений для восстановления после прерванных транзакций.
-- **Интеграция с Bionic:** публикация команд в `$PREFIX/bin` и чтение списка системных пакетов для разрешения зависимостей.
-
-Snowman работает рядом с системным пакетным менеджером и не устанавливает, не удаляет и не обновляет системные пакеты.
 
 ### Установка
 
@@ -163,23 +157,21 @@ Snowman работает рядом с системным пакетным ме�
 | `snowman-linux-arm64` | Linux ARM64 |
 | `snowman-android-arm64` | Android / Bionic ARM64 |
 
-Установка:
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-Установщику нужен `curl` или `wget`; он сверяет скачанный бинарник с `SHA256SUMS` релиза перед установкой.
-
-Для проверки подписей APT нужен `gpgv`; для XZ-сжатых индексов и архивов пакетов — `xz`. В Bionic:
-
-```sh
-pkg install gpgv xz
-```
+Нужны `curl` или `wget`, `gpgv`, `xz` и `zstd` по необходимости. В Bionic: `pkg install gpgv xz zstd`. Установщик сверяет скачанное с `SHA256SUMS` релиза.
 
 ### Быстрый старт
 
-**Android/Termux** — канал `termux` (`https://packages-cf.termux.dev/apt/termux-main`, дистрибутив `stable`, компонент `main`, ключ `$PREFIX/share/termux-keyring`) настроен по умолчанию:
+Каналы по умолчанию:
+
+| Канал | Источник | Формат |
+|---|---|---|
+| `termux` | `packages-cf.termux.dev` (Android) | `.deb` / APT |
+| `debian` | `deb.debian.org` (Linux) | `.deb` / APT |
+| `snowpkg` | `oversonv.github.io/snowpkg` | `.spkg` / подписанный `index.json` |
 
 ```sh
 snowman env search neofetch
@@ -188,71 +180,90 @@ snowman env list
 snowman system self-update
 ```
 
-**Linux** — канал `debian` (`https://deb.debian.org/debian`, дистрибутив `stable`, компонент `main`, ключ `/usr/share/keyrings/debian-archive-keyring.gpg`) настроен по умолчанию:
+Добавление репозитория (имя — из последнего сегмента URL):
 
 ```sh
-snowman env search <package>
-snowman env install debian#<package>#latest
+snowman channel install --keyring "$HOME/.config/keys/archive.gpg" https://packages.example.org/apt/stable
+snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.org/snowpkg/
 ```
 
-Чтобы использовать другой APT-репозиторий, сначала добавьте его с доверенным ключом:
+### Команды
 
-```sh
-snowman channel install --keyring "$HOME/.config/keys/archive.gpg" \\
-  https://packages.example.org/apt/stable
-snowman env install stable#tool#1.2.3
-```
+`env` — пакеты (префикс `env` необязателен: `snowman install ...` тоже работает):
 
-Замените демонстрационные URL, ключ и имя пакета реальными данными доверенного репозитория. Имя канала определяется по последнему компоненту пути URL (`stable` в примере).
+| Команда | Описание |
+|---|---|
+| `install <repo>#<pkg>#<ver\|latest>` | Установить пакет |
+| `remove <pkg>#<ver\|latest>` | Удалить пакет (физически, если не используется) |
+| `list` | Все пакеты, физически лежащие в store |
+| `search [--installed] [query...]` | Поиск по каналам |
+| `info`, `show <repo>#<pkg>#<ver>` | Информация о пакете |
+| `files <pkg>#<ver>` | Файлы установленного пакета |
+| `owns <command\|path>` | Найти пакет-владельца команды или файла |
+| `why`, `rdepends <pkg>#<ver>` | Обратные зависимости |
+| `update <repo>#<pkg\|all>#latest` | Обновить в store (все профили; замороженные пропускаются) |
+| `freeze` / `unfreeze <pkg>#<ver>` | Глобально запнуть / снять пин версии (из профилей не удаляет) |
+| `frozen` | Список замороженных пакетов |
+| `shellenv <bash\|zsh\|fish>` | Env активации: `eval "$(snowman shellenv bash)"` |
 
-### Профили
+`channel` — репозитории:
 
-Профиль хранит явно запрошенные пакеты и разрешённые для них зависимости. Профили используют общее хранилище Store, но имеют независимые наборы пакетов.
+| Команда | Описание |
+|---|---|
+| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Добавить канал |
+| `remove <name>...` | Удалить каналы |
+| `list` | Список каналов |
+| `fetch [name\|all]` | Проверить доступность каналов |
+
+`profiles` — окружения с поколениями и откатом:
+
+| Команда | Описание |
+|---|---|
+| `list` | Список профилей |
+| `install <name>` | Создать профиль |
+| `default <name>` | Профиль по умолчанию |
+| `remove <name>...` | Удалить профили |
+| `use`, `switch <name>` | Переключить активный профиль (без обновления) |
+| `generations <name>` | Список поколений профиля |
+| `show <name> [generation]` | Показать профиль или поколение |
+| `rollback <name> [generation]` | Откатить на поколение |
+| `prune <name> <keep> [--gc]` | Удалить старые поколения (опционально с чисткой) |
+| `update [name]` | Привести профиль к закреплённым версиям |
+
+`system` / `store` / верхний уровень:
+
+| Команда | Описание |
+|---|---|
+| `system doctor` / `doctor` | Проверка здоровья |
+| `system clean` / `clean` | Чистка store, кэшей и staging |
+| `system self-update [--check]` / `self-update` | Поставить последнюю версию |
+| `store gc` | Удалить неиспользуемые артефакты и кэши |
+| `help [group]`, `version` | Справка и версия |
+| `completion <bash\|zsh\|fish>` | Автодополнение shell |
+
+Общие флаги: `--json`, `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`.
+
+### Профили и store
+
+Профиль — явный набор пакетов с разрешёнными зависимостями; профили делят один Store. Поколения — снимки для отката; `prune` удаляет старые, `store gc` освобождает место.
 
 ```sh
 snowman profiles install work
 snowman --profile work env install termux#eza#latest
-snowman profiles use work
-snowman profiles generations work
-snowman profiles show work
 snowman profiles rollback work 2
 ```
 
-`profiles use` переключает профиль без обновления пакетов. `profiles default` меняет профиль по умолчанию, но не активный профиль. `env update` обновляет пакет везде в store (все профили, которые на него ссылаются, и store-only артефакты; замороженные пакеты пропускаются с явной пометкой), а `profiles update` приводит профиль в соответствие с уже закреплёнными версиями. `env freeze` пинит версию пакета глобально, не удаляя его из профилей; `env frozen` показывает все замороженные пакеты.
+### Форматы и безопасность
 
-Удалить старую историю поколений и освободить место от неиспользуемых файлов Store можно так:
+- **`.deb`** — подписанные APT-метаданные (`gpgv`), загрузки с проверкой SHA-256.
+- **`.spkg`** — SPKG/2 (zstd tar: `package.toml`, `checksums.sha256`, `payload/`, `maintainer/`), конвертируется в тот же внутренний артефакт. Спека и переупаковщик: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- Maintainer-скрипты записываются и **никогда не исполняются** (декларативная установка, как `nix profile install`). Пакеты, зависящие от побочных эффектов скриптов (пользователи, alternatives, кэши), могут работать не полностью. Это не полноценная замена `dpkg`: нет conffiles и полной Multi-Arch.
+- Пакеты запускаются с правами пользователя. Store — не песочница.
 
-```sh
-snowman profiles prune work 5
-snowman store gc
-```
-
-`snowman profiles prune work 5 --gc` удаляет старые поколения и затем выполняет ту же сборку мусора Store, что и `store gc`.
-
-### Совместимость и безопасность
-
-Snowman — **не полноценная замена `dpkg`**. Он поддерживает распространённые поля метаданных Debian и файлы пакетов, в том числе пакеты с maintainer scripts и triggers. Как и `nix profile install`, установка декларативна: Snowman никогда не исполняет maintainer-скрипты (`preinst`, `postinst`, `prerm`, `postrm`) — он только распаковывает артефакт в content-addressed store и переключает ссылки профиля. Объявленные maintainer-скрипты лишь записываются в метаданные пакета и извлекаются в store для прозрачности, поэтому пакеты, полагающиеся на maintainer-скрипты для функциональности (создание пользователей, регистрация alternatives, сборка кэшей), могут работать не полностью. Полная совместимость с поведением `dpkg`, управление conffiles и полная поддержка Multi-Arch не реализованы. Обработка виртуальных пакетов через `Provides` ограничена именами и не реализует полностью версионную семантику Debian.
-
-Пакеты запускаются с правами пользователя, который их запускает. Store и профили не являются песочницей.
-
-### Команды и ссылки
-
-Полный список команд: `snowman --help` или `snowman help GROUP`.
-
-- `env` — `install`, `remove`, `list`, `search`, `shellenv`, `info`, `show`, `files`, `owns`, `why`, `rdepends`, `freeze`, `unfreeze`, `frozen`, `update`
-- `channel` — `install`, `remove`, `list`, `fetch`
-- `profiles` — `list`, `install`, `default`, `remove`, `use`, `switch`, `generations`, `show`, `rollback`, `prune [--gc]`, `update`
-- `store gc`, `system doctor|clean|self-update`, верхний уровень: `help`, `version`, `doctor`, `clean`, `self-update`, `shellenv`, `completion`
-
-Работают и полнословные сокращения верхнего уровня для действий `env` (например, `snowman install termux#neofetch#latest` — то же, что `snowman env install ...`). С версии 1.3.12 **одно- и двухбуквенных алиасов нет** (`i`, `r`, `u`, `l`, `s`, `f`, `uf`, `lf` удалены) — принимаются только полные слова действий.
-
-**Устарело (удаление в следующей мажорной версии):** сокращения верхнего уровня для `env` (`install`, `remove`, `list`, …), голые `doctor`/`clean`/`self-update`/`shellenv` и дубли `env show`/`env rdepends` по-прежнему работают, но печатают предупреждение об устаревании с канонической групповой формой (`env install`, `system doctor`, `env info`, …) — перенесите скрипты на групповые формы; устаревшие формы будут удалены в следующей мажорной версии.
-
-Генерация автодополнения: `snowman completion bash|zsh|fish`. Поддерживаемые read-only запросы также принимают `--json`.
-
-**Что нового в 1.6.0:** env-команды работают по физическому store — `env remove` удаляет артефакты по-настоящему, `env files/owns/why` видят пакеты всего store, `env update` обновляет везде (все профили + store-only, старые артефакты физически удаляются), а freeze стал глобальным пином (`env freeze` пинит пакет, не удаляя его из профилей; update пропускает замороженное). Подробности — в release notes v1.6.0.
+### Ссылки
 
 - [Архитектура](docs/ARCHITECTURE.md)
 - [Релизы](https://github.com/oversonv/snowman/releases)
+- [Канал snowpkg](https://github.com/oversonv/snowpkg)
 - [Проблемы и предложения](https://github.com/oversonv/snowman/issues)
 - [Лицензия MIT](LICENSE)
