@@ -54,21 +54,67 @@ fi
 command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required"
 command -v awk >/dev/null 2>&1 || fail "awk is required"
 
-download() {
+# One download attempt. Retries/timeouts (PERF-13): mobile connections
+# here repeatedly abort mid-transfer, so a single attempt failing must
+# not fail the install. curl gets native bounds safe on any curl >= 7.x:
+# --connect-timeout 15 caps a dead connect, --max-time 600 caps one
+# attempt (ample for the multi-MB binary even on a slow link, unlike a
+# short cap that would kill legitimate slow transfers), and
+# --speed-time/--speed-limit abort a stalled transfer (<1 KiB/s averaged
+# over 30s) instead of hanging until --max-time. --retry covers curl's
+# own transient errors; the shell loop in download() below is the
+# portable outer retry that also covers wget.
+# Resume (curl -C -) is deliberately not used: the GitHub asset CDN has
+# refused range requests (curl error 33) on this network, so resuming
+# can turn a recoverable failure into a hard one. Each attempt starts
+# fresh and the SHA256SUMS check below remains the integrity gate.
+download_once() {
 	if command -v curl >/dev/null 2>&1; then
 		# https-only, including across redirects (SEC-05), so a redirect
 		# can never downgrade the binary/checksum download to plaintext.
-		curl --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$2" || return 1
+		curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 600 --speed-time 30 --speed-limit 1024 "$1" -o "$2" || return 1
 	else
-		# busybox/GNU wget has no portable equivalent flag; the URL is
-		# https and $VERSION is validated below. Keep this path unchanged.
-		wget -q "$1" -O "$2" || return 1
+		# busybox/GNU wget has no portable -t/-T equivalent (BusyBox
+		# support varies by build), so do not rely on wget flags: the
+		# shell loop retries the whole download, and timeout(1) — when
+		# present (coreutils/BusyBox) — bounds each attempt the same
+		# way curl's --max-time does. The URL is https and $VERSION is
+		# validated below.
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 600 wget -q "$1" -O "$2" || return 1
+		else
+			wget -q "$1" -O "$2" || return 1
+		fi
 	fi
+}
+
+download() {
+	# 4 attempts with 1s/2s/4s backoff (7s total): enough to ride out
+	# the repeated mid-transfer aborts seen on flaky mobile networks
+	# without making a genuinely dead network wait minutes. The
+	# partial file is discarded before each attempt, and callers only
+	# install from $TMP_DIR after checksum verification, so a failed
+	# download never touches the destination.
+	attempt=1
+	delay=1
+	while [ "$attempt" -le 4 ]; do
+		rm -f "$2"
+		if download_once "$1" "$2"; then
+			return 0
+		fi
+		[ "$attempt" -eq 4 ] && break
+		sleep "$delay"
+		delay=$((delay * 2))
+		attempt=$((attempt + 1))
+	done
+	return 1
 }
 
 resolve_latest_version() {
 	if command -v curl >/dev/null 2>&1; then
-		FINAL=$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest" 2>/dev/null || true)
+		# Bounded probe (PERF-13): headers-only, so 30s max-time is ample
+		# and --retry rides out a transient failure of the redirect.
+		FINAL=$(curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest" 2>/dev/null || true)
 		case "$FINAL" in
 			*/releases/tag/*) printf '%s\n' "${FINAL##*/tag/}"; return 0 ;;
 		esac
@@ -115,6 +161,10 @@ TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/snowman-install.XXXXXXXX") || fail "cannot 
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
 printf 'Installing snowman %s\n' "$VERSION"
+# Sequential by design (PERF-13): the binary dominates transfer time;
+# SHA256SUMS is three lines (~300B), so fetching it in parallel via
+# POSIX background jobs would save milliseconds while complicating
+# error handling (wait status per job) for no real gain.
 download "https://github.com/$REPOSITORY/releases/download/$VERSION/$TARGET" "$TMP_DIR/$TARGET" || fail "download failed: $TARGET $VERSION"
 download "https://github.com/$REPOSITORY/releases/download/$VERSION/SHA256SUMS" "$TMP_DIR/SHA256SUMS" || fail "checksum download failed"
 # INT-14 residual: release.yml generates SHA256SUMS via `sha256sum` on
