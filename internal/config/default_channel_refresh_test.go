@@ -38,10 +38,12 @@ func findChannel(t *testing.T, channels []domain.Channel, name string) (domain.C
 	return domain.Channel{}, -1
 }
 
-// Relocation heal: a stale snowpkg entry with the old URL and a custom
-// keyring is replaced field-for-field by the current default, in place.
+// Relocation heal + rename-in-place: a legacy "snowpkg" entry with a
+// custom URL and a custom keyring is claimed by the "spkg" default —
+// renamed in place (position preserved) and replaced field-for-field by
+// the current default.
 func TestDefaultChannelRefreshHealsStaleSnowpkg(t *testing.T) {
-	def := defaultSnowpkgChannel(t)
+	def := defaultSpkgChannel(t)
 	want := domain.DefaultChannel(def)
 	paths := matrixPaths(t, true)
 	stale := domain.Channel{
@@ -64,12 +66,15 @@ func TestDefaultChannelRefreshHealsStaleSnowpkg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, idx := findChannel(t, channels, "snowpkg")
+	got, idx := findChannel(t, channels, "spkg")
 	if idx != 0 {
-		t.Fatalf("refreshed snowpkg should keep its position 0, got index %d in %+v", idx, channels)
+		t.Fatalf("renamed spkg should keep its position 0, got index %d in %+v", idx, channels)
 	}
 	if got != want {
-		t.Fatalf("stale snowpkg not healed to default:\n got %+v\nwant %+v", got, want)
+		t.Fatalf("stale legacy entry not renamed and healed to default:\n got %+v\nwant %+v", got, want)
+	}
+	if channels[1] != mine {
+		t.Fatalf("non-default channel altered: %+v", channels)
 	}
 }
 
@@ -83,13 +88,13 @@ func TestDefaultChannelRefreshOverwritesCustomizedDefaultName(t *testing.T) {
 	}
 	var target domain.Channel
 	for _, ch := range defaults {
-		if !strings.EqualFold(ch.Name, "snowpkg") {
+		if !strings.EqualFold(ch.Name, "spkg") {
 			target = ch
 			break
 		}
 	}
 	if target.Name == "" {
-		t.Skip("platform has no non-snowpkg default channel")
+		t.Skip("platform has no non-spkg default channel")
 	}
 	want := domain.DefaultChannel(target)
 	paths := matrixPaths(t, true)
@@ -118,7 +123,7 @@ func TestDefaultChannelRefreshOverwritesCustomizedDefaultName(t *testing.T) {
 // fields survive byte-for-byte (struct equality after load+normalize,
 // which its already-normalized fields satisfy) and order is preserved.
 func TestDefaultChannelRefreshLeavesNonDefaultUntouched(t *testing.T) {
-	_ = defaultSnowpkgChannel(t)
+	_ = defaultSpkgChannel(t)
 	paths := matrixPaths(t, true)
 	mine := domain.Channel{
 		Name: "mine", URL: "https://mine.example/repo", Format: "apt",
@@ -170,10 +175,11 @@ func TestDefaultChannelRefreshAppendsAllAbsentDefaults(t *testing.T) {
 	}
 }
 
-// Idempotence: first writable pass heals and persists; the second pass
-// reports defaultsChanged=false and leaves file bytes unchanged.
+// Idempotence: first writable pass heals (here: renames the legacy
+// "snowpkg" entry to "spkg") and persists; the second pass reports
+// defaultsChanged=false and leaves file bytes unchanged.
 func TestDefaultChannelRefreshIdempotent(t *testing.T) {
-	def := defaultSnowpkgChannel(t)
+	def := defaultSpkgChannel(t)
 	_ = def
 	paths := matrixPaths(t, true)
 	stale := domain.Channel{
@@ -220,7 +226,7 @@ func TestDefaultChannelRefreshIdempotent(t *testing.T) {
 // Read-only (dry-run) loads show the refreshed default in memory only
 // and never write channels.json.
 func TestDefaultChannelRefreshReadOnlyInMemoryOnly(t *testing.T) {
-	def := defaultSnowpkgChannel(t)
+	def := defaultSpkgChannel(t)
 	want := domain.DefaultChannel(def)
 	paths := matrixPaths(t, true)
 	stale := domain.Channel{
@@ -239,9 +245,9 @@ func TestDefaultChannelRefreshReadOnlyInMemoryOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read-only load: %v", err)
 	}
-	got, _ := findChannel(t, loaded.Channels, "snowpkg")
+	got, _ := findChannel(t, loaded.Channels, "spkg")
 	if got != want {
-		t.Fatalf("read-only in-memory snowpkg = %+v, want refreshed default %+v", got, want)
+		t.Fatalf("read-only in-memory renamed spkg = %+v, want refreshed default %+v", got, want)
 	}
 	after, err := os.ReadFile(paths.Channels)
 	if err != nil {
@@ -254,9 +260,11 @@ func TestDefaultChannelRefreshReadOnlyInMemoryOnly(t *testing.T) {
 
 // Duplicate same-name entries: refresh replaces the first folded match
 // only; dropping of the exact-name duplicate remains NormalizeSettings'
-// existing behavior (first wins, with its warning).
+// existing behavior (first wins, with its warning). The surviving
+// legacy "snowpkg" entry is then renamed to "spkg" by the default's
+// predecessor mapping.
 func TestDefaultChannelRefreshDuplicateSameName(t *testing.T) {
-	def := defaultSnowpkgChannel(t)
+	def := defaultSpkgChannel(t)
 	want := domain.DefaultChannel(def)
 	paths := matrixPaths(t, true)
 	first := domain.Channel{
@@ -281,16 +289,16 @@ func TestDefaultChannelRefreshDuplicateSameName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read-only load: %v", err)
 	}
-	if n := countSnowpkgChannels(loaded.Channels); n != 1 {
-		t.Fatalf("duplicate snowpkg entries should dedupe to one, got %d in %+v", n, loaded.Channels)
+	if n := countSpkgChannels(loaded.Channels); n != 1 {
+		t.Fatalf("duplicate snowpkg entries should dedupe and rename to one spkg, got %d in %+v", n, loaded.Channels)
 	}
-	got, _ := findChannel(t, loaded.Channels, "snowpkg")
+	got, _ := findChannel(t, loaded.Channels, "spkg")
 	if got != want {
-		t.Fatalf("surviving snowpkg = %+v, want refreshed default %+v", got, want)
+		t.Fatalf("surviving spkg = %+v, want refreshed default %+v", got, want)
 	}
 	// refreshDefaultByName is exercised here to keep the helper honest
 	// for GOOS-independent expectations in future tests.
-	if w := refreshDefaultByName(t, "snowpkg"); w != want {
+	if w := refreshDefaultByName(t, "spkg"); w != want {
 		t.Fatalf("helper mismatch: %+v vs %+v", w, want)
 	}
 }

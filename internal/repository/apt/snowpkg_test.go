@@ -85,8 +85,36 @@ func TestLoadSnowpkgIndexFiltersArchitectureAndSetsFormat(t *testing.T) {
 	if _, ok := viaDispatch.Packages["foo"]; !ok {
 		t.Fatal("dispatch load missing foo")
 	}
-	if !IsSnowpkgChannel(channel) || !IsSnowpkgChannel(domain.Channel{Name: "SnowPkg"}) || IsSnowpkgChannel(domain.Channel{Name: "termux"}) {
+	if !IsSnowpkgChannel(channel) || !IsSnowpkgChannel(domain.Channel{Name: "SnowPkg"}) ||
+		!IsSnowpkgChannel(domain.Channel{Name: "spkg"}) ||
+		IsSnowpkgChannel(domain.Channel{Name: "termux"}) {
 		t.Fatal("IsSnowpkgChannel classification wrong")
+	}
+}
+
+// The renamed default channel "spkg" (even without Format set) must
+// dispatch to the snowpkg loader, and its keyring env resolution must
+// fall back to the legacy SNOWMAN_KEYRING_SNOWPKG override when
+// SNOWMAN_KEYRING_SPKG is unset — existing users' env keeps working.
+func TestSpkgChannelDispatchAndLegacyKeyringEnvFallback(t *testing.T) {
+	// snowpkgTestServer sets SNOWMAN_KEYRING_SNOWPKG=aptTestKeyring.
+	server := snowpkgTestServer(t, []snowpkgEntry{snowpkgEntryFor(platform.GOARCH)}, false)
+	t.Setenv("SNOWMAN_KEYRING_SPKG", "")
+	channel := domain.Channel{Name: "spkg", URL: server.URL, Format: "spkg"}
+	if got := ChannelKeyringPath(channel); got != aptTestKeyring {
+		t.Fatalf("ChannelKeyringPath(spkg) with only legacy env = %q, want %q", got, aptTestKeyring)
+	}
+	nameOnly := domain.Channel{Name: "spkg", URL: server.URL}
+	if !IsSnowpkgChannel(nameOnly) {
+		t.Fatal("name-only spkg channel must classify as snowpkg format")
+	}
+	if _, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{}); err != nil {
+		t.Fatalf("LoadRepositoryIndex spkg dispatch: %v", err)
+	}
+	// The new env name wins when both are set.
+	t.Setenv("SNOWMAN_KEYRING_SPKG", "/new/spkg.gpg")
+	if got := ChannelKeyringPath(channel); got != "/new/spkg.gpg" {
+		t.Fatalf("ChannelKeyringPath(spkg) with both env names = %q, want SNOWMAN_KEYRING_SPKG", got)
 	}
 }
 

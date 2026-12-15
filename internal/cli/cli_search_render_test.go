@@ -12,12 +12,12 @@ func TestRenderSearchResultsGroupedByChannel(t *testing.T) {
 	_, out := captureOutputFile(t, &os.Stdout, func() int {
 		renderSearchResults([]SearchResult{
 			{Channel: "termux", Name: "python", Version: "3.15.2", Description: "drop me"},
-			{Channel: "snowpkg", Name: "iat", Version: "0.1.7"},
+			{Channel: "spkg", Name: "iat", Version: "0.1.7"},
 			{Channel: "termux", Name: "ripgrep", Version: "14.1.0", Installed: true},
 		})
 		return 0
 	})
-	want := "Termux channel:\npython#3.15.2\nripgrep#14.1.0 [installed]\nSnowpkg channel:\niat#0.1.7\n"
+	want := "Termux channel:\npython#3.15.2\nripgrep#14.1.0 [installed]\nSpkg channel:\niat#0.1.7\n"
 	if out != want {
 		t.Fatalf("search listing = %q, want %q", out, want)
 	}

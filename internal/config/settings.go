@@ -110,12 +110,27 @@ func channelForRefreshComparison(channel domain.Channel) domain.Channel {
 	return domain.DefaultChannel(channel)
 }
 
+// defaultChannelPredecessors maps a default channel name to the legacy
+// predecessor name it supersedes (rename-in-place migration: the default
+// channel was renamed "snowpkg" → "spkg"). A predecessor entry counts as
+// the same default channel — but ONLY when no exact-name entry exists:
+// with both present the exact entry is refreshed and the legacy one is
+// left untouched (duplicate same-repo channels are tolerable; the loader
+// serves both).
+var defaultChannelPredecessors = map[string]string{
+	"spkg": "snowpkg",
+}
+
 // refreshDefaultChannels applies the default-channel refresh rule over
 // settingsformat.DefaultSettings().Channels: defaults are authoritative
 // by (case-insensitive, trimmed) name. For each default: absent → append;
 // present → replace that entry in place (same slice position) when any
-// field differs from the default; identical → no-op. Entries whose name
-// matches no default are never deleted or altered, and there is no
+// field differs from the default; identical → no-op. A legacy
+// predecessor entry (see defaultChannelPredecessors) is claimed only
+// when the default's exact name is absent: it is renamed in place (its
+// Name becomes the default's name, position preserved) and overwritten
+// with the default fields. Entries whose name matches no default are
+// never deleted or altered, and there is no
 // tombstone: a removed default channel is re-appended on next load
 // (accepted design, as with the former snowpkg-only append). Only the
 // first folded-name match is replaced; any further duplicates are left
@@ -123,22 +138,39 @@ func channelForRefreshComparison(channel domain.Channel) domain.Channel {
 // wins) rather than inventing new dropping here. The returned bool
 // reports whether any append or overwrite-with-difference happened
 // (defaultsChanged), which callers use as a channels.json write trigger
-// on writable paths.
+// on writable paths. A rename-in-place counts as changed.
 func refreshDefaultChannels(channels []domain.Channel) ([]domain.Channel, bool) {
 	changed := false
 	for _, def := range settingsformat.DefaultSettings().Channels {
-		found := false
+		exact, alias := -1, -1
 		for i := range channels {
-			if strings.EqualFold(strings.TrimSpace(channels[i].Name), def.Name) {
-				found = true
-				if channelForRefreshComparison(channels[i]) != channelForRefreshComparison(def) {
-					channels[i] = def
-					changed = true
+			name := strings.TrimSpace(channels[i].Name)
+			if strings.EqualFold(name, def.Name) {
+				if exact < 0 {
+					exact = i
 				}
-				break
+				continue
+			}
+			if alias < 0 {
+				if pred, ok := defaultChannelPredecessors[def.Name]; ok && strings.EqualFold(name, pred) {
+					alias = i
+				}
 			}
 		}
-		if !found {
+		switch {
+		case exact >= 0:
+			if channelForRefreshComparison(channels[exact]) != channelForRefreshComparison(def) {
+				channels[exact] = def
+				changed = true
+			}
+		case alias >= 0:
+			// Rename-in-place: the legacy predecessor is this default
+			// channel under its old name — claim it (position and any
+			// other channels preserved) and overwrite with the default.
+			// The Name itself always differs, so this counts as changed.
+			channels[alias] = def
+			changed = true
+		default:
 			channels = append(channels, def)
 			changed = true
 		}

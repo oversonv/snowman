@@ -123,7 +123,7 @@ func TestLoadSettingsReadOnlyWarnsDuplicateChannels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read-only load: %v", err)
 	}
-	// SPKG migration may append the default snowpkg channel after "main".
+	// SPKG migration may append the default spkg channel after "main".
 	if len(loaded.Channels) < 1 || loaded.Channels[0].URL != "https://first.example/repo" {
 		t.Fatalf("first channel should win: %#v", loaded.Channels)
 	}
