@@ -320,6 +320,15 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if err := settingsformat.NormalizeSettings(&settings); err != nil {
 		return domain.Settings{}, err
 	}
+	if legacyExists {
+		// LEG-01 sunset: the read-only loader merges legacy settings.toml
+		// in memory but never migrates it, so without this warning the
+		// merge would stay reachable indefinitely and silently. Warn once
+		// per successful load, naming the file; removal is scheduled for
+		// the next major version. The writable path needs no warning: it
+		// migrates and archives the file (see EnsureConfiguration).
+		reportWarning(fmt.Sprintf("deprecated legacy settings file %s was merged in memory by this read-only load; legacy settings.toml support will be removed in the next major version — run a writable command to migrate it into profiles/channels.json and archive it", paths.Settings))
+	}
 	return settings, nil
 }
 
