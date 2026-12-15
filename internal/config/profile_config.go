@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -16,7 +17,74 @@ import (
 	pkgversion "github.com/oversonv/snowman/internal/version"
 )
 
+// warningSinkStack holds the sinks installed via SetWarningSink; the
+// top (last) entry receives config-layer warnings instead of the default
+// stderr writer below. The CLI installs its own reportWarning
+// (internal/cli/output.go) for the duration of an invocation so that
+// config-layer warnings have a single renderer in the CLI path. Scope
+// note (QUAL-11 police V3): this is a config-layer claim only -- other
+// layers keep their own direct-stderr warnings by layering/import
+// constraints (apt cache-save warning in repository/apt, settingsformat
+// warnings, apt.go stanza warning) and are not routed through this sink.
+// Embedding callers and tests may install their own sink to capture
+// warnings without swapping the process-global os.Stderr (QUAL-11
+// pocket 1). The default writer is unchanged byte-for-byte for callers
+// that install nothing.
+type warningSinkEntry struct {
+	id   uint64
+	sink func(string)
+}
+
+var (
+	warningSinkMu    sync.Mutex
+	warningSinkStack []warningSinkEntry
+	warningSinkSeq   uint64
+)
+
+// SetWarningSink installs sink as the recipient of config-layer warnings
+// and returns a restore function. A nil sink shadows earlier sinks and
+// selects the default stderr writer until restored.
+//
+// Restore semantics (QUAL-11 police V1): installs form a stack and each
+// restore removes its own entry wherever it sits, so restores are safe
+// out of order and concurrently -- e.g. installs A then B, restoreA()
+// first leaves B current, and restoreB() then returns to the default
+// (A already removed). Restore is also idempotent: calling it more than
+// once is a no-op. The previously unconditional `warningSink = previous`
+// assignment could leak a stale sink after non-LIFO or concurrent
+// restores; removal-by-identity cannot.
+func SetWarningSink(sink func(string)) (restore func()) {
+	warningSinkMu.Lock()
+	warningSinkSeq++
+	id := warningSinkSeq
+	warningSinkStack = append(warningSinkStack, warningSinkEntry{id: id, sink: sink})
+	warningSinkMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			warningSinkMu.Lock()
+			defer warningSinkMu.Unlock()
+			for i, entry := range warningSinkStack {
+				if entry.id == id {
+					warningSinkStack = append(warningSinkStack[:i], warningSinkStack[i+1:]...)
+					return
+				}
+			}
+		})
+	}
+}
+
 func reportWarning(message string) {
+	warningSinkMu.Lock()
+	var sink func(string)
+	if n := len(warningSinkStack); n > 0 {
+		sink = warningSinkStack[n-1].sink
+	}
+	warningSinkMu.Unlock()
+	if sink != nil {
+		sink(message)
+		return
+	}
 	if stderrColorsEnabled() {
 		_, _ = os.Stderr.WriteString("\033[33mwarning\033[0m: " + message + "\n")
 		return

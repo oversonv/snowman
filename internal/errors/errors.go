@@ -1,3 +1,18 @@
+// Package errors provides the typed application-error registry.
+//
+// Convention (QUAL-11): errors that cross a package boundary or reach
+// the user are coded — built with New/Wrap using a code declared below
+// (stable contract; do not rename codes) so the CLI renderer can map
+// them to a stable message, a usage hint, and an exit code. Bare
+// fmt.Errorf errors are for parser/leaf internals only; when one
+// escapes, the renderer preserves its message as internal_error detail
+// (ARCH-08) rather than discarding it. Wrap (never New with
+// err.Error()) at boundaries that have an underlying cause, so
+// errors.Is/As chains survive. Discarding an error with `_ =` is
+// reserved for cleanup in defers (Close/Remove/RemoveAll/flock unlock)
+// where no recovery is possible and the operation has already succeeded
+// or failed on its own terms; durability-bearing writes must return
+// or explicitly surface their errors.
 package errors
 
 import (

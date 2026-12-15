@@ -900,7 +900,10 @@ func SaveRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, ind
 	// cache entry. Such entries are always misses on load (no verification
 	// material); the verified path below omits Packages entirely (PERF-05).
 	packages, _ := json.Marshal(index.Packages)
-	saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
+	// Best-effort seeding helper (tests/legacy callers only): the
+	// production LoadRepositoryIndex path surfaces save failures as a
+	// warning; this legacy writer deliberately stays void.
+	_ = saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
 		ChannelURL: channel.URL,
 		Keyring:    ChannelKeyringPath(channel),
 		FetchedAt:  time.Now().UTC(),
@@ -909,9 +912,9 @@ func SaveRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, ind
 	})
 }
 
-func saveVerifiedRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, index domain.RepositoryIndex, material *verifiedIndexMaterial) {
+func saveVerifiedRepositoryIndexToDiskCache(cacheDir string, channel domain.Channel, index domain.RepositoryIndex, material *verifiedIndexMaterial) error {
 	if material == nil {
-		return
+		return nil
 	}
 	// PERF-05: Packages is deliberately omitted. Verified hits re-parse
 	// IndexFiles after re-verification, so writing the parsed map as JSON
@@ -922,7 +925,7 @@ func saveVerifiedRepositoryIndexToDiskCache(cacheDir string, channel domain.Chan
 	// IndexFiles; only pre-SEC-02 binaries (which trusted Packages and
 	// cannot verify v2 material) would see an empty index on downgrade,
 	// within the 15-minute TTL of a disposable cache.
-	saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
+	return saveCachedRepositoryIndex(cacheDir, channel, cachedRepositoryIndex{
 		ChannelURL:       channel.URL,
 		Keyring:          ChannelKeyringPath(channel),
 		FetchedAt:        time.Now().UTC(),
@@ -934,20 +937,29 @@ func saveVerifiedRepositoryIndexToDiskCache(cacheDir string, channel domain.Chan
 	})
 }
 
-func saveCachedRepositoryIndex(cacheDir string, channel domain.Channel, cached cachedRepositoryIndex) {
+// saveCachedRepositoryIndex persists cached to the disk cache and reports
+// every failure to its caller (QUAL-11: previously the Chmod and the
+// AtomicWriteFile errors were discarded with `_ =`, so a cache that
+// could never be written failed invisibly on every fetch). Callers in
+// the fetch path treat the cache as best-effort — a disposable,
+// TTL-bound optimization over an already-successful fetch — so they
+// warn instead of failing the operation.
+func saveCachedRepositoryIndex(cacheDir string, channel domain.Channel, cached cachedRepositoryIndex) error {
 	if cacheDir == "" {
-		return
+		return nil
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return
+		return err
 	}
 	// Tighten a pre-existing cache dir (legacy caches were created 0755).
-	_ = os.Chmod(cacheDir, 0o700)
+	if err := os.Chmod(cacheDir, 0o700); err != nil {
+		return err
+	}
 	payload, err := json.Marshal(cached)
 	if err != nil {
-		return
+		return err
 	}
-	_ = platform.AtomicWriteFile(repositoryDiskCachePath(cacheDir, channel), payload, 0o600)
+	return platform.AtomicWriteFile(repositoryDiskCachePath(cacheDir, channel), payload, 0o600)
 }
 
 // LoadRepositoryIndex loads a repository index, consulting and updating the disk cache per opts.
@@ -962,7 +974,19 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 		return domain.RepositoryIndex{}, err
 	}
 	if opts.CacheDir != "" && !opts.DryRun {
-		saveVerifiedRepositoryIndexToDiskCache(opts.CacheDir, channel, index, material)
+		// Best-effort cache (QUAL-11): the fetch already succeeded, so
+		// a cache-write failure warns on stderr but never fails the
+		// operation or changes its result.
+		// Scope note (QUAL-11 police V3): this bare stderr write is
+		// intentionally local to the apt layer -- it bypasses NO_COLOR
+		// and --json conventions like the pre-existing stanza warning
+		// in apt.go. The config-layer warning sink cannot be reused
+		// here without inverting layering (repository -> config);
+		// apt must not import cli (cycle). The "single renderer"
+		// claim in internal/config applies to the config layer only.
+		if err := saveVerifiedRepositoryIndexToDiskCache(opts.CacheDir, channel, index, material); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save repository cache for %s: %v\n", channel.Name, err)
+		}
 	}
 	return index, nil
 }
