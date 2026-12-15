@@ -67,6 +67,9 @@ func formatUsage(colored bool) string {
 		{name: "shellenv", args: "<bash|zsh|fish>", desc: "deprecated alias for env shellenv"},
 		{name: "completion", args: "<bash|zsh|fish>"},
 	}
+	// Top-level env shortcuts (install, search, ...) are ordinary
+	// commands: list them inline in Commands, no separate Aliases block.
+	commands = append(commands, cliAliasUsageEntries()...)
 	for _, definition := range cliCommandDefinitions {
 		commands = append(commands, usageEntry{name: definition.Name, args: definition.Args, desc: deprecatedCommandNote(definition.Name)})
 	}
@@ -74,14 +77,6 @@ func formatUsage(colored bool) string {
 	b.WriteByte('\n')
 	for _, entry := range commands {
 		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 0, colored))
-	}
-	b.WriteByte('\n')
-
-	aliases := cliAliasUsageEntries()
-	b.WriteString(styleUsage("Aliases:", colorUsageHeading, colored))
-	b.WriteByte('\n')
-	for _, entry := range aliases {
-		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 34, colored))
 	}
 	b.WriteByte('\n')
 

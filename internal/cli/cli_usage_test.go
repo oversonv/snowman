@@ -130,9 +130,8 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"  profiles use <name>",
 		"  profiles show <name> [generation-number|id]",
 		"  store gc",
-		"Aliases:",
 		"  install <repo>#<package>#<version>...",
-		"alias for env install",
+		"  search [--installed] [query...]",
 		"Options:",
 		"  --profile NAME  target an environment profile",
 		"Flags:",
@@ -141,6 +140,14 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("plain usage missing %q", want)
+		}
+	}
+
+	// Top-level shortcuts are ordinary commands: no Aliases block and
+	// no "deprecated alias" labelling for them in help.
+	for _, unwanted := range []string{"Aliases:", "deprecated alias for env install", "deprecated alias for env search"} {
+		if strings.Contains(plain, unwanted) {
+			t.Errorf("plain usage must not contain %q", unwanted)
 		}
 	}
 

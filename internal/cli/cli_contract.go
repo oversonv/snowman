@@ -4,29 +4,29 @@ package cli
 // argument cardinality, option support, help and shell completion.
 
 type cliAliasDefinition struct {
-	Display     string
-	Words       []string
-	Args        string
-	Description string
-	Group       string
-	Action      string
+	Display string
+	Words   []string
+	Args    string
+	Group   string
+	Action  string
 }
 
-// cliAliasDefinitions is the single source for top-level env shortcuts,
-// their help text, and their completion entries.
+// cliAliasDefinitions is the single source for top-level env commands
+// (shortcuts), their help entries, and their completion entries. They are
+// ordinary top-level commands in help, not a separate Aliases section.
 var cliAliasDefinitions = []cliAliasDefinition{
-	{Display: "install", Words: []string{"install"}, Args: "<repo>#<package>#<version>...", Description: "deprecated alias for env install", Group: "env", Action: "install"},
-	{Display: "remove", Words: []string{"remove"}, Args: "<package>#<version|latest>...", Description: "deprecated alias for env remove", Group: "env", Action: "remove"},
-	{Display: "update", Words: []string{"update"}, Args: "<repo>#<package|all>#latest", Description: "deprecated alias for env update", Group: "env", Action: "update"},
-	{Display: "list", Words: []string{"list"}, Description: "deprecated alias for env list", Group: "env", Action: "list"},
-	{Display: "search", Words: []string{"search"}, Args: "[--installed] [query...]", Description: "deprecated alias for env search", Group: "env", Action: "search"},
-	{Display: "info, show", Words: []string{"info", "show"}, Args: "<repo>#<package>#<version>", Description: "deprecated alias for env info", Group: "env", Action: "info"},
-	{Display: "files", Words: []string{"files"}, Args: "<package>#<version>", Description: "deprecated alias for env files", Group: "env", Action: "files"},
-	{Display: "owns", Words: []string{"owns"}, Args: "<command|path>", Description: "deprecated alias for env owns", Group: "env", Action: "owns"},
-	{Display: "why, rdepends", Words: []string{"why", "rdepends"}, Args: "<package>#<version>", Description: "deprecated alias for env why", Group: "env", Action: "why"},
-	{Display: "freeze", Words: []string{"freeze"}, Args: "<package>#<version>", Description: "deprecated alias for env freeze", Group: "env", Action: "freeze"},
-	{Display: "unfreeze", Words: []string{"unfreeze"}, Args: "<package>#<version>", Description: "deprecated alias for env unfreeze", Group: "env", Action: "unfreeze"},
-	{Display: "frozen", Words: []string{"frozen"}, Description: "deprecated alias for env frozen", Group: "env", Action: "frozen"},
+	{Display: "install", Words: []string{"install"}, Args: "<repo>#<package>#<version>...", Group: "env", Action: "install"},
+	{Display: "remove", Words: []string{"remove"}, Args: "<package>#<version|latest>...", Group: "env", Action: "remove"},
+	{Display: "update", Words: []string{"update"}, Args: "<repo>#<package|all>#latest", Group: "env", Action: "update"},
+	{Display: "list", Words: []string{"list"}, Group: "env", Action: "list"},
+	{Display: "search", Words: []string{"search"}, Args: "[--installed] [query...]", Group: "env", Action: "search"},
+	{Display: "info, show", Words: []string{"info", "show"}, Args: "<repo>#<package>#<version>", Group: "env", Action: "info"},
+	{Display: "files", Words: []string{"files"}, Args: "<package>#<version>", Group: "env", Action: "files"},
+	{Display: "owns", Words: []string{"owns"}, Args: "<command|path>", Group: "env", Action: "owns"},
+	{Display: "why, rdepends", Words: []string{"why", "rdepends"}, Args: "<package>#<version>", Group: "env", Action: "why"},
+	{Display: "freeze", Words: []string{"freeze"}, Args: "<package>#<version>", Group: "env", Action: "freeze"},
+	{Display: "unfreeze", Words: []string{"unfreeze"}, Args: "<package>#<version>", Group: "env", Action: "unfreeze"},
+	{Display: "frozen", Words: []string{"frozen"}, Group: "env", Action: "frozen"},
 }
 
 type cliCommandDefinition struct {
@@ -201,7 +201,7 @@ func commandSpecUsageCode(command string) string {
 func cliAliasUsageEntries() []usageEntry {
 	entries := make([]usageEntry, 0, len(cliAliasDefinitions))
 	for _, alias := range cliAliasDefinitions {
-		entries = append(entries, usageEntry{name: alias.Display, args: alias.Args, desc: alias.Description})
+		entries = append(entries, usageEntry{name: alias.Display, args: alias.Args})
 	}
 	return entries
 }
