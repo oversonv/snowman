@@ -273,31 +273,123 @@ func VerifyAPTInReleaseSignature(parent context.Context, inRelease []byte, chann
 	return nil
 }
 
+// extractClearsignedPayload extracts the payload of a clearsigned message
+// (RFC 4880 §7.1) using the same transformations gpg applies when it
+// canonicalises the signed text for hashing, so the parsed bytes are the
+// verified bytes rather than a re-parse of a differently normalised copy
+// (INT-03):
+//
+//   - the BEGIN PGP SIGNED MESSAGE armor line must be at offset 0 (gpgv
+//     tolerates leading garbage, but a strict structure removes any
+//     first-header/second-header ambiguity);
+//   - the header section ends at the first blank line, where a line
+//     containing only spaces/tabs also counts as blank because gpg strips
+//     trailing whitespace before hashing (searching for a literal "\n\n"
+//     instead let a whitespace-only separator line shift the payload start
+//     to a later blank line in the payload);
+//   - payload lines have at most one leading "- " dash-escape removed and
+//     trailing spaces/tabs removed, matching gpg canonicalisation;
+//   - the signature block must be terminated by an END PGP SIGNATURE line
+//     and only whitespace may follow it (gpgv reports VALIDSIG for files
+//     with trailing garbage or a missing END line).
+//
+// Callers always run gpgv verification (with VALIDSIG required, SEC-04)
+// over the exact raw bytes before calling this, on both the fetch and the
+// disk-cache paths.
 func extractClearsignedPayload(raw []byte) ([]byte, error) {
+	const (
+		beginMessage   = "-----BEGIN PGP SIGNED MESSAGE-----"
+		beginSignature = "-----BEGIN PGP SIGNATURE-----"
+		endSignature   = "-----END PGP SIGNATURE-----"
+	)
+	trimTrailingWS := func(line string) string { return strings.TrimRight(line, " \t") }
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	const header = "-----BEGIN PGP SIGNED MESSAGE-----\n"
-	start := strings.Index(text, header)
-	if start < 0 {
-		return nil, fmt.Errorf("missing PGP signed message header")
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || trimTrailingWS(lines[0]) != beginMessage {
+		return nil, fmt.Errorf("missing PGP signed message header at offset 0")
 	}
-	body := text[start+len(header):]
-	blankIdx := strings.Index(body, "\n\n")
-	if blankIdx < 0 {
-		return nil, fmt.Errorf("missing PGP signed message body")
-	}
-	body = body[blankIdx+2:]
-	sigIdx := strings.Index(body, "\n-----BEGIN PGP SIGNATURE-----")
-	if sigIdx < 0 {
-		return nil, fmt.Errorf("missing PGP signature block")
-	}
-	body = body[:sigIdx+1]
-	lines := strings.Split(body, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "- ") {
-			lines[i] = line[2:]
+	// Header section: "Key: value" lines up to the blank separator line.
+	i := 1
+	seenHash := false
+	foundSeparator := false
+	for ; i < len(lines); i++ {
+		line := lines[i]
+		if trimTrailingWS(line) == "" {
+			foundSeparator = true
+			i++
+			break
+		}
+		key, _, ok := strings.Cut(line, ":")
+		if !ok || key == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			return nil, fmt.Errorf("malformed PGP signed message header %q", line)
+		}
+		for _, ch := range key {
+			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return nil, fmt.Errorf("malformed PGP signed message header %q", line)
+			}
+		}
+		if strings.EqualFold(key, "Hash") {
+			if seenHash {
+				return nil, fmt.Errorf("duplicate Hash header in PGP signed message")
+			}
+			seenHash = true
 		}
 	}
-	return []byte(strings.Join(lines, "\n")), nil
+	if !foundSeparator {
+		return nil, fmt.Errorf("missing PGP signed message header separator")
+	}
+	// Payload: lines up to the BEGIN PGP SIGNATURE armor line. A payload
+	// line such as "-----BEGIN PGP SIGNATURE-----" is dash-escaped in the
+	// encoding ("- -----BEGIN ...") and so does not terminate the payload.
+	var payload []string
+	foundSignature := false
+	for ; i < len(lines); i++ {
+		if trimTrailingWS(lines[i]) == beginSignature {
+			foundSignature = true
+			i++
+			break
+		}
+		line := lines[i]
+		if strings.HasPrefix(line, "- ") {
+			line = line[2:]
+		}
+		payload = append(payload, trimTrailingWS(line))
+	}
+	if !foundSignature {
+		return nil, fmt.Errorf("missing PGP signature block")
+	}
+	// Signature armor: header lines, a blank separator line, then base64
+	// data up to the END line. gpgv has already verified this block; here
+	// we only pin its structure so nothing after the payload can be
+	// silently reinterpreted.
+	foundSigSeparator := false
+	foundEnd := false
+	for ; i < len(lines); i++ {
+		line := trimTrailingWS(lines[i])
+		if line == endSignature {
+			foundEnd = true
+			i++
+			break
+		}
+		if line == "" {
+			foundSigSeparator = true
+		}
+	}
+	if !foundEnd {
+		return nil, fmt.Errorf("missing PGP signature end line")
+	}
+	if !foundSigSeparator {
+		return nil, fmt.Errorf("missing PGP signature separator")
+	}
+	for ; i < len(lines); i++ {
+		if trimTrailingWS(lines[i]) != "" {
+			return nil, fmt.Errorf("trailing data after PGP signature")
+		}
+	}
+	if len(payload) == 0 {
+		return []byte{}, nil
+	}
+	return []byte(strings.Join(payload, "\n") + "\n"), nil
 }
 
 // VerifyAPTReleaseSignature verifies the detached Release.gpg signature using gpgv.
