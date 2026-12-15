@@ -15,10 +15,9 @@ import (
 	versionpkg "github.com/oversonv/snowman/internal/version"
 )
 
-// installedPackageJSON re-exposes the computed Frozen flag in JSON output.
-// The InstalledPackage.Frozen field itself is not persisted (json:"-")
-// because frozen state is per-profile and canonical in
-// Database.ProfileFrozen; PackagesForProfile computes it on read.
+// installedPackageJSON re-exposes the frozen flag in JSON output.
+// Frozen state is per-profile and canonical in Database.ProfileFrozen;
+// callers compute it via store.IsPackageFrozen.
 type installedPackageJSON struct {
 	InstalledPackage
 	Frozen bool `json:"frozen"`
@@ -219,14 +218,14 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			pkgs := store.PackagesForProfile(db, targetProfile.ProfileName)
 			items := make([]installedPackageJSON, 0, len(pkgs))
 			for _, pkg := range pkgs {
-				items = append(items, installedPackageJSON{InstalledPackage: pkg, Frozen: pkg.Frozen})
+				items = append(items, installedPackageJSON{InstalledPackage: pkg, Frozen: store.IsPackageFrozen(db, targetProfile.ProfileName, pkg.Name, pkg.Version)})
 			}
 			if err := renderJSONOutput(items); err != nil {
 				return reportError(cliCtx, err)
 			}
 			break
 		}
-		lines := store.ListInstalled(store.DatabaseForProfile(db, targetProfile))
+		lines := store.ListInstalled(db, targetProfile.ProfileName)
 		if len(lines) == 0 {
 			fmt.Printf("%s\n", uvDim("No packages are installed in profile "+strings.TrimSuffix(targetProfile.ProfileName, ".toml")+"."))
 		}
@@ -256,7 +255,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		lines := store.FrozenPackages(store.DatabaseForProfile(db, targetProfile))
+		lines := store.FrozenPackages(db, targetProfile.ProfileName)
 		if options.jsonOutput {
 			if err := renderJSONOutput(lines); err != nil {
 				return reportError(cliCtx, err)

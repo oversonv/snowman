@@ -324,10 +324,23 @@ func DatabaseForProfile(db domain.Database, settings domain.Settings) domain.Dat
 	for id, pkg := range db.Artifacts {
 		artifacts[id] = pkg
 	}
-	return domain.Database{
+	view := domain.Database{
 		Packages:       PackagesForProfile(db, settings.ProfileName),
 		LegacyPackages: map[string]domain.InstalledPackage{}, Artifacts: artifacts,
 	}
+	// Preserve this profile's frozen map (copied) so plan resolution on
+	// the profile-scoped view can consult the canonical source; the view
+	// otherwise drops ProfileFrozen.
+	if frozen, ok := db.ProfileFrozen[settings.ProfileName]; ok {
+		view.ProfileFrozen = map[string]map[string]string{settings.ProfileName: cloneStringMap(frozen)}
+	}
+	return view
+}
+
+// IsPackageFrozen reports whether name==version is frozen in profile,
+// per the canonical db.ProfileFrozen map (the only frozen source).
+func IsPackageFrozen(db domain.Database, profile, name, version string) bool {
+	return versionpkg.Equal(db.ProfileFrozen[profile][versionpkg.NormalizePackageName(name)], version)
 }
 
 func PackagesForProfile(db domain.Database, profile string) map[string]domain.InstalledPackage {
@@ -344,7 +357,6 @@ func PackagesForProfile(db domain.Database, profile string) map[string]domain.In
 		if !exists || versionpkg.NormalizePackageName(pkg.Name) != versionpkg.NormalizePackageName(name) {
 			continue
 		}
-		pkg.Frozen = versionpkg.Equal(db.ProfileFrozen[profile][versionpkg.NormalizePackageName(name)], pkg.Version)
 		packages[versionpkg.NormalizePackageName(name)] = pkg
 	}
 	return packages
@@ -562,9 +574,8 @@ func SetProfileClosure(db *domain.Database, profile string, packages map[string]
 		artifactID := pkg.Dir
 		closure[key] = artifactID
 		// Artifacts is shared across profiles and frozen state is
-		// per-profile (ProfileFrozen), so no single bool stored here can
-		// be sound. PackagesForProfile recomputes Frozen on read.
-		pkg.Frozen = false
+		// per-profile (ProfileFrozen), so no per-package frozen state is
+		// stored here; readers consult ProfileFrozen via IsPackageFrozen.
 		db.Artifacts[artifactID] = pkg
 	}
 	db.ProfileClosures[profile] = closure
@@ -622,20 +633,20 @@ func SafeStoreDirectoryName(name string) bool {
 	return name != "" && name != "." && name != ".." && !filepath.IsAbs(name) && filepath.Base(name) == name && !strings.Contains(name, "\\")
 }
 
-// ListInstalled reads Frozen from Packages, so db must be profile-scoped
-// (see DatabaseForProfile); on a raw loaded database Packages is the
-// legacy/global view and Frozen is always false.
-func ListInstalled(db domain.Database) []string {
-	keys := make([]string, 0, len(db.Packages))
-	for key := range db.Packages {
+// ListInstalled lists profile's installed packages, marking those
+// frozen per db.ProfileFrozen[profile].
+func ListInstalled(db domain.Database, profile string) []string {
+	packages := PackagesForProfile(db, profile)
+	keys := make([]string, 0, len(packages))
+	for key := range packages {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	lines := make([]string, 0, len(keys))
 	for _, key := range keys {
-		p := db.Packages[key]
+		p := packages[key]
 		suffix := ""
-		if p.Frozen {
+		if IsPackageFrozen(db, profile, key, p.Version) {
 			suffix = " [frozen]"
 		}
 		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version)+suffix)
@@ -652,19 +663,19 @@ func ListInstalled(db domain.Database) []string {
 	return lines
 }
 
-// FrozenPackages reads Frozen from Packages, so db must be profile-scoped
-// (see DatabaseForProfile); on a raw loaded database it returns nothing.
-func FrozenPackages(db domain.Database) []string {
+// FrozenPackages lists profile's frozen packages per db.ProfileFrozen[profile].
+func FrozenPackages(db domain.Database, profile string) []string {
+	packages := PackagesForProfile(db, profile)
 	keys := make([]string, 0)
-	for key, p := range db.Packages {
-		if p.Frozen {
+	for key, p := range packages {
+		if IsPackageFrozen(db, profile, key, p.Version) {
 			keys = append(keys, key)
 		}
 	}
 	sort.Strings(keys)
 	lines := make([]string, 0, len(keys))
 	for _, key := range keys {
-		p := db.Packages[key]
+		p := packages[key]
 		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version))
 	}
 	return lines

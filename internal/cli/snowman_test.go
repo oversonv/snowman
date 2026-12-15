@@ -354,7 +354,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !currentProfileDatabase(t, paths, db).Packages["demo"].Frozen {
+	if !store.IsPackageFrozen(db, profile.ProfileName, "demo", "2.0.0") {
 		t.Fatal("repairing the same version must preserve freeze state")
 	}
 	if err := app.SetFreezeForProfile(paths, "demo#2.0.0", "", false); err != nil {

@@ -446,7 +446,6 @@ func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan fu
 		if !exists {
 			return apperrors.New("invalid_database", "generation references a missing Store artifact: "+artifactID)
 		}
-		pkg.Frozen = pkgversion.Equal(generation.Frozen[name], pkg.Version)
 		plan.Resolved[pkgversion.NormalizePackageName(name)] = pkg
 	}
 	newSettings := CloneSettings(settings)

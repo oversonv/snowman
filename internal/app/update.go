@@ -142,7 +142,7 @@ func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spe
 	}
 	updateKeys := make([]string, 0, len(selected))
 	for key, pkg := range selected {
-		if pkg.Frozen {
+		if store.IsPackageFrozen(db, settings.ProfileName, key, pkg.Version) {
 			result.Frozen = append(result.Frozen, pkg)
 			continue
 		}

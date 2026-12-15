@@ -169,11 +169,10 @@ func verifyStoredPackageCached(paths platform.AppPaths, plan *PackagePlan, p dom
 }
 
 // packageFrozen reports whether key==version is frozen, preferring the
-// plan's target frozen map, then db.ProfileFrozen[settings.ProfileName]
-// when db carries it (raw database), then the bool on installed, which
-// PackagesForProfile computed when db came from DatabaseForProfile (that
-// view drops ProfileFrozen).
-func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settings, key, version string, installed domain.InstalledPackage, installedExists bool) bool {
+// plan's target frozen map, then db.ProfileFrozen[settings.ProfileName].
+// DatabaseForProfile preserves that profile's frozen map, so profile-scoped
+// views resolve here too. No per-package bool exists to fall back to.
+func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settings, key, version string) bool {
 	if plan != nil && plan.Frozen != nil {
 		return gversion.Equal(plan.Frozen[key], version)
 	}
@@ -182,7 +181,7 @@ func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settin
 			return gversion.Equal(frozen[key], version)
 		}
 	}
-	return installedExists && installed.Frozen && gversion.Equal(installed.Version, version)
+	return false
 }
 
 func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, repo, name, version string, allowDowngrade bool) error {
@@ -239,7 +238,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 				plan.Replace[key] = true
 			}
 		}
-		if packageFrozen(plan, db, settings, key, installed.Version, installed, true) && !gversion.Equal(installed.Version, version) {
+		if packageFrozen(plan, db, settings, key, installed.Version) && !gversion.Equal(installed.Version, version) {
 			return apperrors.New("package_frozen", gversion.FormatPackageVersion(installed.Name, installed.Version))
 		}
 		cmp, compareErr := gversion.Compare(version, installed.Version)
@@ -347,10 +346,6 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			resolved.Size = entry.Size
 			resolved.Provides = entry.Provides
 		}
-		// Sources above (fresh artifact, cached db.Artifacts entry, planned
-		// package, reused installed) do not reliably carry the profile's
-		// frozen state; recompute it from the canonical maps.
-		resolved.Frozen = packageFrozen(plan, db, settings, key, resolved.Version, installed, installedExists)
 		plan.Resolved[key] = resolved
 	}
 	if plan.Opts.OnResolveStep != nil {
@@ -473,13 +468,6 @@ func downloadPendingPackages(plan *PackagePlan) error {
 				} else {
 					plan.Artifacts[k] = resolved
 					pkg := installedPackageFromArtifact(resolved)
-					// Preserve the Frozen bool ResolvePackage computed for
-					// the planned package this download replaces.
-					if plan.Frozen != nil {
-						pkg.Frozen = gversion.Equal(plan.Frozen[k], pkg.Version)
-					} else if previous, ok := plan.Resolved[k]; ok && gversion.Equal(previous.Version, pkg.Version) {
-						pkg.Frozen = previous.Frozen
-					}
 					plan.Resolved[k] = pkg
 				}
 				mu.Unlock()
@@ -535,7 +523,6 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 					// Keep reused dependencies in the resulting profile closure. Merely
 					// checking an installed package here made re-installing an existing
 					// root silently drop its transitive dependencies from the closure.
-					installed.Frozen = packageFrozen(candidatePlan, db, settings, key, installed.Version, installed, true)
 					candidatePlan.Resolved[key] = installed
 					commitResolvedPlan(plan, candidatePlan)
 					return nil
