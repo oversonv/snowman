@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -77,6 +78,65 @@ func TestBootstrapMutatingCanceledContextFailsLock(t *testing.T) {
 	if !ok || typed.Code != "io_error" {
 		t.Fatalf("canceled lock error = %v, want io_error", err)
 	}
+}
+
+// Post-lock failure (LoadDatabase): lock must be released so a repaired
+// second mutating Bootstrap can reacquire immediately. Covers the
+// releaseOnFailure branch, which the success-path reacquire test cannot.
+func TestBootstrapPostLockLoadFailureReleasesLock(t *testing.T) {
+	paths := bootstrapTestPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.Database), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Current-schema DB with an unknown field: strict decode fails after
+	// the lock is acquired and Recover succeeds (no pending transaction).
+	corrupt := []byte(`{"schema_version":5,"unknown_field":true}`)
+	if err := os.WriteFile(paths.Database, corrupt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Bootstrap(context.Background(), paths, BootstrapOptions{})
+	typed, ok := apperrors.As(err)
+	if !ok || typed.Code != "invalid_database" {
+		t.Fatalf("post-lock LoadDatabase error = %v, want invalid_database", err)
+	}
+	if err := os.Remove(paths.Database); err != nil {
+		t.Fatal(err)
+	}
+	// Timeout ctx: a leaked lock must fail fast, not hang the suite.
+	reacquireCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	second, err := Bootstrap(reacquireCtx, paths, BootstrapOptions{})
+	if err != nil {
+		t.Fatalf("second mutating Bootstrap after load failure (lock leaked?): %v", err)
+	}
+	second.Unlock()
+}
+
+// Post-lock failure (Recover): a malformed pending-transaction journal
+// fails recovery after locking; the lock must be released inline.
+func TestBootstrapPostLockRecoverFailureReleasesLock(t *testing.T) {
+	paths := bootstrapTestPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.Transaction), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Transaction, []byte("not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Bootstrap(context.Background(), paths, BootstrapOptions{})
+	typed, ok := apperrors.As(err)
+	if !ok || typed.Code != "transaction_failed" {
+		t.Fatalf("post-lock Recover error = %v, want transaction_failed", err)
+	}
+	if err := os.Remove(paths.Transaction); err != nil {
+		t.Fatal(err)
+	}
+	reacquireCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	second, err := Bootstrap(reacquireCtx, paths, BootstrapOptions{})
+	if err != nil {
+		t.Fatalf("second mutating Bootstrap after recover failure (lock leaked?): %v", err)
+	}
+	second.Unlock()
 }
 
 func TestQueryWrappers(t *testing.T) {
