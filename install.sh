@@ -23,6 +23,12 @@ MACHINE=$(uname -m)
 if [ "$IS_ANDROID" = true ]; then
 	case "$MACHINE" in
 		aarch64|arm64) TARGET=snowman-android-arm64 ;;
+		# INT-14 residual: no android/amd64 asset is published. It cannot
+		# reuse release.yml's CGO_ENABLED=0 pattern (android/amd64 requires
+		# external cgo linking), and the linux/amd64 binary is not a
+		# substitute (it reports GOOS=linux, breaking Android path/arch
+		# detection). Fail honestly instead of downloading the wrong binary.
+		x86_64|amd64) fail "unsupported Android architecture: $MACHINE (no android/amd64 asset is published; supported: aarch64/arm64 -> snowman-android-arm64 — use an ARM64 emulator/image or a physical ARM64 device)" ;;
 		*) fail "unsupported Android architecture: $MACHINE (supported: aarch64/arm64 -> snowman-android-arm64)" ;;
 	esac
 	DEFAULT_INSTALL_DIR=$PREFIX/bin
@@ -45,6 +51,8 @@ INSTALL_DIR=${SNOWMAN_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
 	fail "curl or wget is required"
 fi
+command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required"
+command -v awk >/dev/null 2>&1 || fail "awk is required"
 
 download() {
 	if command -v curl >/dev/null 2>&1; then
@@ -109,7 +117,20 @@ trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 printf 'Installing snowman %s\n' "$VERSION"
 download "https://github.com/$REPOSITORY/releases/download/$VERSION/$TARGET" "$TMP_DIR/$TARGET" || fail "download failed: $TARGET $VERSION"
 download "https://github.com/$REPOSITORY/releases/download/$VERSION/SHA256SUMS" "$TMP_DIR/SHA256SUMS" || fail "checksum download failed"
-(cd "$TMP_DIR" && grep " $TARGET\$" SHA256SUMS > sum.txt && sha256sum -c sum.txt > /dev/null) || fail "checksum verification failed"
+# INT-14 residual: release.yml generates SHA256SUMS via `sha256sum` on
+# ubuntu (text mode, bare names, LF), but normalize field 2 anyway so a
+# regenerated file ("hash *name", "hash  ./name", CRLF) still verifies.
+# Exactly one matching line is required; the hash is re-emitted in
+# canonical form for `sha256sum -c`.
+(cd "$TMP_DIR" && awk -v target="$TARGET" '
+	NF >= 2 {
+		name = $2
+		if (substr(name, length(name)) == "\r") name = substr(name, 1, length(name) - 1)
+		sub(/^\*/, "", name); sub(/^\.\//, "", name); sub(/^\*/, "", name)
+		if (name == target) { hash = $1; count++ }
+	}
+	END { if ((count + 0) != 1) exit 1; printf "%s  %s\n", hash, target }
+' SHA256SUMS > sum.txt && sha256sum -c sum.txt > /dev/null) || fail "checksum verification failed"
 chmod 755 "$TMP_DIR/$TARGET"
 mv -f "$TMP_DIR/$TARGET" "$INSTALL_DIR/snowman" || fail "cannot install binary to $INSTALL_DIR"
 printf 'Installed snowman %s to %s\n' "$VERSION" "$INSTALL_DIR/snowman"
