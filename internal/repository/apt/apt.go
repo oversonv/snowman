@@ -243,10 +243,6 @@ func VerifyAPTInReleaseSignature(parent context.Context, inRelease []byte, chann
 	if len(inRelease) == 0 {
 		return fmt.Errorf("InRelease metadata is empty")
 	}
-	gpgv, err := exec.LookPath("gpgv")
-	if err != nil {
-		return fmt.Errorf("gpgv is required to verify APT repository metadata")
-	}
 	keyrings, err := aptTrustedKeyringsForChannel(channel)
 	if err != nil {
 		return err
@@ -263,21 +259,16 @@ func VerifyAPTInReleaseSignature(parent context.Context, inRelease []byte, chann
 	if err := os.WriteFile(inReleasePath, inRelease, 0o600); err != nil {
 		return err
 	}
-	args := []string{"--status-fd=1"}
-	for _, keyring := range keyrings {
-		args = append(args, "--keyring", keyring)
-	}
-	args = append(args, inReleasePath)
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, gpgv, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := runGPGVVerify(parent, tempDir, keyrings, []string{inReleasePath})
 	if err != nil {
 		message := strings.TrimSpace(string(output))
 		if message == "" {
 			message = err.Error()
 		}
 		return fmt.Errorf("APT InRelease signature verification failed: %s", message)
+	}
+	if !gpgvHasValidSignature(output) {
+		return fmt.Errorf("APT InRelease signature verification failed: gpgv reported no valid signature (missing VALIDSIG)")
 	}
 	return nil
 }
@@ -317,10 +308,6 @@ func VerifyAPTReleaseSignature(parent context.Context, release, signature []byte
 	if len(release) == 0 || len(signature) == 0 {
 		return fmt.Errorf("Release metadata or detached signature is empty")
 	}
-	gpgv, err := exec.LookPath("gpgv")
-	if err != nil {
-		return fmt.Errorf("gpgv is required to verify APT repository metadata")
-	}
 	keyrings, err := aptTrustedKeyringsForChannel(channel)
 	if err != nil {
 		return err
@@ -341,15 +328,7 @@ func VerifyAPTReleaseSignature(parent context.Context, release, signature []byte
 	if err := os.WriteFile(signaturePath, signature, 0o600); err != nil {
 		return err
 	}
-	args := []string{"--status-fd=1"}
-	for _, keyring := range keyrings {
-		args = append(args, "--keyring", keyring)
-	}
-	args = append(args, signaturePath, releasePath)
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, gpgv, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := runGPGVVerify(parent, tempDir, keyrings, []string{signaturePath, releasePath})
 	if err != nil {
 		message := strings.TrimSpace(string(output))
 		if message == "" {
@@ -357,7 +336,95 @@ func VerifyAPTReleaseSignature(parent context.Context, release, signature []byte
 		}
 		return fmt.Errorf("APT Release signature verification failed: %s", message)
 	}
+	if !gpgvHasValidSignature(output) {
+		return fmt.Errorf("APT Release signature verification failed: gpgv reported no valid signature (missing VALIDSIG)")
+	}
 	return nil
+}
+
+// resolveGPGV finds gpgv, preferring trusted system locations over the
+// inherited PATH so a PATH shim cannot silently become the trust anchor.
+// Falls back to PATH lookup when no trusted location exists (portability
+// for nonstandard installs).
+func resolveGPGV() (string, error) {
+	candidates := []string{}
+	if prefix := os.Getenv("PREFIX"); strings.TrimSpace(prefix) != "" {
+		candidates = append(candidates, filepath.Join(prefix, "bin", "gpgv"))
+	}
+	candidates = append(candidates, "/usr/bin/gpgv", "/bin/gpgv")
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	return exec.LookPath("gpgv")
+}
+
+// runGPGVVerify runs gpgv in an isolated, empty homedir inside tempDir with
+// GNUPGHOME pinned to it, so user-level ~/.gnupg state (keys, config) and
+// the inherited GNUPGHOME cannot influence verification. Keyrings are
+// passed explicitly (--keyring); callers must not call this with an empty
+// keyring list (gpgv would fall back to its default homedir keyring).
+// Note: gpgv has no --batch/--no-options/--trust-model options (those are
+// gpg(1) options; gpgv rejects them), and it does not read options files
+// from the homedir, but homedir isolation is kept as defense in depth and
+// to pin GNUPGHOME regardless of inherited environment.
+func runGPGVVerify(parent context.Context, tempDir string, keyrings, operands []string) ([]byte, error) {
+	gpgv, err := resolveGPGV()
+	if err != nil {
+		return nil, fmt.Errorf("gpgv is required to verify APT repository metadata")
+	}
+	gnupgHome := filepath.Join(tempDir, "gnupg-home")
+	if err := os.Mkdir(gnupgHome, 0o700); err != nil {
+		return nil, fmt.Errorf("cannot create signature verification workspace: %w", err)
+	}
+	args := []string{"--status-fd=1", "--homedir", gnupgHome}
+	for _, keyring := range keyrings {
+		args = append(args, "--keyring", keyring)
+	}
+	args = append(args, operands...)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gpgv, args...)
+	cmd.Env = gpgvEnv(gnupgHome)
+	return cmd.CombinedOutput()
+}
+
+// gpgvEnv returns the inherited environment with GNUPGHOME pinned to the
+// isolated homedir and dynamic-linker preload hooks removed. Other
+// variables (PATH, LD_LIBRARY_PATH, LANG, ...) are preserved: gpgv may
+// legitimately need them to run, and they do not select trust anchors.
+func gpgvEnv(gnupgHome string) []string {
+	env := []string{"GNUPGHOME=" + gnupgHome}
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "GNUPGHOME", "LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_FORCE_FLAT_NAMESPACE":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+// gpgvHasValidSignature reports whether the --status-fd stream contained a
+// VALIDSIG line and no EXPKEYSIG/REVKEYSIG status. SEC-04: exit code alone
+// is not accepted. Fingerprint allowlisting per channel would need a
+// settings-schema decision and is intentionally not done here; any key in
+// the channel-configured keyring(s) remains trusted, as with APT.
+func gpgvHasValidSignature(output []byte) bool {
+	valid := false
+	for _, line := range strings.Split(string(output), "\n") {
+		switch {
+		case strings.Contains(line, "[GNUPG:] EXPKEYSIG "), strings.Contains(line, "[GNUPG:] REVKEYSIG "):
+			return false
+		case strings.HasPrefix(strings.TrimSpace(line), "[GNUPG:] VALIDSIG "):
+			if fields := strings.Fields(line); len(fields) >= 3 {
+				valid = true
+			}
+		}
+	}
+	return valid
 }
 
 // ChannelKeyringPath returns the configured or environment-overridden keyring path for channel.
