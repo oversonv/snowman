@@ -416,6 +416,11 @@ func downloadPendingPackages(plan *PackagePlan) error {
 	if len(keys) < workers {
 		workers = len(keys)
 	}
+	// Downloads stream to disk, so worker count no longer multiplies
+	// RAM (PERF-03). Deb conversion still takes the deb as []byte, so
+	// serialize it: at most one deb is resident while other workers
+	// hold only on-disk download temps.
+	debConvertSem := make(chan struct{}, 1)
 	jobs := make(chan string, len(keys))
 	for _, k := range keys {
 		jobs <- k
@@ -438,14 +443,14 @@ func downloadPendingPackages(plan *PackagePlan) error {
 				}
 				item := plan.PendingDownloads[k]
 				var lastTotal int64 = item.Entry.Size
-				resolved, downloadErr := downloadRepositoryPackageWithProgress(plan.Opts.context(), item.ChannelURL, item.Name, item.Version, item.Entry, item.Repo, func(done, total int64) {
+				resolved, downloadErr := downloadRepositoryPackage(plan.Opts.context(), item.ChannelURL, item.Name, item.Version, item.Entry, item.Repo, func(done, total int64) {
 					if total > 0 {
 						lastTotal = total
 					}
 					if plan.Opts.OnDownloadProgress != nil {
 						plan.Opts.OnDownloadProgress(item.Name, done, lastTotal)
 					}
-				})
+				}, debConvertSem)
 				if downloadErr == nil && plan.Opts.OnDownloadProgress != nil {
 					if lastTotal <= 0 {
 						lastTotal = artifactTotalSize(resolved)

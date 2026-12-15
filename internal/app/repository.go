@@ -2,7 +2,6 @@ package app
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +24,20 @@ func downloadRepositoryPackageWithContext(ctx context.Context, baseURL, packageN
 }
 
 func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, packageName, version string, entry domain.RepositoryVersion, source string, onProgress func(done, total int64)) (domain.PackageArtifact, error) {
+	return downloadRepositoryPackage(ctx, baseURL, packageName, version, entry, source, onProgress, nil)
+}
+
+// downloadRepositoryPackage downloads to a temp file (streaming hash, never
+// whole-package RAM: PERF-03) and verifies it against the index entry.
+// debConvertSem, when non-nil, bounds deb conversion to one package in RAM
+// at a time across parallel download workers: the deb converter API takes
+// []byte, so the single deb being converted (≤256 MiB cap) may briefly sit
+// in RAM while its converted zip streams to disk, but waiting workers hold
+// only their on-disk download temps. Ownership of the download temp file:
+// removed here on every error and after deb conversion; on the zip-success
+// path it is adopted as the artifact's RawPath, transferring ownership to
+// the plan lifecycle (cleanupPlanArtifactTemps / removeArtifactRawPath).
+func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, version string, entry domain.RepositoryVersion, source string, onProgress func(done, total int64), debConvertSem chan struct{}) (domain.PackageArtifact, error) {
 	path := entry.URL
 	if path == "" {
 		path = entry.File
@@ -39,7 +52,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if err != nil {
 		return domain.PackageArtifact{}, err
 	}
-	raw, err := apt.FetchBytesLimitedWithProgress(ctx, artifactURL, apt.MaxRepositoryPackageSize, func(done, total int64) {
+	downloaded, err := apt.FetchToFileLimitedWithProgress(ctx, artifactURL, apt.MaxRepositoryPackageSize, func(done, total int64) {
 		if onProgress != nil {
 			if total <= 0 && entry.Size > 0 {
 				total = entry.Size
@@ -50,7 +63,13 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if err != nil {
 		return domain.PackageArtifact{}, err
 	}
-	if entry.Size > 0 && int64(len(raw)) != entry.Size {
+	adopted := false
+	defer func() {
+		if !adopted {
+			os.Remove(downloaded.Path)
+		}
+	}()
+	if entry.Size > 0 && downloaded.Size != entry.Size {
 		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version)+" (size mismatch)")
 	}
 	expected := strings.ToLower(strings.TrimSpace(entry.SHA256))
@@ -60,23 +79,53 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if _, err := hex.DecodeString(expected); err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_repository", "invalid sha256")
 	}
-	sum := sha256.Sum256(raw)
-	if hex.EncodeToString(sum[:]) != expected {
+	if downloaded.SHA256Hex != expected {
 		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
 	}
-	// Verified: sha256(raw) == expected. Both artifact branches below reuse
-	// expected as Hash instead of recomputing PackageHash(raw) (PERF-04).
-	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
+	// Verified: sha256(downloaded bytes) == expected (computed while
+	// streaming to disk). Both artifact branches below reuse expected as
+	// Hash instead of recomputing PackageHash over the bytes (PERF-04).
+	isDeb, err := isDebArchiveFile(downloaded.Path)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	if isDeb {
 		// Stream the conversion straight to a temp file: neither the
 		// converted zip nor the decompressed tar ever sits in memory.
+		// The converter API takes the deb as []byte, so serialize
+		// conversions when a semaphore is supplied (parallel workers):
+		// at most one deb (≤256 MiB download cap) is resident, other
+		// workers wait holding only their on-disk download temps.
 		tmpFile, err := os.CreateTemp("", "snowman-artifact-*.zip")
 		if err != nil {
 			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
 		}
 		cleanup := func() { tmpFile.Close(); os.Remove(tmpFile.Name()) }
-		if err := deb.ToZipToWriter(ctx, raw, tmpFile); err != nil {
+		if debConvertSem != nil {
+			select {
+			case debConvertSem <- struct{}{}:
+			case <-ctx.Done():
+				cleanup()
+				return domain.PackageArtifact{}, ctx.Err()
+			}
+		}
+		releaseConvert := func() {
+			if debConvertSem != nil {
+				<-debConvertSem
+			}
+		}
+		raw, readErr := os.ReadFile(downloaded.Path)
+		if readErr != nil {
+			releaseConvert()
 			cleanup()
-			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+			return domain.PackageArtifact{}, apperrors.New("io_error", readErr.Error())
+		}
+		convertErr := deb.ToZipToWriter(ctx, raw, tmpFile)
+		raw = nil
+		releaseConvert()
+		if convertErr != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", convertErr.Error())
 		}
 		info, err := tmpFile.Stat()
 		if err != nil {
@@ -130,8 +179,17 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 		}
 		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 	}
-	storeRaw := raw
-	manifest, files, err := store.InspectPackageArchive(ctx, storeRaw)
+	// Non-deb path: inspect and metadata-read straight from the download
+	// temp file via ReaderAt — never RAM (PERF-03). On success the temp
+	// file is adopted as the artifact's RawPath (ownership transfers to
+	// the plan lifecycle); on any error the deferred cleanup above
+	// removes it.
+	downloadFile, err := os.Open(downloaded.Path)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
+	}
+	defer downloadFile.Close()
+	manifest, files, err := store.InspectPackageArchiveAt(ctx, downloadFile, downloaded.Size)
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
@@ -146,45 +204,40 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if gversion.NormalizePackageName(manifest.Name) != gversion.NormalizePackageName(packageName) || !identityMatches {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", "archive identity does not match repository index")
 	}
-	manifestHash, checksumsHash, err := packageMetadataHashes(ctx, storeRaw)
+	zr, err := zip.NewReader(downloadFile, downloaded.Size)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
+	manifestHash, checksumsHash, err := packageMetadataHashesFromZip(zr)
 	if err != nil {
 		return domain.PackageArtifact{}, err
 	}
-	modes, err := store.PackageFileModes(storeRaw, manifest)
+	modes, err := store.PackageFileModesAt(downloadFile, downloaded.Size, manifest)
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
-	installedSize, err := packagePayloadSize(storeRaw)
+	installedSize, err := packagePayloadSizeFromZip(zr)
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
-	artifact := domain.PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
-	if len(storeRaw) > 16<<20 {
-		tmpFile, err := os.CreateTemp("", "snowman-artifact-*.zip")
-		if err != nil {
-			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
-		}
-		if _, err := tmpFile.Write(storeRaw); err != nil {
-			tmpFile.Close()
-			os.Remove(tmpFile.Name())
-			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
-		}
-		if err := tmpFile.Close(); err != nil {
-			os.Remove(tmpFile.Name())
-			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
-		}
-		artifact.Raw = nil
-		artifact.RawPath = tmpFile.Name()
-	}
+	artifact := domain.PackageArtifact{Manifest: manifest, RawPath: downloaded.Path, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
+	adopted = true
 	return artifact, nil
 }
 
-func packagePayloadSize(raw []byte) (int64, error) {
-	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+// isDebArchiveFile reports whether the file starts with the ar signature.
+func isDebArchiveFile(path string) (bool, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	return packagePayloadSizeFromZip(reader)
+	defer f.Close()
+	var magic [8]byte
+	n, err := f.Read(magic[:])
+	if err != nil && n == 0 {
+		return false, err
+	}
+	return string(magic[:n]) == "!<arch>\n", nil
 }
 
 func packagePayloadSizeFromZip(reader *zip.Reader) (int64, error) {
@@ -201,21 +254,6 @@ func packagePayloadSizeFromZip(reader *zip.Reader) (int64, error) {
 		}
 	}
 	return size, nil
-}
-
-func packageMetadataHashes(ctx context.Context, raw []byte) (string, string, error) {
-	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := deb.ToZip(ctx, raw)
-		if err != nil {
-			return "", "", err
-		}
-		raw = converted
-	}
-	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	if err != nil {
-		return "", "", err
-	}
-	return packageMetadataHashesFromZip(reader)
 }
 
 func packageMetadataHashesFromZip(reader *zip.Reader) (string, string, error) {

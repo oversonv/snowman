@@ -36,6 +36,8 @@ func TestDownloadRepositoryPackageHashReusesVerifiedDigestAndRejectsCorruption(t
 	if err != nil {
 		t.Fatalf("download with correct digest: %v", err)
 	}
+	// PERF-03: the artifact is file-backed; remove its temp on cleanup.
+	t.Cleanup(func() { removeArtifactRawPath(artifact) })
 	if artifact.Hash != digest {
 		t.Fatalf("artifact.Hash = %q, want verified index digest %q", artifact.Hash, digest)
 	}

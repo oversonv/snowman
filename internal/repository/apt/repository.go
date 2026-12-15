@@ -254,6 +254,134 @@ func FetchBytesLimitedWithProgress(ctx context.Context, rawURL string, maxBytes 
 	return nil, apperrors.New("request_error", lastErr.Error())
 }
 
+// FetchedFile describes a package downloaded to a temporary file by
+// FetchToFileLimitedWithProgress. The caller owns Path and must remove it
+// (or adopt it as an artifact temp file) when done.
+type FetchedFile struct {
+	Path      string
+	Size      int64
+	SHA256Hex string
+}
+
+// FetchToFileLimitedWithProgress streams rawURL to a temporary file with
+// ctx, enforcing maxBytes on the response body and invoking onProgress as
+// bytes are received. The SHA-256 of the streamed bytes is computed during
+// the copy, so callers never need the whole body in memory (PERF-03).
+// Retry/backoff behavior matches FetchBytesLimitedWithProgress. On any
+// error the partial temp file is removed.
+func FetchToFileLimitedWithProgress(ctx context.Context, rawURL string, maxBytes int64, onProgress func(done, total int64)) (FetchedFile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxBytes <= 0 {
+		return FetchedFile{}, apperrors.New("request_error", "invalid response size limit")
+	}
+	origin, err := url.Parse(rawURL)
+	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
+		return FetchedFile{}, apperrors.New("request_error", "invalid HTTP(S) URL")
+	}
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			if onProgress != nil {
+				onProgress(0, 0)
+			}
+			select {
+			case <-ctx.Done():
+				return FetchedFile{}, ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+		client := repositoryHTTPClient
+		if attempt >= 2 {
+			client = repositoryHTTP1Client
+		}
+		fetched, fetchErr := fetchOnceToFile(ctx, client, rawURL, maxBytes, onProgress)
+		if fetchErr == nil {
+			return fetched, nil
+		}
+		lastErr = fetchErr
+		if !isRetryableFetchError(fetchErr) {
+			return FetchedFile{}, fetchErr
+		}
+	}
+	if errors.Is(lastErr, context.Canceled) {
+		return FetchedFile{}, context.Canceled
+	}
+	return FetchedFile{}, apperrors.New("request_error", lastErr.Error())
+}
+
+func fetchOnceToFile(ctx context.Context, client *http.Client, rawURL string, maxBytes int64, onProgress func(done, total int64)) (FetchedFile, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return FetchedFile{}, apperrors.New("request_error", err.Error())
+	}
+	req.Header.Set("User-Agent", "Snowman/0.2 (+Debian APT repository client)")
+	resp, err := client.Do(req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return FetchedFile{}, context.Canceled
+		}
+		return FetchedFile{}, &retryableFetchError{err: err}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return FetchedFile{}, apperrors.New("not_found", rawURL)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return FetchedFile{}, apperrors.New("http_error", fmt.Sprintf("HTTP %d for %s", resp.StatusCode, rawURL))
+	}
+	total := resp.ContentLength
+	if onProgress != nil {
+		onProgress(0, total)
+	}
+	tmpFile, err := os.CreateTemp("", "snowman-download-*")
+	if err != nil {
+		return FetchedFile{}, apperrors.New("io_error", err.Error())
+	}
+	removeTemp := func() {
+		tmpFile.Close()
+		os.Remove(tmpFile.Name())
+	}
+	hash := sha256.New()
+	limited := io.LimitReader(resp.Body, maxBytes+1)
+	chunk := make([]byte, 32*1024)
+	var done int64
+	for {
+		n, readErr := limited.Read(chunk)
+		if n > 0 {
+			if _, writeErr := tmpFile.Write(chunk[:n]); writeErr != nil {
+				removeTemp()
+				return FetchedFile{}, apperrors.New("io_error", writeErr.Error())
+			}
+			hash.Write(chunk[:n])
+			done += int64(n)
+			if done > maxBytes {
+				removeTemp()
+				return FetchedFile{}, apperrors.New("request_error", "response exceeds size limit")
+			}
+			if onProgress != nil {
+				onProgress(done, total)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			removeTemp()
+			if errors.Is(readErr, context.Canceled) {
+				return FetchedFile{}, context.Canceled
+			}
+			return FetchedFile{}, &retryableFetchError{err: readErr}
+		}
+	}
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmpFile.Name())
+		return FetchedFile{}, apperrors.New("io_error", err.Error())
+	}
+	return FetchedFile{Path: tmpFile.Name(), Size: done, SHA256Hex: hex.EncodeToString(hash.Sum(nil))}, nil
+}
+
 type retryableFetchError struct{ err error }
 
 func (e *retryableFetchError) Error() string { return e.err.Error() }
