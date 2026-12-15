@@ -642,6 +642,45 @@ func SafeStoreDirectoryName(name string) bool {
 
 // ListInstalled lists profile's installed packages, marking those
 // frozen per db.ProfileFrozen[profile].
+// AllInstalledPackages returns every physically installed package in
+// the store (all artifacts, plus any legacy-decoded records not yet
+// promoted), deduplicated by name#version and sorted by display key.
+// Unlike PackagesForProfile it ignores profile closures entirely:
+// `env list` is a store inventory, not a profile view.
+func AllInstalledPackages(db domain.Database) []domain.InstalledPackage {
+	byKey := map[string]domain.InstalledPackage{}
+	for _, pkg := range db.Packages {
+		byKey[versionpkg.FormatPackageVersion(pkg.Name, pkg.Version)] = pkg
+	}
+	for _, pkg := range db.Artifacts {
+		byKey[versionpkg.FormatPackageVersion(pkg.Name, pkg.Version)] = pkg
+	}
+	keys := make([]string, 0, len(byKey))
+	for key := range byKey {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	packages := make([]domain.InstalledPackage, 0, len(keys))
+	for _, key := range keys {
+		packages = append(packages, byKey[key])
+	}
+	return packages
+}
+
+// ListAllInstalled renders the store-wide inventory as display lines;
+// the frozen suffix reflects the given (active) profile's frozen set.
+func ListAllInstalled(db domain.Database, profile string) []string {
+	lines := make([]string, 0)
+	for _, pkg := range AllInstalledPackages(db) {
+		suffix := ""
+		if IsPackageFrozen(db, profile, pkg.Name, pkg.Version) {
+			suffix = " [frozen]"
+		}
+		lines = append(lines, versionpkg.FormatPackageVersion(pkg.Name, pkg.Version)+suffix)
+	}
+	return lines
+}
+
 func ListInstalled(db domain.Database, profile string) []string {
 	packages := PackagesForProfile(db, profile)
 	keys := make([]string, 0, len(packages))

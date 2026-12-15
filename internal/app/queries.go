@@ -31,6 +31,18 @@ func InstalledPackageLines(db domain.Database, profile string) []string {
 	return store.ListInstalled(db, profile)
 }
 
+// AllInstalledPackages returns every physically installed package in
+// the store (store-wide inventory behind `env list`).
+func AllInstalledPackages(db domain.Database) []domain.InstalledPackage {
+	return store.AllInstalledPackages(db)
+}
+
+// StorePackageLines lists all physically installed packages as display
+// lines; frozen suffixes reflect the given (active) profile.
+func StorePackageLines(db domain.Database, profile string) []string {
+	return store.ListAllInstalled(db, profile)
+}
+
 // FrozenPackageLines lists frozen packages for a profile as display
 // lines from an already-loaded database snapshot.
 func FrozenPackageLines(db domain.Database, profile string) []string {

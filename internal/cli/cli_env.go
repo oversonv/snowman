@@ -288,7 +288,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			return reportError(cliCtx, err)
 		}
 		if options.jsonOutput {
-			pkgs := app.PackagesForLoadedProfile(db, targetProfile.ProfileName)
+			pkgs := app.AllInstalledPackages(db)
 			items := make([]installedPackageJSON, 0, len(pkgs))
 			for _, pkg := range pkgs {
 				items = append(items, installedPackageJSON{InstalledPackage: pkg, Frozen: app.IsLoadedPackageFrozen(db, targetProfile.ProfileName, pkg.Name, pkg.Version)})
@@ -298,9 +298,9 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			}
 			break
 		}
-		lines := app.InstalledPackageLines(db, targetProfile.ProfileName)
+		lines := app.StorePackageLines(db, targetProfile.ProfileName)
 		if len(lines) == 0 {
-			fmt.Printf("%s\n", uvDim("No packages are installed in profile "+strings.TrimSuffix(targetProfile.ProfileName, ".toml")+"."))
+			fmt.Printf("%s\n", uvDim("No packages are installed."))
 		}
 		renderPackageListing(lines)
 	case "env freeze", "env unfreeze":

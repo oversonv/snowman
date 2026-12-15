@@ -288,23 +288,10 @@ func renderActionSuccess(action, subject, detail string) {
 }
 
 func renderPackageListing(lines []string) {
+	// Package listings are plain `name#version` lines in bright white;
+	// any suffix (e.g. [frozen]) stays part of the same white line.
 	for _, line := range lines {
-		parts := strings.SplitN(line, "#", 2)
-		if len(parts) != 2 {
-			fmt.Println(line)
-			continue
-		}
-		name := parts[0]
-		rest := strings.Fields(parts[1])
-		if len(rest) == 0 {
-			fmt.Println(uvPackageRef(name, parts[1]))
-			continue
-		}
-		fmt.Printf("%s", uvPackageRef(name, rest[0]))
-		if len(rest) > 1 {
-			fmt.Printf(" %s", uvDim(strings.Join(rest[1:], " ")))
-		}
-		fmt.Println()
+		fmt.Println(styleUsage(line, colorUsageBright, uvColorsEnabled()))
 	}
 }
 
