@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.3.12-7c3aed?style=for-the-badge" alt="Snowman 1.3.12">
+  <img src="https://img.shields.io/badge/Snowman-1.4.0-7c3aed?style=for-the-badge" alt="Snowman 1.4.0">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.3.12">Release v1.3.12</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.4.0">Release v1.4.0</a>
 </p>
 
 ---
@@ -34,7 +34,7 @@ Snowman works alongside the host package manager. It does not install, remove, o
 
 ### Install
 
-The `v1.3.12` release provides:
+The `v1.4.0` release provides:
 
 | Binary | Platform |
 |---|---|
@@ -129,7 +129,7 @@ Full-word top-level shortcuts for `env` actions are accepted too (e.g. `snowman 
 
 Shell completions are available with `snowman completion bash|zsh|fish`. Supported read-only queries also accept `--json`.
 
-**What's new in v1.3.12:** profile internals cleanup (unit tests for generations, generation selector fix, deduplicated profile path validation, frozen state no longer persisted per-package — it is derived from the profile's frozen map); help output restyled (blue headings, cyan commands, white program name, gray descriptions); large-package installs stream to disk instead of holding the whole archive in RAM (fixes the silent app kill on packages like `golang`); short aliases removed (see above).
+**What's new in v1.4.0:** full audit remediation — all 103 unique audit findings closed (0 Critical, 7 High, 47 Medium, 44 Low, 5 Info; 82 fixed in code/tests/docs/CI, 10 verified already-clean, 11 with documented residuals deferred to the next major): extraction security hardening, maintainer scripts never executed (purely declarative), single-owner profile state, undo-journal resolver, phone-hardware performance pass (no more whole-archive buffering, no full rescans/re-hashing per operation), plus race/vuln/coverage/fuzz CI gates. Details in the v1.4.0 release notes.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Releases](https://github.com/oversonv/snowman/releases)
@@ -155,7 +155,7 @@ Snowman работает рядом с системным пакетным ме�
 
 ### Установка
 
-В релизе `v1.3.12` доступны бинарники:
+В релизе `v1.4.0` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
@@ -250,7 +250,7 @@ Snowman — **не полноценная замена `dpkg`**. Он подде
 
 Генерация автодополнения: `snowman completion bash|zsh|fish`. Поддерживаемые read-only запросы также принимают `--json`.
 
-**Что нового в 1.3.12:** чистка внутренностей профилей (юнит-тесты поколений, фикс селектора поколений, дедупликация валидации путей профилей, frozen больше не хранится на пакете — вычисляется из карты профиля); переоформлен help (синие заголовки, циановые команды, белое имя программы, серые описания); установка крупных пакетов идёт потоком на диск без загрузки архива целиком в память (исправлен молчаливый kill приложения на пакетах вроде `golang`); удалены короткие алиасы (см. выше).
+**Что нового в 1.4.0:** полное закрытие аудита — все 103 уникальные находки закрыты (0 Critical, 7 High, 47 Medium, 44 Low, 5 Info; 82 исправлено в коде/тестах/документации/CI, 10 подтверждены как уже чистые, 11 с документированными остатками на следующий мажор): hardening безопасности извлечения, maintainer-скрипты больше никогда не исполняются (чисто декларативно), единовладение состоянием профилей, резолвер на undo-журнале, проход по производительности для слабого железа (больше никакой загрузки архива целиком в память, никаких полных пересканов/перехеширований на каждую операцию), плюс CI-гейты race/vuln/coverage/fuzz. Подробности — в release notes v1.4.0.
 
 - [Архитектура](docs/ARCHITECTURE.md)
 - [Релизы](https://github.com/oversonv/snowman/releases)
