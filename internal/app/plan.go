@@ -893,21 +893,6 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	return nil
 }
 
-// CommitConfigPlan adapts a prepared config.CommitPlan to the package planner.
-func CommitConfigPlan(paths platform.AppPaths, db domain.Database, plan config.CommitPlan, oldSettings, newSettings, oldActive, newActive domain.Settings, switchLoaded bool) error {
-	p := NewPackagePlan()
-	p.Resolved = plan.Resolved
-	p.Frozen = plan.Frozen
-	p.ActivateGeneration = plan.ActivateGeneration
-	return commitPackagePlan(paths, db, p, oldSettings, newSettings, oldActive, newActive, switchLoaded)
-}
-
-func ConfigPlanChanges(paths platform.AppPaths, current, resolved map[string]domain.InstalledPackage) []domain.PackageTransactionItem {
-	p := NewPackagePlan()
-	p.Resolved = resolved
-	return packagePlanChanges(paths, current, p)
-}
-
 func validateInstalledDependencies(db domain.Database) error {
 	for _, pkg := range db.Packages {
 		for _, dep := range pkg.Dependencies {

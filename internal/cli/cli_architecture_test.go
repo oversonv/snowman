@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -168,7 +169,7 @@ func TestProfileFlagSelectsReadOnlyTarget(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
 	paths := sandboxPathsForHome(t, home)
-	if err := config.InstallProfile(paths, "work"); err != nil {
+	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshotTestTree(t, paths.Root)

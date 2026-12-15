@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/settingsformat"
@@ -61,7 +62,7 @@ func TestSettingsPreferNewerConflictingEnabledVersion(t *testing.T) {
 func TestProfileLoadWarnsForConflictingAndDuplicateEnabledVersions(t *testing.T) {
 	paths := sandboxPaths(t)
 	for _, profile := range []string{"conflict", "duplicate"} {
-		if err := config.InstallProfile(paths, profile); err != nil {
+		if err := app.InstallProfile(paths, profile); err != nil {
 			t.Fatalf("install profile %s: %v", profile, err)
 		}
 	}
@@ -215,7 +216,7 @@ func TestLoadSettingsMigratesLegacyPlaceholder(t *testing.T) {
 
 func TestProfileLegacyEnabledSyntaxIsNormalized(t *testing.T) {
 	paths := sandboxPaths(t)
-	if err := config.InstallProfile(paths, "legacy"); err != nil {
+	if err := app.InstallProfile(paths, "legacy"); err != nil {
 		t.Fatal(err)
 	}
 	path, err := config.ProfilePath(paths, "legacy.toml")

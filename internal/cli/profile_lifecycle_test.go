@@ -21,13 +21,13 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	if _, err := config.LoadSettings(paths); err != nil {
 		t.Fatalf("initialize profile configuration: %v", err)
 	}
-	if err := config.InstallProfile(paths, "work"); err != nil {
+	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
 	if err := config.SetDefaultProfile(paths, "work"); err != nil {
 		t.Fatalf("set work as default: %v", err)
 	}
-	if err := config.UseProfile(paths, "work", app.CommitConfigPlan); err != nil {
+	if err := app.UseProfile(paths, "work"); err != nil {
 		t.Fatalf("load work profile: %v", err)
 	}
 	current, err := config.LoadSettings(paths)
@@ -72,7 +72,7 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	if err := platform.AtomicWriteFile(filepath.Join(paths.Profiles, "work", ".generation"), []byte("testgen2\n"), 0o600); err != nil {
 		t.Fatalf("select current generation: %v", err)
 	}
-	removed, err := config.PruneProfileGenerations(paths, "work", 2)
+	removed, err := app.PruneProfileGenerations(paths, "work", 2)
 	if err != nil || removed != 2 {
 		t.Fatalf("prune removed %d generations, err=%v; want 2", removed, err)
 	}
@@ -83,7 +83,7 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	if err := config.SetDefaultProfile(paths, "default"); err != nil {
 		t.Fatalf("restore default fallback: %v", err)
 	}
-	if err := config.RemoveProfile(paths, "work"); err != nil {
+	if err := app.RemoveProfile(paths, "work"); err != nil {
 		t.Fatalf("remove active work profile: %v", err)
 	}
 	current, err = config.LoadSettings(paths)
@@ -131,7 +131,7 @@ func setupProfilesShowHome(t *testing.T) AppPaths {
 	if _, err := config.LoadSettings(paths); err != nil {
 		t.Fatalf("initialize profile configuration: %v", err)
 	}
-	if err := config.InstallProfile(paths, "work"); err != nil {
+	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -318,7 +318,7 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#beta#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatalf("install default profile fixture: %v", err)
 	}
-	if err := config.InstallProfile(paths, "work"); err != nil {
+	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
 	if err := app.UpdateProfileWithPlanWithOptions(paths, "work", true, app.ExecutionOptions{}, nil); err != nil {
@@ -444,7 +444,7 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#shared#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.InstallProfile(paths, "work"); err != nil {
+	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#shared#1.0.0"}, "work", app.ExecutionOptions{}, nil, nil); err != nil {
@@ -468,7 +468,7 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 		t.Fatalf("Store artifact was removed while retained generations still reference it: %v", err)
 	}
 	for _, profile := range []string{"default", "work"} {
-		if _, err := config.PruneProfileGenerations(paths, profile, 1); err != nil {
+		if _, err := app.PruneProfileGenerations(paths, profile, 1); err != nil {
 			t.Fatalf("prune %s generations: %v", profile, err)
 		}
 	}
@@ -507,7 +507,7 @@ func setupLauncherProfileFixture(t *testing.T, paths platform.AppPaths) []string
 	if _, err := config.LoadSettings(paths); err != nil {
 		t.Fatalf("initialize profile configuration: %v", err)
 	}
-	if err := config.InstallProfile(paths, "work"); err != nil {
+	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
 	db, err := store.LoadDatabase(paths.Database)
@@ -570,7 +570,7 @@ func TestPruneAndRemoveProfileCleanUpLaunchers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	removed, err := config.PruneProfileGenerations(paths, "work", 1)
+	removed, err := app.PruneProfileGenerations(paths, "work", 1)
 	if err != nil || removed != len(before)-1 {
 		t.Fatalf("prune removed %d generations, err=%v; want %d (launcher deletes must not inflate count)", removed, err, len(before)-1)
 	}
@@ -586,7 +586,7 @@ func TestPruneAndRemoveProfileCleanUpLaunchers(t *testing.T) {
 		t.Fatalf("retained (current) generation launcher was deleted: %v", err)
 	}
 
-	if err := config.RemoveProfile(paths, "work"); err != nil {
+	if err := app.RemoveProfile(paths, "work"); err != nil {
 		t.Fatalf("remove work profile: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(paths.Profiles, "work.toml")); !os.IsNotExist(err) {
@@ -614,7 +614,7 @@ func TestPruneRejectsSymlinkedLauncher(t *testing.T) {
 	if err := os.Symlink(outside, pruned); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := config.PruneProfileGenerations(paths, "work", 1); err == nil {
+	if _, err := app.PruneProfileGenerations(paths, "work", 1); err == nil {
 		t.Fatal("prune followed/deleted a symlinked launcher; want error")
 	}
 	if raw, err := os.ReadFile(outside); err != nil || string(raw) != "keep me" {
@@ -665,7 +665,7 @@ func TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune(t *testing.T
 	if keep < 2 {
 		keep = len(generations)
 	}
-	if _, err := config.PruneProfileGenerations(paths, "default", keep); err != nil {
+	if _, err := app.PruneProfileGenerations(paths, "default", keep); err != nil {
 		t.Fatalf("prune retaining alpha generation: %v", err)
 	}
 	alphaLauncher, err := app.ProfileLauncherPath(paths, "default.toml", alphaGen, "alpha")
@@ -680,7 +680,7 @@ func TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune(t *testing.T
 	if err := os.RemoveAll(filepath.Dir(alphaLauncher)); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.RollbackProfileWithPlan(paths, "default", alphaGen, nil, app.CommitConfigPlan, app.ConfigPlanChanges); err != nil {
+	if err := app.RollbackProfileWithPlan(paths, "default", alphaGen, nil); err != nil {
 		t.Fatalf("rollback to retained generation after prune: %v", err)
 	}
 	if info, err := os.Lstat(alphaLauncher); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
@@ -699,7 +699,7 @@ func TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune(t *testing.T
 // manifest whose Enabled uses the pre-1.0.1 name==version spelling must
 // (a) pass store.ValidateProfileGeneration, (b) survive an end-to-end
 // config rollback to that generation (load named settings + generation
-// activation via RollbackProfileWithPlan, the same level as
+// activation via app.RollbackProfileWithPlan, the same level as
 // TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune), and
 // (c) remain byte-for-byte unmutated (its digest still validates and its
 // Enabled still spells alpha==1.0.0 after the rollback). The fixture is
@@ -780,7 +780,7 @@ func TestRollbackToLegacyEnabledSealedGeneration(t *testing.T) {
 	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#beta#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatalf("install beta: %v", err)
 	}
-	if err := config.RollbackProfileWithPlan(paths, "default", alphaGen, nil, app.CommitConfigPlan, app.ConfigPlanChanges); err != nil {
+	if err := app.RollbackProfileWithPlan(paths, "default", alphaGen, nil); err != nil {
 		t.Fatalf("rollback to legacy sealed generation: %v", err)
 	}
 

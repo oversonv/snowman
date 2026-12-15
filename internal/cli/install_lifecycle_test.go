@@ -321,7 +321,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	assertEnabled(false)
 	assertLink(false)
 	removedDir := currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir
-	if _, err := config.PruneProfileGenerations(paths, "default", 1); err != nil {
+	if _, err := app.PruneProfileGenerations(paths, "default", 1); err != nil {
 		t.Fatalf("prune generations: %v", err)
 	}
 	db, err = store.LoadDatabase(paths.Database)
