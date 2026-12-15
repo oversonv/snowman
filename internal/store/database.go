@@ -253,7 +253,16 @@ func PackagesForProfile(db domain.Database, profile string) map[string]domain.In
 }
 
 func EnsureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings) error {
-	return ensureProfileClosure(paths, db, settings, false, true)
+	return ensureProfileClosure(paths, db, settings, false, true, nil)
+}
+
+// EnsureProfileClosureWithCache is EnsureProfileClosure sharing one
+// invocation-wide verification cache (see VerifyStoredPackageWithCache)
+// across every strict pass in the same command, so a package already
+// hashed once is not re-hashed by a later pass. A nil cache preserves
+// the uncached behavior.
+func EnsureProfileClosureWithCache(paths platform.AppPaths, db *domain.Database, settings domain.Settings, verified map[string]error) error {
+	return ensureProfileClosure(paths, db, settings, false, true, verified)
 }
 
 // EnsureProfileClosureLight performs every structural check of
@@ -265,14 +274,21 @@ func EnsureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 // Suitable only for read-only/inspect callers; mutating paths must use
 // the strict EnsureProfileClosure.
 func EnsureProfileClosureLight(paths platform.AppPaths, db *domain.Database, settings domain.Settings) error {
-	return ensureProfileClosure(paths, db, settings, false, false)
+	return ensureProfileClosure(paths, db, settings, false, false, nil)
 }
 
 func EnsureProfileClosureWithMissingArtifacts(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool) error {
-	return ensureProfileClosure(paths, db, settings, allowMissing, true)
+	return ensureProfileClosure(paths, db, settings, allowMissing, true, nil)
 }
 
-func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verifyContent bool) error {
+// EnsureProfileClosureWithMissingArtifactsWithCache is
+// EnsureProfileClosureWithMissingArtifacts sharing one invocation-wide
+// verification cache. A nil cache preserves the uncached behavior.
+func EnsureProfileClosureWithMissingArtifactsWithCache(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verified map[string]error) error {
+	return ensureProfileClosure(paths, db, settings, allowMissing, true, verified)
+}
+
+func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verifyContent bool, verified map[string]error) error {
 	if db == nil || settings.ProfileName == "" {
 		return apperrors.New("invalid_database", "profile identity is missing while validating its package closure")
 	}
@@ -331,7 +347,7 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 				return apperrors.Wrap("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, statErr)
 			}
 		}
-		if err := VerifyStoredPackage(paths, pkg); err != nil {
+		if err := VerifyStoredPackageWithCache(paths, pkg, verified); err != nil {
 			if !allowMissing {
 				return apperrors.Wrap("store_corrupt", "profile "+settings.ProfileName+" artifact "+name, err)
 			}
@@ -650,6 +666,52 @@ func hashFileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// verifiedPackageKey identifies one stored-artifact record for the
+// invocation-wide verification cache. It includes the record fields
+// VerifyStoredPackage checks, so a cache hit only applies to the same
+// artifact record, never to a different record that happens to share
+// a directory.
+func verifiedPackageKey(p domain.InstalledPackage) string {
+	return strings.Join([]string{p.Dir, p.Name, p.Version, p.Hash, p.ManifestHash, p.ChecksumsHash}, "\x00")
+}
+
+// VerifyStoredPackageWithCache behaves exactly like VerifyStoredPackage,
+// but when verified is non-nil it memoizes the result keyed by
+// verifiedPackageKey: within one command invocation an artifact is
+// hashed at most once per distinct record. The cache must only be
+// shared within a single invocation (no artifact mutation happens
+// between the passes of one mutating command before commit).
+func VerifyStoredPackageWithCache(paths platform.AppPaths, p domain.InstalledPackage, verified map[string]error) error {
+	if verified == nil {
+		return VerifyStoredPackage(paths, p)
+	}
+	key := verifiedPackageKey(p)
+	if err, ok := verified[key]; ok {
+		return err
+	}
+	err := VerifyStoredPackage(paths, p)
+	verified[key] = err
+	return err
+}
+
+// SuccessfulVerifiedDirs lists the artifact dirs whose verification
+// succeeded in cache, for seeding a per-plan Dir-keyed cache.
+func SuccessfulVerifiedDirs(verified map[string]error) []string {
+	dirs := make([]string, 0, len(verified))
+	seen := map[string]bool{}
+	for key, err := range verified {
+		if err != nil {
+			continue
+		}
+		dir, _, _ := strings.Cut(key, "\x00")
+		if dir != "" && !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
 }
 
 func VerifyStoredPackage(paths platform.AppPaths, p domain.InstalledPackage) error {

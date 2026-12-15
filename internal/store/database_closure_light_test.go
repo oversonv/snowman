@@ -95,6 +95,50 @@ func TestEnsureProfileClosureLightIgnoresContentCorruptionStrictRejects(t *testi
 	}
 }
 
+// TestVerifyStoredPackageWithCacheHashesOncePerInvocation proves the
+// invocation-wide cache serves repeat verifications without re-hashing:
+// after a successful cached verification, corrupting the payload is
+// invisible to the cached call but still fails an uncached verify and a
+// fresh-cache strict closure (integrity is not weakened for new passes).
+func TestVerifyStoredPackageWithCacheHashesOncePerInvocation(t *testing.T) {
+	paths, db, settings, pkg := closureLightSetup(t)
+
+	verified := map[string]error{}
+	if err := EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
+		t.Fatalf("cached strict closure on intact artifact: %v", err)
+	}
+	if dirs := SuccessfulVerifiedDirs(verified); len(dirs) != 1 || dirs[0] != pkg.Dir {
+		t.Fatalf("SuccessfulVerifiedDirs = %v, want [%s]", dirs, pkg.Dir)
+	}
+
+	payloadPath := filepath.Join(paths.Store, pkg.Dir, "payload", "bin", "demo")
+	if err := os.WriteFile(payloadPath, []byte("#!/bin/sh\nexit 42\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same invocation, same record: cache hit, no second hash pass.
+	if err := VerifyStoredPackageWithCache(paths, pkg, verified); err != nil {
+		t.Fatalf("cached verify must reuse the first pass result: %v", err)
+	}
+	if err := EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
+		t.Fatalf("cached closure must reuse the first pass result: %v", err)
+	}
+	// Uncached and fresh-cache passes still see the corruption.
+	if err := VerifyStoredPackage(paths, pkg); err == nil {
+		t.Fatal("uncached verify must fail on corrupted payload")
+	}
+	if err := EnsureProfileClosureWithCache(paths, &db, settings, map[string]error{}); err == nil {
+		t.Fatal("fresh-cache strict closure must fail on corrupted payload")
+	}
+	// A different record for the same dir (different version) must not
+	// hit the cached success.
+	other := pkg
+	other.Version = "9.9.9"
+	if err := VerifyStoredPackageWithCache(paths, other, verified); err == nil {
+		t.Fatal("cache hit must not apply to a different artifact record")
+	}
+}
+
 func TestEnsureProfileClosureLightFailsWhenArtifactDirMissing(t *testing.T) {
 	paths, db, settings, pkg := closureLightSetup(t)
 

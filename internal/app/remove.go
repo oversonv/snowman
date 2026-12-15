@@ -47,7 +47,11 @@ func EnvRemoveManyForProfileWithProgressWithOptions(paths platform.AppPaths, spe
 	if err != nil {
 		return err
 	}
-	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
+	// One invocation-wide verification cache: the strict closure pass
+	// below hashes every artifact once; closureFromEnabled reuses those
+	// results for retained packages instead of re-hashing them.
+	verified := map[string]error{}
+	if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
 		return err
 	}
 	available := store.PackagesForProfile(db, settings.ProfileName)
@@ -79,7 +83,7 @@ func EnvRemoveManyForProfileWithProgressWithOptions(paths platform.AppPaths, spe
 			return err
 		}
 	}
-	closure, err := closureFromEnabled(paths, newSettings, available)
+	closure, err := closureFromEnabledWithPlanned(paths, newSettings, available, nil, verified)
 	if err != nil {
 		return err
 	}
@@ -105,10 +109,10 @@ func EnvRemoveManyForProfileWithProgressWithOptions(paths platform.AppPaths, spe
 }
 
 func closureFromEnabled(paths platform.AppPaths, settings domain.Settings, available map[string]domain.InstalledPackage) (map[string]domain.InstalledPackage, error) {
-	return closureFromEnabledWithPlanned(paths, settings, available, nil)
+	return closureFromEnabledWithPlanned(paths, settings, available, nil, nil)
 }
 
-func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Settings, available, planned map[string]domain.InstalledPackage) (map[string]domain.InstalledPackage, error) {
+func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Settings, available, planned map[string]domain.InstalledPackage, verified map[string]error) (map[string]domain.InstalledPackage, error) {
 	closure := map[string]domain.InstalledPackage{}
 	visiting := map[string]bool{}
 	var include func(string, string) error
@@ -127,7 +131,7 @@ func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Sett
 			ok = true
 			plannedPackage = true
 		}
-		if !ok || !gversion.Equal(pkg.Version, version) || !plannedPackage && store.VerifyStoredPackage(paths, pkg) != nil {
+		if !ok || !gversion.Equal(pkg.Version, version) || !plannedPackage && store.VerifyStoredPackageWithCache(paths, pkg, verified) != nil {
 			return apperrors.New("package_not_installed", gversion.FormatPackageVersion(name, version)+"; run profiles update to repair the profile closure")
 		}
 		if visiting[key] {
@@ -176,4 +180,18 @@ func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Sett
 		}
 	}
 	return closure, nil
+}
+
+// seedPlanVerifiedDirs carries successful verifications from an
+// invocation-wide store cache into a plan's Dir-keyed cache, so the
+// resolver and commit do not re-hash artifacts the strict closure
+// pass already verified in this same invocation. Only successes are
+// seeded; failures still re-verify (and trigger repair) downstream.
+func seedPlanVerifiedDirs(plan *PackagePlan, verified map[string]error) {
+	if plan == nil || plan.VerifiedDirs == nil {
+		return
+	}
+	for _, dir := range store.SuccessfulVerifiedDirs(verified) {
+		plan.VerifiedDirs[dir] = nil
+	}
 }

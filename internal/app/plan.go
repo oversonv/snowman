@@ -107,6 +107,10 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *PackagePlan {
 func clonePackagePlan(source *PackagePlan) *PackagePlan {
 	clone := newPackagePlanWithOptions(source.Opts)
 	clone.Indexes = source.Indexes
+	// Share the verification cache like Indexes (VER-01/PERF-02): entries
+	// are write-once per dir within an invocation, so discarding them per
+	// dependency alternative only forces redundant re-hashing.
+	clone.VerifiedDirs = source.VerifiedDirs
 	clone.RemoveArtifacts = append([]domain.InstalledPackage(nil), source.RemoveArtifacts...)
 	for key, value := range source.Artifacts {
 		clone.Artifacts[key] = value

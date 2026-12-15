@@ -479,9 +479,12 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	}
 	isMutatingEnv := command == "env remove" || command == "env update" || command == "env freeze" || command == "env unfreeze"
 	if isMutatingEnv && profile == "" && !readOnly {
-		if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
-			return reportError(ctx, err)
-		}
+		// No strict EnsureProfileClosure here: the dispatched app
+		// handlers for these commands (remove/update/freeze) each run
+		// strict closure verification themselves, under the same paths
+		// lock held since dispatch, so a dispatch-level pass would only
+		// re-hash the whole profile. Launcher/link repair still runs
+		// here because it operates on the already-loaded snapshot.
 		if err := app.EnsureProfileLaunchers(paths, db, settings); err != nil {
 			return reportError(ctx, err)
 		}

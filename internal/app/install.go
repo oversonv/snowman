@@ -106,11 +106,13 @@ func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, sp
 	if err != nil {
 		return err
 	}
-	if err := store.EnsureProfileClosureWithMissingArtifacts(paths, &db, settings, true); err != nil {
+	verified := map[string]error{}
+	if err := store.EnsureProfileClosureWithMissingArtifactsWithCache(paths, &db, settings, true, verified); err != nil {
 		return err
 	}
 	profileDB := store.DatabaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)
+	seedPlanVerifiedDirs(plan, verified)
 	plan.ParallelDownload = true
 	// Validate that every explicitly requested package exists before showing
 	// resolver progress. Invalid package names should fail without a spinner.

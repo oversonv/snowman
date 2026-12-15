@@ -115,7 +115,8 @@ func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spe
 	if err != nil {
 		return err
 	}
-	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
+	verified := map[string]error{}
+	if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
 		return err
 	}
 	profileDB := store.DatabaseForProfile(db, settings)
@@ -174,6 +175,7 @@ func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spe
 		return nil
 	}
 	plan := newPackagePlanWithOptions(opts)
+	seedPlanVerifiedDirs(plan, verified)
 	plan.ParallelDownload = true
 	newSettings := config.CloneSettings(settings)
 	for _, key := range updateKeys {
@@ -223,7 +225,7 @@ func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spe
 	for key, pkg := range plan.Resolved {
 		available[key] = pkg
 	}
-	closure, err := closureFromEnabledWithPlanned(paths, newSettings, available, plan.Resolved)
+	closure, err := closureFromEnabledWithPlanned(paths, newSettings, available, plan.Resolved, verified)
 	if err != nil {
 		return err
 	}
