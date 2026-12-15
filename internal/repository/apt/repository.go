@@ -109,31 +109,95 @@ func newRepositoryDNSResolver() *net.Resolver {
 	return newDNSResolverWithConfig("/etc/resolv.conf", termuxResolvConfPaths(os.Getenv("PREFIX")), runtime.GOOS)
 }
 
+// BUG-14: DNS dial budget. Before the fix, every candidate was dialed
+// sequentially with its own 3s timeout and no overall bound, so a dead
+// first server (and each subsequent one) stacked seconds onto every
+// lookup — 15s per resolver Dial with the default candidate set, and
+// the fetch layer's 4 attempts multiplied that further. Candidates are
+// still tried sequentially in order (system server first; public DNS
+// only when armed, preserving the privacy posture), but the whole
+// chain now runs under one overall deadline with a shorter per-attempt
+// timeout, so the worst case is dnsDialTotalTimeout per Dial regardless
+// of candidate count.
+const (
+	dnsDialPerAttemptTimeout = 2 * time.Second
+	dnsDialTotalTimeout      = 5 * time.Second
+)
+
+type dnsDialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+var defaultDNSDialFunc dnsDialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: dnsDialPerAttemptTimeout}
+	return dialer.DialContext(ctx, network, address)
+}
+
 func newDNSResolverWithConfig(systemResolvConf string, candidateResolvConfs []string, goos string) *net.Resolver {
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			candidates := []string{address}
-			if !isReadableFile(systemResolvConf) {
-				candidates = append(candidates, resolveFallbackDNSServers(candidateResolvConfs, goos)...)
-			}
-			seen := map[string]bool{}
-			var lastErr error
-			for _, target := range candidates {
-				if target == "" || seen[target] {
-					continue
-				}
-				seen[target] = true
-				dialer := net.Dialer{Timeout: 3 * time.Second}
-				conn, err := dialer.DialContext(ctx, "tcp", target)
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-			}
-			return nil, lastErr
+			candidates := dnsDialCandidates(address, systemResolvConf, candidateResolvConfs, goos)
+			return dialDNSCandidates(ctx, candidates, dnsDialTotalTimeout, dnsDialPerAttemptTimeout, defaultDNSDialFunc)
 		},
 	}
+}
+
+// dnsDialCandidates returns the ordered DNS server addresses to try:
+// the resolver-supplied address first, plus fallbacks only when the
+// system resolv.conf yields no usable nameserver. BUG-14: the trigger
+// is "no usable nameserver parsed", not file readability — a readable
+// but empty / nameserver-less /etc/resolv.conf previously suppressed
+// the fallback entirely and made DNS fail permanently.
+func dnsDialCandidates(address, systemResolvConf string, candidateResolvConfs []string, goos string) []string {
+	candidates := []string{address}
+	if !resolvConfHasUsableNameserver(systemResolvConf) {
+		candidates = append(candidates, resolveFallbackDNSServers(candidateResolvConfs, goos)...)
+	}
+	return candidates
+}
+
+// dialDNSCandidates tries candidates sequentially in order under a
+// single overall budget (budget <= 0 means no added deadline beyond
+// ctx) and a per-attempt timeout (perAttempt <= 0 means none beyond
+// the budget/ctx). Once the budget or ctx is done, no further attempts
+// are started. dial is a seam for tests; production passes
+// defaultDNSDialFunc.
+func dialDNSCandidates(ctx context.Context, candidates []string, budget, perAttempt time.Duration, dial dnsDialFunc) (net.Conn, error) {
+	if dial == nil {
+		dial = defaultDNSDialFunc
+	}
+	if budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	seen := map[string]bool{}
+	var lastErr error
+	for _, target := range candidates {
+		if target == "" || seen[target] {
+			continue
+		}
+		seen[target] = true
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if perAttempt > 0 {
+			attemptCtx, cancel = context.WithTimeout(ctx, perAttempt)
+		}
+		conn, err := dial(attemptCtx, "tcp", target)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no DNS server candidates to dial")
+	}
+	return nil, lastErr
 }
 
 func termuxResolvConfPaths(prefix string) []string {
@@ -148,16 +212,17 @@ func termuxResolvConfPaths(prefix string) []string {
 	return paths
 }
 
-func isReadableFile(path string) bool {
+// resolvConfHasUsableNameserver reports whether path can be read and
+// contains at least one parseable nameserver entry.
+func resolvConfHasUsableNameserver(path string) bool {
 	if path == "" {
 		return false
 	}
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
-	_ = f.Close()
-	return true
+	return len(parseResolvConfNameservers(string(data))) > 0
 }
 
 func resolveFallbackDNSServers(candidateResolvConfs []string, goos string) []string {
@@ -170,7 +235,13 @@ func resolveFallbackDNSServers(candidateResolvConfs []string, goos string) []str
 			return servers
 		}
 	}
-	if goos == "android" || len(candidateResolvConfs) > 0 {
+	// BUG-14: the public defaults are a Termux/Android rescue path
+	// only. The previous `len(candidateResolvConfs) > 0` disjunct was
+	// always true in production (termuxResolvConfPaths unconditionally
+	// appends the default Termux path), which silently armed public
+	// DNS (8.8.8.8/1.1.1.1/...) on desktop Linux too whenever
+	// /etc/resolv.conf was unreadable.
+	if goos == "android" {
 		return append([]string(nil), defaultFallbackDNSServers...)
 	}
 	return nil
