@@ -158,6 +158,32 @@ func TestParseAPTReleaseAndPackages(t *testing.T) {
 		t.Fatalf("Release metadata fields were not parsed: %#v", release)
 	}
 }
+func TestParseAPTPackagesSkipsInvalidVersionStanza(t *testing.T) {
+	stanza := func(pkg, ver, sha string) string {
+		return "Package: " + pkg + "\nVersion: " + ver + "\nArchitecture: aarch64\nFilename: pool/" + pkg + ".deb\nSize: 100\nSHA256: " + sha + "\n"
+	}
+	index := stanza("good", "1.0-1", strings.Repeat("a", 64)) + "\n" +
+		stanza("bad-version", "1.0-", strings.Repeat("b", 64)) + "\n" +
+		stanza("lenient", "1.0_a-1", strings.Repeat("c", 64)) + "\n" +
+		stanza("bad-epoch", "a:1.0", strings.Repeat("d", 64)) + "\n" +
+		stanza("good-two", "1..0-1", strings.Repeat("e", 64)) + "\n"
+	entries, skipped, err := ParseAPTPackagesWithSkipped([]byte(index))
+	if err != nil {
+		t.Fatalf("one bad-version stanza must not fail the index: %v", err)
+	}
+	if len(entries) != 3 || entries[0].Package != "good" || entries[1].Package != "lenient" || entries[1].Version != "1.0_a-1" || entries[2].Package != "good-two" {
+		t.Fatalf("entries = %#v, want good/lenient/good-two", entries)
+	}
+	if len(skipped) != 2 || skipped[0] != `"bad-version" "1.0-"` || skipped[1] != `"bad-epoch" "a:1.0"` {
+		t.Fatalf("skipped = %q, want bad-version and bad-epoch stanzas", skipped)
+	}
+	// Legacy signature keeps working and also skips (repository.go path).
+	legacy, err := ParseAPTPackages([]byte(index))
+	if err != nil || len(legacy) != 3 {
+		t.Fatalf("ParseAPTPackages = %d entries, %v", len(legacy), err)
+	}
+}
+
 func TestAPTRepositoryIndexUsesReleaseAndCompressedPackages(t *testing.T) {
 	packages := []string{
 		"Package: neofetch\nVersion: 7.1.0-1\nArchitecture: all\nFilename: pool/main/n/neofetch/neofetch_7.1.0-1_all.deb\nSize: 500\nSHA256: " + strings.Repeat("a", 64) + "\nDepends: bash",
