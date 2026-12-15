@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -101,6 +102,71 @@ func TestLockContenderAcquiresAfterRelease(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("contender did not acquire after holder released")
 	}
+}
+
+func TestSharedLockCoexistsWithSharedAndBlocksExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	first, err := AcquireSharedLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first()
+	second, err := AcquireSharedLockContext(context.Background(), path)
+	if err != nil {
+		t.Fatalf("second shared lock must coexist: %v", err)
+	}
+	defer second()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := AcquireLockContext(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("exclusive contender under shared holders err = %v, want DeadlineExceeded", err)
+	}
+}
+
+func TestSharedLockIfExistsMissingCreatesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "set", "x.lock")
+	unlock, acquired, err := AcquireSharedLockIfExistsContext(context.Background(), path)
+	if err != nil || acquired || unlock != nil {
+		t.Fatalf("missing lock: acquired=%v unlockNil=%v err=%v, want false/true/nil", acquired, unlock == nil, err)
+	}
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Fatalf("IfExists created the lock file (stat err=%v)", statErr)
+	}
+	// Once a writer has created the file, IfExists acquires shared.
+	holder, err := AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder()
+	u, acquired, err := AcquireSharedLockIfExistsContext(context.Background(), path)
+	if err != nil || !acquired {
+		t.Fatalf("existing lock: acquired=%v err=%v, want true/nil", acquired, err)
+	}
+	u()
+}
+
+func TestSharedLockBlocksWhileExclusiveHeld(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	holder, err := AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := AcquireSharedLockContext(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shared contender under exclusive holder err = %v, want DeadlineExceeded", err)
+	}
+
+	// After release a shared lock is acquired promptly.
+	holder()
+	u, err := AcquireSharedLockContext(context.Background(), path)
+	if err != nil {
+		t.Fatalf("shared lock after exclusive release: %v", err)
+	}
+	u()
 }
 
 func TestLockPathsContextCancelWhileContended(t *testing.T) {
