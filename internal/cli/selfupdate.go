@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,7 +49,10 @@ func githubRedirectPolicy(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("self-update redirect with userinfo was rejected")
 	}
 	switch strings.ToLower(req.URL.Hostname()) {
-	case "github.com", "api.github.com", "objects.githubusercontent.com":
+	// release-assets.githubusercontent.com: GitHub's current
+	// release-asset CDN host (live stress test showed asset downloads
+	// redirecting there; without it self-update always failed).
+	case "github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
 		return nil
 	default:
 		return fmt.Errorf("self-update redirect to untrusted host %q was rejected", req.URL.Host)
@@ -57,6 +61,17 @@ func githubRedirectPolicy(req *http.Request, via []*http.Request) error {
 
 func selfUpdateClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, CheckRedirect: githubRedirectPolicy}
+}
+
+// safeHTTPErrorText renders the underlying cause without the request
+// URL: *url.Error embeds the full URL, and GitHub asset URLs carry a
+// signed query (JWT) that must not leak into terminal output/logs.
+func safeHTTPErrorText(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return ue.Err.Error()
+	}
+	return err.Error()
 }
 
 // isUpdateAvailable reports whether latest is strictly newer than current.
@@ -98,7 +113,7 @@ func fetchLatestReleaseTag(ctx context.Context) (string, error) {
 	client := selfUpdateClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", appError("io_error", "latest release request failed: "+err.Error())
+		return "", appError("io_error", "latest release request failed: "+safeHTTPErrorText(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -128,7 +143,7 @@ func downloadBytes(ctx context.Context, url string, limit int64) ([]byte, error)
 	client := selfUpdateClient(5 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, appError("io_error", "download failed: "+err.Error())
+		return nil, appError("io_error", "download failed: "+safeHTTPErrorText(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

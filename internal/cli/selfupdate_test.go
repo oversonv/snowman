@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -31,10 +33,12 @@ func TestGitHubRedirectPolicy(t *testing.T) {
 		ok  bool
 	}{
 		{"https://objects.githubusercontent.com/abc", true},
+		{"https://release-assets.githubusercontent.com/abc", true},
 		{"https://github.com/other", true},
 		{"http://objects.githubusercontent.com/abc", false},
 		{"https://example.com/abc", false},
 		{"https://github.com.evil.example/abc", false},
+		{"https://release-assets.githubusercontent.com.evil.example/abc", false},
 		{"https://user@objects.githubusercontent.com/abc", false},
 	}
 	for _, tc := range cases {
@@ -46,6 +50,14 @@ func TestGitHubRedirectPolicy(t *testing.T) {
 		if !tc.ok && err == nil {
 			t.Errorf("%s: unexpectedly accepted", tc.url)
 		}
+	}
+}
+
+func TestSafeHTTPErrorTextStripsSignedURL(t *testing.T) {
+	err := &url.Error{Op: "Get", URL: "https://release-assets.githubusercontent.com/x?sig=SECRETJWT", Err: errors.New("connection aborted")}
+	got := safeHTTPErrorText(err)
+	if got != "connection aborted" || strings.Contains(got, "SECRET") || strings.Contains(got, "http") {
+		t.Fatalf("safeHTTPErrorText = %q, want bare cause without signed URL", got)
 	}
 }
 
