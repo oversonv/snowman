@@ -79,20 +79,29 @@ func uvDim(value string) string {
 }
 
 func uvPackageRef(name, version string) string {
-	// Display form is `name#version` in help cyan (96), matching
-	// env search/list lines — not the legacy `name==version` spelling.
-	return styleUsage(name+"#"+version, colorUsageCyan, uvColorsEnabled())
+	// B/W display form: package name in bright white (97), the
+	// `#version` suffix in regular gray (37) — name reads whiter
+	// than its version. Never the legacy `name==version` spelling.
+	return styleUsage(name, colorUsageBright, uvColorsEnabled()) + styleUsage("#"+version, colorUsageGray, uvColorsEnabled())
+}
+
+// uvSummaryLabel is the light-gray (154,165,177) label style for
+// install/remove/update summary lines — same gray as `error:`.
+func uvSummaryLabel(value string) string {
+	return styleUsage(value, colorErrorPrefix, uvColorsEnabled())
 }
 
 func uvPackageChange(action string, pkg InstalledPackage) string {
-	marker, color := "+", colorUsageBlue
+	// B/W markers: + and ~ in bright white, - in the light gray (154)
+	// used for `error:` — no green/yellow/red in install/remove output.
+	marker, color := "+", colorUsageBright
 	switch action {
 	case "Update", "Reinstall":
-		marker, color = "~", "38;5;114"
+		marker, color = "~", colorUsageBright
 	case "Downgrade":
-		marker, color = "~", "33"
+		marker, color = "~", colorUsageBright
 	case "Remove":
-		marker, color = "-", "38;5;203"
+		marker, color = "-", colorErrorPrefix
 	}
 	if uvColorsEnabled() {
 		return fmt.Sprintf(" \033[%sm%s%s %s", color, marker, colorResetFg, uvPackageRef(pkg.Name, pkg.Version))
@@ -118,7 +127,7 @@ func formatSummaryLine(verb string, count int, duration time.Duration) string {
 	spent := formatOperationDuration(duration)
 	label := packageCountLabel(count)
 	if uvColorsEnabled() {
-		return fmt.Sprintf("\033[2m%s \033[1m%s\033[0m \033[2min %s\033[0m\033[0m", verb, label, spent)
+		return fmt.Sprintf("\033[2m%s \033[%sm%s\033[0m \033[2min %s\033[0m\033[0m", verb, colorUsageBright, label, spent)
 	}
 	return fmt.Sprintf("%s %s in %s", verb, label, spent)
 }
@@ -207,7 +216,7 @@ func renderMaintainerScriptNoticeTo(writer io.Writer, item PackageTransactionIte
 		return
 	}
 	fmt.Fprintf(writer, "%s %s: maintainer scripts (%s) are not executed.\n",
-		uvAccent("Note:"), uvPackageRef(item.Package.Name, item.Package.Version),
+		uvSummaryLabel("Note:"), uvPackageRef(item.Package.Name, item.Package.Version),
 		strings.Join(item.Package.MaintainerScripts, ", "))
 }
 
@@ -220,9 +229,9 @@ func renderInstallNoopTo(writer io.Writer, plan app.PackageInstallPlan) {
 		for _, root := range plan.Roots {
 			switch {
 			case root.HadPrevious && root.Root.Dir == root.Previous.Dir && !root.ExplicitlyAdded:
-				fmt.Fprintf(writer, "%s %s\n", uvAccent("Already up to date:"), uvPackageRef(root.Root.Name, root.Root.Version))
+				fmt.Fprintf(writer, "%s %s\n", uvSummaryLabel("Already up to date:"), uvPackageRef(root.Root.Name, root.Root.Version))
 			case root.HadPrevious && root.Root.Dir == root.Previous.Dir:
-				fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvAccent("Added"), uvPackageRef(root.Root.Name, root.Root.Version))
+				fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvSummaryLabel("Added"), uvPackageRef(root.Root.Name, root.Root.Version))
 			default:
 				fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(root.Root.Name, root.Root.Version))
 			}
@@ -230,11 +239,11 @@ func renderInstallNoopTo(writer io.Writer, plan app.PackageInstallPlan) {
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir && !plan.ExplicitlyAdded {
-		fmt.Fprintf(writer, "%s %s\n", uvAccent("Already up to date:"), uvPackageRef(plan.Root.Name, plan.Root.Version))
+		fmt.Fprintf(writer, "%s %s\n", uvSummaryLabel("Already up to date:"), uvPackageRef(plan.Root.Name, plan.Root.Version))
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir {
-		fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvAccent("Added"), uvPackageRef(plan.Root.Name, plan.Root.Version))
+		fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvSummaryLabel("Added"), uvPackageRef(plan.Root.Name, plan.Root.Version))
 		return
 	}
 	fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(plan.Root.Name, plan.Root.Version))
@@ -277,7 +286,7 @@ func renderSimpleSuccess(action, name, version string) {
 	if version != "" {
 		item = uvPackageRef(name, version)
 	}
-	fmt.Printf("%s %s\n", uvAccent(action), item)
+	fmt.Printf("%s %s\n", uvSummaryLabel(action), item)
 }
 
 func renderActionSuccess(action, subject, detail string) {

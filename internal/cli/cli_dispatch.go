@@ -6,7 +6,6 @@ import (
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	"os"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -243,7 +242,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			if progress != nil {
 				return
 			}
-			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(arg), runtime.GOOS, runtime.GOARCH)
+			title := fmt.Sprintf("Using profile %s", profileDisplayName(arg))
 			progress = startLiveScreen("Updates", title)
 			if progress != nil {
 				progress.setResolving("Resolving packages in profile " + profileDisplayName(arg) + "...")

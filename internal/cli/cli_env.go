@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -73,7 +72,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if progress != nil {
 				return
 			}
-			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			title := fmt.Sprintf("Using profile %s", profileDisplayName(profile))
 			progress = startLiveScreen("Resolving", title)
 			if progress != nil {
 				progress.setResolving("Resolving dependencies...")
@@ -190,7 +189,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			}
 		}
 		removeErr := app.EnvRemoveManyLoaded(paths, resolvedArgs, execOpts, func() {
-			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			title := fmt.Sprintf("Using profile %s", profileDisplayName(profile))
 			progress = startLiveScreen("Remove", title)
 			if progress == nil {
 				fmt.Println(uvDim("Checking dependent packages..."))
@@ -362,7 +361,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if progress != nil {
 				return
 			}
-			title := fmt.Sprintf("Using profile %s (%s/%s)", profileDisplayName(profile), runtime.GOOS, runtime.GOARCH)
+			title := fmt.Sprintf("Using profile %s", profileDisplayName(profile))
 			progress = startLiveScreen("Updates", title)
 			if progress != nil {
 				progress.setResolving("Resolving package updates...")
