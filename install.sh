@@ -369,7 +369,7 @@ shimmer_begin "Installing " "Snowman"
 		if (name == target) { hash = $1; count++ }
 	}
 	END { if ((count + 0) != 1) exit 1; printf "%s  %s\n", hash, target }
-' SHA256SUMS > sum.txt && sha256sum -c sum.txt > /dev/null) || fail_hint "The downloaded file failed its integrity check. ($TARGET $VERSION)" "the download may have been corrupted; try again"
+' SHA256SUMS > sum.txt && sha256sum -c sum.txt >/dev/null 2>/dev/null) || fail_hint "The downloaded file failed its integrity check. ($TARGET $VERSION)" "the download may have been corrupted; try again"
 chmod 755 "$TMP_DIR/$TARGET"
 mv -f "$TMP_DIR/$TARGET" "$INSTALL_DIR/snowman" || fail "cannot install binary to $INSTALL_DIR"
 shimmer_end
