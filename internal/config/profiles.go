@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -593,7 +594,33 @@ func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan fu
 		plan.Resolved[pkgversion.NormalizePackageName(name)] = pkg
 	}
 	newSettings := CloneSettings(settings)
-	newSettings.Enabled = append([]string{}, generation.Enabled...)
+	// LEG-03 ingest point: canonicalize the sealed generation's enabled
+	// specs in memory before they seed newSettings (and, via the clone
+	// below, newActive). A pre-1.0.1 generation may carry name==version
+	// entries; the strict stored parser used downstream (e.g.
+	// transaction.PackageLinkMap on newActive) would reject them, while
+	// the commit-time NormalizeSettings normalization only reaches
+	// newSettings. The sealed manifest itself is never rewritten —
+	// canonicalization touches only this in-memory copy, so its digest
+	// and bytes are unaffected. Entries that are already canonical pass
+	// through unflagged; malformed entries error exactly as
+	// NormalizeSettings reports them. Duplicates that collapse after
+	// canonicalization are left as-is for NormalizeSettings' existing
+	// downstream dedupe (newer version wins); no new dedupe here. The
+	// commit-time NormalizeSettings remains as a backstop and sees
+	// #-only entries, so it does not warn a second time.
+	enabled := make([]string, 0, len(generation.Enabled))
+	for _, spec := range generation.Enabled {
+		canonical, migrated, err := pkgversion.CanonicalizeStoredSpec(spec)
+		if err != nil {
+			return apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)
+		}
+		if migrated {
+			reportWarning(fmt.Sprintf("legacy enabled entry %q migrated to %q; update the profile file to the name#version form", spec, canonical))
+		}
+		enabled = append(enabled, canonical)
+	}
+	newSettings.Enabled = enabled
 	newActive := active
 	if active.ProfileName == filename {
 		newActive = CloneSettings(newSettings)
