@@ -17,18 +17,46 @@ func bootstrapTestPaths(t *testing.T) platform.AppPaths {
 	return platform.PathsForPlatform(t.TempDir(), "linux", "")
 }
 
-func TestBootstrapReadOnlyDoesNotLock(t *testing.T) {
+// BUG-09 supersedes the ARCH-02 no-lock design: read-only bootstrap holds
+// a shared lock for the whole command so it cannot observe a mid-commit
+// torn multi-file state. It synchronizes on the existing lock file only —
+// on a fresh root (no writer has ever locked it) it creates nothing and
+// returns no unlock, preserving the read-only-creates-no-state invariant.
+func TestBootstrapReadOnlyTakesSharedLock(t *testing.T) {
 	paths := bootstrapTestPaths(t)
+	fresh, err := Bootstrap(context.Background(), paths, BootstrapOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("fresh read-only Bootstrap: %v", err)
+	}
+	if fresh.Unlock != nil {
+		t.Fatal("fresh-root read-only Bootstrap took a lock that does not exist yet")
+	}
+	if _, statErr := os.Stat(paths.Lock); !os.IsNotExist(statErr) {
+		t.Fatalf("read-only Bootstrap created state on a fresh root: stat err=%v", statErr)
+	}
+	// A writer creating + releasing the lock file initializes the root.
+	writerUnlock, err := platform.AcquirePathsLock(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writerUnlock()
+
 	result, err := Bootstrap(context.Background(), paths, BootstrapOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatalf("read-only Bootstrap: %v", err)
 	}
-	if result.Unlock != nil {
-		t.Fatal("read-only Bootstrap returned an unlock function")
+	if result.Unlock == nil {
+		t.Fatal("read-only Bootstrap returned no unlock (shared lock not held)")
 	}
-	if _, statErr := os.Stat(paths.Lock); !os.IsNotExist(statErr) {
-		t.Fatalf("read-only Bootstrap created a lock file: stat err=%v", statErr)
+	result.Unlock()
+	// After releasing the shared lock a mutating bootstrap must proceed.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	second, err := Bootstrap(ctx, paths, BootstrapOptions{})
+	if err != nil {
+		t.Fatalf("mutating Bootstrap after shared unlock: %v", err)
 	}
+	second.Unlock()
 }
 
 func TestBootstrapDryRunRejectsPendingTransaction(t *testing.T) {
