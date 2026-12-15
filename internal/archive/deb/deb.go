@@ -201,8 +201,17 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			}
 			switch header.Typeflag {
 			case tar.TypeDir:
-				if _, exists := metas[stored]; exists {
-					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+				if existing, exists := metas[stored]; exists {
+					// INT-12: directory entries are idempotent. Distinct
+					// source dirs (usr/bin, usr/sbin, usr/games) all
+					// normalize to payload/bin, and real debs routinely
+					// carry each of them; merging the directory itself
+					// must not fail the package. A dir colliding with a
+					// non-directory entry stays fatal.
+					if existing.isDir {
+						continue
+					}
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q (from %q)", stored, name)
 				}
 				metas[stored] = payloadMeta{mode: mode, isDir: true}
 				order = append(order, stored)
@@ -226,7 +235,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 					return nil, nil, nil, 0, fmt.Errorf("invalid data.tar member contents for %q", name)
 				}
 				if _, exists := metas[stored]; exists {
-					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q (from %q)", stored, name)
 				}
 				metas[stored] = payloadMeta{mode: mode, sha: hex.EncodeToString(hasher.Sum(nil)), size: header.Size}
 				order = append(order, stored)
@@ -236,7 +245,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 					return nil, nil, nil, 0, fmt.Errorf("unsafe Debian symlink %q -> %q", stored, header.Linkname)
 				}
 				if _, exists := metas[stored]; exists {
-					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q (from %q)", stored, name)
 				}
 				targetSum := sha256.Sum256([]byte(target))
 				metas[stored] = payloadMeta{mode: 0o120000, isLink: true, target: target, sha: hex.EncodeToString(targetSum[:])}
@@ -251,11 +260,26 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 					return nil, nil, nil, 0, targetErr
 				}
 				if _, exists := metas[stored]; exists {
-					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q", stored)
+					return nil, nil, nil, 0, fmt.Errorf("duplicate normalized payload path %q (from %q)", stored, name)
 				}
 				hardlinks[stored] = mappedTarget
 				order = append(order, stored)
 				metas[stored] = payloadMeta{mode: mode}
+			case tar.TypeFifo, tar.TypeChar, tar.TypeBlock:
+				// INT-12: skip special files instead of aborting the
+				// whole package. Snowman installs unprivileged from a
+				// zip into a profile store: it has no mknod/mkfifo
+				// materialization path, and maintainer scripts never
+				// run, so a device node or FIFO can never be created
+				// correctly (dpkg likewise skips such entries with a
+				// warning when unprivileged; /dev nodes are provided
+				// by the host kernel). The ToZip API and the closed
+				// package.toml schema have no warning channel, so a
+				// skipped entry is recorded by its absence from the
+				// zip, checksums and manifest. Unknown tar types stay
+				// fatal below. A deb with only special entries still
+				// fails the len(metas)==0 check after collection.
+				continue
 			default:
 				return nil, nil, nil, 0, fmt.Errorf("unsupported special Debian payload entry %q (type %d)", name, header.Typeflag)
 			}
@@ -386,6 +410,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 		return fmt.Errorf("seek decompressed data.tar spool: %w", err)
 	}
 	tr := tar.NewReader(spool)
+	writtenDirs := map[string]bool{}
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
@@ -411,12 +436,22 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		// Mirror collectMeta: special files are skipped, not copied.
+		if header.Typeflag == tar.TypeFifo || header.Typeflag == tar.TypeChar || header.Typeflag == tar.TypeBlock {
+			continue
+		}
 		meta, known := metas[stored]
 		if !known {
 			return fmt.Errorf("unexpected payload entry %q in second pass", stored)
 		}
 		mode := meta.mode
 		if header.Typeflag == tar.TypeDir {
+			// Mirror collectMeta's idempotent directories: emit each
+			// normalized directory exactly once.
+			if writtenDirs[stored] {
+				continue
+			}
+			writtenDirs[stored] = true
 			zipHeader := &zip.FileHeader{Name: strings.TrimSuffix(stored, "/") + "/", Method: zip.Store}
 			zipHeader.SetMode(os.ModeDir | os.FileMode(mode))
 			if _, err := zw.CreateHeader(zipHeader); err != nil {
