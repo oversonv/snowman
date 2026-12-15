@@ -53,3 +53,65 @@ func TestWarningSinkCapturesProfileConflictWarning(t *testing.T) {
 		t.Fatalf("default stderr sink not restored: %q", warning)
 	}
 }
+
+// QUAL-11 police V1: restores must be safe out of order and idempotent.
+// Installs form a stack; each restore removes only its own entry.
+// Sequence pinned here: install A, install B, restoreA() (out of order)
+// leaves B current; restoreA() again is a no-op; restoreB() then
+// returns to the default stderr writer (A already removed, so none of
+// the stale-sink leak the old unconditional assignment allowed);
+// restoreB() again is a no-op.
+func TestWarningSinkOutOfOrderAndDoubleRestore(t *testing.T) {
+	var aMsgs, bMsgs []string
+	restoreA := SetWarningSink(func(message string) { aMsgs = append(aMsgs, message) })
+	restoreB := SetWarningSink(func(message string) { bMsgs = append(bMsgs, message) })
+	// LIFO cleanup on any early failure path below.
+	defer restoreB()
+	defer restoreA()
+
+	// Out-of-order restore: A goes away, B must stay current.
+	restoreA()
+	ReportWarning("out-of-order probe")
+	if len(aMsgs) != 0 {
+		t.Fatalf("restored sink A still received warnings: %q", aMsgs)
+	}
+	if len(bMsgs) != 1 || bMsgs[0] != "out-of-order probe" {
+		t.Fatalf("sink B should still be current after out-of-order restoreA: %q", bMsgs)
+	}
+
+	// Double restore of A is a no-op.
+	restoreA()
+	ReportWarning("double-restore probe")
+	if len(bMsgs) != 2 {
+		t.Fatalf("double restoreA disturbed sink B: a=%q b=%q", aMsgs, bMsgs)
+	}
+
+	// Restoring B now returns to the default (A already removed).
+	restoreB()
+	warning, err := captureStderr(t, func() error {
+		ReportWarning("post-out-of-order probe")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("post-restoreB ReportWarning: %v", err)
+	}
+	if !strings.Contains(warning, "warning: post-out-of-order probe\n") {
+		t.Fatalf("expected default stderr writer after restoreB, got stderr=%q a=%q b=%q", warning, aMsgs, bMsgs)
+	}
+	if len(aMsgs) != 0 || len(bMsgs) != 2 {
+		t.Fatalf("stale sink received a warning after restoreB: a=%q b=%q", aMsgs, bMsgs)
+	}
+
+	// Double restore of B is a no-op (still default).
+	restoreB()
+	warning, err = captureStderr(t, func() error {
+		ReportWarning("double-restore-b probe")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("double restoreB ReportWarning: %v", err)
+	}
+	if !strings.Contains(warning, "warning: double-restore-b probe\n") {
+		t.Fatalf("expected default stderr writer after double restoreB, got %q", warning)
+	}
+}

@@ -952,6 +952,13 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 		// Best-effort cache (QUAL-11): the fetch already succeeded, so
 		// a cache-write failure warns on stderr but never fails the
 		// operation or changes its result.
+		// Scope note (QUAL-11 police V3): this bare stderr write is
+		// intentionally local to the apt layer -- it bypasses NO_COLOR
+		// and --json conventions like the pre-existing stanza warning
+		// in apt.go. The config-layer warning sink cannot be reused
+		// here without inverting layering (repository -> config);
+		// apt must not import cli (cycle). The "single renderer"
+		// claim in internal/config applies to the config layer only.
 		if err := saveVerifiedRepositoryIndexToDiskCache(opts.CacheDir, channel, index, material); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not save repository cache for %s: %v\n", channel.Name, err)
 		}
