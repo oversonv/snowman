@@ -14,6 +14,7 @@ import (
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/store"
 	"net/http"
 	"net/http/httptest"
@@ -253,5 +254,22 @@ func TestSystemPackageStatusRejectsForeignArchitecture(t *testing.T) {
 	t.Setenv("PREFIX", prefix)
 	if _, ok := app.SystemPackageVersion("foreign-tool"); ok {
 		t.Fatalf("foreign-architecture package %q incorrectly satisfied local dependency", foreign)
+	}
+}
+
+func TestRepositorySelectionUsesDebianVersionOrdering(t *testing.T) {
+	packages := []string{
+		"Package: demo\nVersion: 1.0~rc1-1\nArchitecture: all\nFilename: pool/demo-rc.deb\nSize: 100\nSHA256: " + strings.Repeat("a", 64),
+		"Package: demo\nVersion: 1.0-1\nArchitecture: all\nFilename: pool/demo-final.deb\nSize: 100\nSHA256: " + strings.Repeat("b", 64),
+	}
+	server := testAPTRepository(t, platform.DebianArchitecture(), packages)
+	defer server.Close()
+	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture()}}}
+	if _, err := apt.LoadRepositoryIndex(context.Background(), settings.Channels[0], apt.CacheOptions{}); err != nil {
+		t.Fatalf("failed loading test APT repository: %v", err)
+	}
+	_, _, version, _, err := apt.SelectRepositoryVersionCached(context.Background(), settings, "demo", ">=1.0~rc1-1", "", apt.CacheOptions{}, nil)
+	if err != nil || version != "1.0-1" {
+		t.Fatalf("Debian version ordering did not choose the final release: version=%q err=%v", version, err)
 	}
 }

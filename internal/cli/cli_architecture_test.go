@@ -18,6 +18,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/store"
 )
 
 func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
@@ -304,4 +305,38 @@ func snapshotTestTree(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return result
+}
+
+func TestCLIValidatesInstallSpecBeforeLoadingSettings(t *testing.T) {
+	home := t.TempDir()
+	paths := sandboxPathsForHome(t, home)
+	if err := os.MkdirAll(paths.Set, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Settings, []byte("enabled = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []string{"#hh", "main#hh#", "invalid/repo#hh", "main#hh#bad version", "main#hh#1.0#2", "main:hh==1.0", "hh==1.0"} {
+		if code := runCLI(context.Background(), []string{"env", "install", spec}); code != 2 {
+			t.Errorf("runCLI(context.Background(), %q) exit code = %d, want 2", spec, code)
+		}
+	}
+}
+
+func TestEnvUpdateAliasIsRegistered(t *testing.T) {
+	if commandArgumentCounts["env update"] != 1 || commandArgumentCounts["set update"] != 0 {
+		t.Fatal("env update should require an explicit selector while set update remains unregistered")
+	}
+	options, err := parseArguments([]string{"env", "update", "termux#all#latest", "--profile", "work"})
+	if err != nil || options.handled || options.debug || options.profile != "work" || !store.SameStrings(options.positional, []string{"env", "update", "termux#all#latest"}) {
+		t.Fatalf("profile selector was not parsed independently from the env command: args=%#v profile=%q handled=%v err=%v", options.positional, options.profile, options.handled, err)
+	}
+	for _, short := range []string{"i", "r", "u", "l", "s", "f", "uf", "lf"} {
+		if got := canonicalEnvAction(short); got != short {
+			t.Errorf("short env alias %q must not resolve, got %q", short, got)
+		}
+		if _, ok := topLevelEnvShortcuts[short]; ok {
+			t.Errorf("short env alias %q must not be registered as a top-level shortcut", short)
+		}
+	}
 }

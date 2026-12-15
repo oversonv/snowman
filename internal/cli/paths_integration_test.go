@@ -371,3 +371,31 @@ func TestLegacyMigrationReplacesStaleSnowmanLinkInTermuxBin(t *testing.T) {
 		t.Fatalf("legacy Snowman link was not removed: %v", err)
 	}
 }
+
+func TestRuntimePathsStayUnderHomeNix(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "user-home")
+	paths := sandboxPathsForHome(t, home)
+	for _, path := range []string{paths.Store, paths.Settings, paths.Database, paths.Transaction} {
+		rel, err := filepath.Rel(filepath.Join(home, "snow"), path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			t.Fatalf("runtime path escaped ~/snow: %s", path)
+		}
+	}
+	if strings.Contains(paths.Store, "snowman-go") {
+		t.Fatalf("store must not be inside source project: %s", paths.Store)
+	}
+}
+
+func TestAtomicWriteFileReplacesContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "settings.toml")
+	if err := platform.AtomicWriteFile(path, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.AtomicWriteFile(path, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "second" {
+		t.Fatalf("atomic replacement failed: %q, %v", data, err)
+	}
+}

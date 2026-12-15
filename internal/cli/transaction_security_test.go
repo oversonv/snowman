@@ -4,6 +4,7 @@ import (
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/store"
+	"github.com/oversonv/snowman/internal/transaction"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,5 +33,19 @@ func TestEnsureProfileLaunchersRejectsSymlinkedParent(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(outside, "123abc", "demo")); !os.IsNotExist(err) {
 		t.Fatalf("launcher was written outside the profile tree: %v", err)
+	}
+}
+
+func TestTransactionJournalRejectsPathsOutsideHomeStore(t *testing.T) {
+	paths := sandboxPaths(t)
+	journal := transaction.Journal{
+		State:     "prepared",
+		StageRoot: filepath.Join(paths.Staging, "txn-test"),
+		Moves: []transaction.Move{{
+			Kind: "remove", Source: filepath.Join(paths.Root, "important"), Destination: filepath.Join(paths.Staging, "txn-test", "old", "important"),
+		}},
+	}
+	if err := transaction.ValidateJournal(paths, journal); err == nil {
+		t.Fatal("transaction journal must not move paths outside the store")
 	}
 }

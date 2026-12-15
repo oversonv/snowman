@@ -7,6 +7,7 @@ import (
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
@@ -299,5 +300,186 @@ func TestProfilesPruneGCRejectedElsewhere(t *testing.T) {
 		if !strings.Contains(stderr, "--gc") {
 			t.Errorf("%v stderr %q does not mention --gc", argv, stderr)
 		}
+	}
+}
+
+func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *testing.T) {
+	artifacts := map[string][]byte{
+		"alpha":    makeTestPackage(t, "alpha", "1.0.0", nil, []byte("#!/bin/sh\necho alpha\n")),
+		"beta-old": makeTestPackage(t, "beta", "1.0.0", nil, []byte("#!/bin/sh\necho beta 1\n")),
+		"beta-new": makeTestPackage(t, "beta", "2.0.0", nil, []byte("#!/bin/sh\necho beta 2\n")),
+	}
+	server := newTestRepository(t, artifacts)
+	defer server.Close()
+	paths := sandboxPaths(t)
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#beta#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install default profile fixture: %v", err)
+	}
+	if err := config.InstallProfile(paths, "work"); err != nil {
+		t.Fatalf("create work profile: %v", err)
+	}
+	if err := app.UpdateProfileWithPlanWithOptions(paths, "work", true, app.ExecutionOptions{}, nil); err != nil {
+		t.Fatalf("load work profile: %v", err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#alpha#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install into current work profile: %v", err)
+	}
+	current, err := config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultSettings, err := config.LoadDefaultSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ProfileName != "work.toml" || len(current.Enabled) != 1 || current.Enabled[0] != "alpha#1.0.0" {
+		t.Fatalf("env install did not target current profile: %#v", current)
+	}
+	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "beta#1.0.0" {
+		t.Fatalf("install into current profile mutated default profile: %#v", defaultSettings.Enabled)
+	}
+	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(paths, "main#all#latest", "default", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("update inactive default profile explicitly: %v", err)
+	}
+	current, err = config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultSettings, err = config.LoadDefaultSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ProfileName != "work.toml" || len(current.Enabled) != 1 || current.Enabled[0] != "alpha#1.0.0" {
+		t.Fatalf("updating inactive profile switched or changed current profile: %#v", current)
+	}
+	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "beta#2.0.0" {
+		t.Fatalf("explicit inactive-profile update did not update default root: %#v", defaultSettings.Enabled)
+	}
+	if err := app.SetFreezeForProfile(paths, "beta#2.0.0", "default", true); err != nil {
+		t.Fatalf("freeze package in inactive profile: %v", err)
+	}
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db.ProfileFrozen["default.toml"]["beta"] != "2.0.0" || len(db.ProfileFrozen["work.toml"]) != 0 {
+		t.Fatalf("freeze state leaked between profiles: %#v", db.ProfileFrozen)
+	}
+	if err := app.SetFreezeForProfile(paths, "beta#2.0.0", "default", false); err != nil {
+		t.Fatalf("unfreeze package in inactive profile: %v", err)
+	}
+	if err := app.EnvRemoveManyForProfileWithProgressWithOptions(paths, []string{"beta#2.0.0"}, "default", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("remove package from inactive profile: %v", err)
+	}
+	defaultSettings, err = config.LoadDefaultSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultSettings.Enabled) != 0 {
+		t.Fatalf("remove did not clear target profile root: %#v", defaultSettings.Enabled)
+	}
+	current, err = config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(paths.Bin, "alpha")); err != nil {
+		t.Fatalf("current profile command disappeared after inactive update: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(paths.Bin, "beta")); !os.IsNotExist(err) {
+		t.Fatalf("inactive profile command was exposed in current PATH: %v", err)
+	}
+}
+
+func TestProfilesUpdateRepairsConflictingCurrentProfileRoots(t *testing.T) {
+	artifacts := map[string][]byte{
+		"python-310": makeTestPackage(t, "python", "3.10.0", nil, []byte("#!/bin/sh\necho python 3.10\n")),
+		"python-312": makeTestPackage(t, "python", "3.12.0", nil, []byte("#!/bin/sh\necho python 3.12\n")),
+	}
+	server := newTestRepository(t, artifacts)
+	defer server.Close()
+	paths := sandboxPaths(t)
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#python#3.10.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install initial Python: %v", err)
+	}
+	profile, err := config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profile.ProfilePath, []byte(settingsformat.EncodeProfileTOML([]string{"python#3.10.0", "python#3.12.0"})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI(context.Background(), []string{"profiles", "update"}); code != 0 {
+		t.Fatalf("profiles update failed to apply normalized conflicting roots: exit %d", code)
+	}
+	updated, err := config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Enabled) != 1 || updated.Enabled[0] != "python#3.12.0" {
+		t.Fatalf("newer conflicting root did not take priority: %#v", updated.Enabled)
+	}
+	profileRaw, err := os.ReadFile(updated.ProfilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(profileRaw), "3.10.0") || !strings.Contains(string(profileRaw), "python#3.12.0") {
+		t.Fatalf("profile file was not canonicalized to the selected root: %s", profileRaw)
+	}
+}
+
+func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
+	artifact := makeTestPackage(t, "shared", "1.0.0", nil, []byte("#!/bin/sh\necho shared\n"))
+	server := newTestRepository(t, map[string][]byte{"shared": artifact})
+	defer server.Close()
+	paths := sandboxPaths(t)
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#shared#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.InstallProfile(paths, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#shared#1.0.0"}, "work", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := db.ProfileClosures["default.toml"]["shared"]
+	if err := app.EnvRemoveManyForProfileWithProgressWithOptions(paths, []string{"shared#1.0.0"}, "default", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
+		t.Fatalf("Store artifact was removed while work profile still references it: %v", err)
+	}
+	if err := app.EnvRemoveManyForProfileWithProgressWithOptions(paths, []string{"shared#1.0.0"}, "work", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
+		t.Fatalf("Store artifact was removed while retained generations still reference it: %v", err)
+	}
+	for _, profile := range []string{"default", "work"} {
+		if _, err := config.PruneProfileGenerations(paths, profile, 1); err != nil {
+			t.Fatalf("prune %s generations: %v", profile, err)
+		}
+	}
+	db, err = store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.RunStoreGC(paths, db, false); err != nil {
+		t.Fatalf("collect Store after pruning generations: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); !os.IsNotExist(err) {
+		t.Fatalf("Store artifact remains after all profile history was pruned: %v", err)
 	}
 }
