@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oversonv/snowman/internal/domain"
 )
@@ -192,5 +193,77 @@ func TestDiskCacheVerifiedSaveOmitsPackagesAndHitIgnoresIt(t *testing.T) {
 	got := loaded.Packages["demo"]["1.0-1"]
 	if got.File != "pool/main/d/demo/demo_1.0-1_aarch64.deb" || got.SHA256 != strings.Repeat("a", 64) {
 		t.Fatalf("offline cache entry mismatch: %#v", got)
+	}
+}
+
+// BUG-15 regression (SEC-02 guard pin): a cached entry whose FetchedAt is
+// far in the future must be a miss, not a never-expiring hit (pre-SEC-02
+// age was negative, so now.Sub(FetchedAt) > TTL never fired). The guard in
+// LoadRepositoryIndexFromDiskCache rejects FetchedAt beyond a 10-minute
+// clock-skew allowance (same precedent as ValidateReleaseFreshness's
+// Release Date check); within-skew future timestamps still hit so a device
+// clock slightly ahead of the writer does not brick caching, and their
+// expiry is still bounded (FetchedAt + RepositoryCacheTTL).
+func TestDiskCacheFutureFetchedAtBeyondSkewIsMiss(t *testing.T) {
+	packages := []string{
+		"Package: demo\nVersion: 1.0-1\nArchitecture: aarch64\nFilename: pool/main/d/demo/demo_1.0-1_aarch64.deb\nSize: 800\nSHA256: " + strings.Repeat("a", 64) + "\n",
+	}
+	server := testAPTRepository(t, "aarch64", packages)
+	defer server.Close()
+	channel := domain.Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}
+	cacheDir := t.TempDir()
+	if _, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	cachePath := repositoryDiskCachePath(cacheDir, channel)
+	setFetchedAt := func(fetchedAt time.Time) {
+		t.Helper()
+		raw, err := os.ReadFile(cachePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc["fetched_at"] = fetchedAt.Format(time.RFC3339Nano)
+		tampered, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cachePath, tampered, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Control: honest-age verified cache hits.
+	if _, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel); !ok {
+		t.Fatal("honest-age verified cache should hit")
+	}
+
+	// Within the 10-minute clock-skew allowance a future FetchedAt still hits.
+	setFetchedAt(time.Now().Add(5 * time.Minute))
+	if _, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel); !ok {
+		t.Fatal("within-skew future FetchedAt should still hit (clock-skew tolerance)")
+	}
+
+	// Beyond the skew allowance it must be a miss, never a trusted hit.
+	setFetchedAt(time.Now().Add(24 * time.Hour))
+	if _, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel); ok {
+		t.Fatal("far-future FetchedAt cache entry was trusted as a hit (BUG-15)")
+	}
+
+	// The miss path refetches+re-verifies over the network and returns the
+	// genuine entry, re-saving a fresh cache that hits again.
+	loaded, err := LoadRepositoryIndex(context.Background(), channel, CacheOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Packages["demo"]["1.0-1"]; got.File != "pool/main/d/demo/demo_1.0-1_aarch64.deb" || got.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("expected verified refetch after future-FetchedAt miss, got %#v", got)
+	}
+	if _, ok := LoadRepositoryIndexFromDiskCache(cacheDir, channel); !ok {
+		t.Fatal("cache re-saved after refetch should hit")
 	}
 }
