@@ -796,11 +796,8 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 				delete(newDB.Packages, key)
 			}
 		}
-		for key, pkg := range newDB.LegacyPackages {
-			if pkg.Dir == dir {
-				delete(newDB.LegacyPackages, key)
-			}
-		}
+		// LEG-02: no LegacyPackages loop here — legacy records are promoted
+		// into Artifacts on load and deleted by the Artifacts loop above.
 		moves = append(moves, transaction.Move{Kind: "remove", Source: filepath.Join(paths.Store, dir), Destination: filepath.Join(stageRoot, "old", dir)})
 	}
 	profileDB := domain.Database{Packages: store.PackagesForProfile(newDB, newSettings.ProfileName)}

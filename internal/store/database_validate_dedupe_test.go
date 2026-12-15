@@ -63,15 +63,20 @@ func TestValidateDatabaseRejectsDifferingArtifactRecordSameDir(t *testing.T) {
 	}
 }
 
-// A legacy pass (which skips the build-identity check) must not share
-// its verdict with the non-legacy Artifacts pass for the same record.
-func TestValidateDatabaseLegacyVerdictDoesNotCoverArtifact(t *testing.T) {
+// LEG-02: promoted legacy records live in Artifacts with Source=="legacy"
+// and are exempt from the build-identity check (as under the old legacy
+// sweep); the identical record with a non-legacy source must still fail.
+func TestValidateDatabaseLegacySourceArtifactSkipsBuildIdentity(t *testing.T) {
 	pkg := domain.InstalledPackage{
 		Name: "demo", Version: "1.0.0", Hash: "not-a-sha256", Dir: "demo-dir",
-		Source: "apt", Dependencies: []string{}, Files: []string{}, Entrypoints: []string{},
+		Source: "legacy", Dependencies: []string{}, Files: []string{}, Entrypoints: []string{},
 	}
 	db := EmptyDatabase()
-	db.LegacyPackages[legacyPackageKey(pkg.Name, pkg.Version)] = pkg
+	db.Artifacts[pkg.Dir] = pkg
+	if err := validateDatabase(db, t.TempDir()); err != nil {
+		t.Fatalf("legacy-source artifact rejected: %v", err)
+	}
+	pkg.Source = "apt"
 	db.Artifacts[pkg.Dir] = pkg
 	err := validateDatabase(db, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "invalid package build identity") {
