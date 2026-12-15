@@ -427,14 +427,25 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 		if err != nil {
 			return err
 		}
-		if !sameEnabledSpecs(generation.Enabled, settings.Enabled) {
-			return apperrors.New("invalid_database", "profile roots do not match the active generation")
-		}
-		if !sameArtifactReferences(generation.Closure, db.ProfileClosures[settings.ProfileName]) {
-			return apperrors.New("invalid_database", "profile closure does not match the active generation")
-		}
-		if !sameArtifactReferences(generation.Frozen, db.ProfileFrozen[settings.ProfileName]) {
-			return apperrors.New("invalid_database", "profile freeze state does not match the active generation")
+		// ARCH-06 B1-lite: the generation manifest is a subordinate
+		// snapshot, not a co-authority for current state. R1 Enabled +
+		// R2 (ProfileClosures/ProfileFrozen) win on load; divergence
+		// between them and the pointed-at manifest no longer bricks —
+		// the manifest is not compared and never mutated here (healing
+		// is deferred to the next mutating commit, which seals a fresh
+		// generation, or a future repair command). The manifest is
+		// still read above so a corrupt/missing pointed-at manifest
+		// errors exactly as before.
+		//
+		// The one divergence that must STILL brick is a missing R2
+		// closure while the manifest records a non-empty profile:
+		// tolerating that would silently load an empty profile and
+		// lose the closure the snapshot proves existed. (Missing R2
+		// with non-empty Enabled bricks below regardless; R2 present
+		// but internally inconsistent bricks in the checks below.)
+		if _, exists := db.ProfileClosures[settings.ProfileName]; !exists &&
+			(len(generation.Closure) > 0 || len(generation.Enabled) > 0) {
+			return apperrors.New("invalid_database", "profile package closure is missing; run profiles update to rebuild it")
 		}
 	}
 	closure, exists := db.ProfileClosures[settings.ProfileName]
@@ -562,18 +573,6 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 	return nil
 }
 
-func sameArtifactReferences(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for name, id := range a {
-		if b[name] != id {
-			return false
-		}
-	}
-	return true
-}
-
 func SetProfileClosure(db *domain.Database, profile string, packages map[string]domain.InstalledPackage) {
 	if db.Artifacts == nil {
 		db.Artifacts = map[string]domain.InstalledPackage{}
@@ -611,30 +610,6 @@ func isSHA256(value string) bool {
 	}
 	_, err := hex.DecodeString(value)
 	return err == nil
-}
-
-func canonicalStoredSpec(spec string) string {
-	// Compare-only tolerance (LEG-03): generation manifests are
-	// digest-sealed and cannot be migrated on disk, so a pre-1.0.1
-	// manifest may still carry name==version specs. Canonicalizing for
-	// comparison is not acceptance into the canonical grammar.
-	canonical, _, err := versionpkg.CanonicalizeStoredSpec(spec)
-	if err != nil {
-		return spec
-	}
-	return canonical
-}
-
-func sameEnabledSpecs(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if canonicalStoredSpec(a[i]) != canonicalStoredSpec(b[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 func SameStrings(a, b []string) bool {

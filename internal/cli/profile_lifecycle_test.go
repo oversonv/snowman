@@ -774,9 +774,10 @@ func TestRollbackToLegacyEnabledSealedGeneration(t *testing.T) {
 		t.Fatalf("validation mutated sealed Enabled: %#v", generation.Enabled)
 	}
 
-	// Move current state past the legacy generation (exercises the
-	// sameEnabledSpecs cross-check against the == active manifest on
-	// every load), then roll back to it end-to-end.
+	// Move current state past the legacy generation (every load now
+	// passes with the == manifest as the active pointer under
+	// ARCH-06 B1-lite — R1+R2 win, manifest subordinate), then roll
+	// back to it end-to-end.
 	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#beta#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatalf("install beta: %v", err)
 	}
