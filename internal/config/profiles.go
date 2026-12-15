@@ -341,6 +341,127 @@ func CountPrunableGenerations(generations []domain.ProfileGeneration, current st
 	return count
 }
 
+// launcherCleanupChanges enumerates profiles/<name>/launchers/<generation>/<cmd>
+// launcher scripts for journaled deletion. When retain is non-nil, generations
+// in retain are left untouched (prune); when nil, every generation is included
+// (profile removal). Only real directories and regular files are accepted:
+// symlinked directories/files or other entry kinds are rejected rather than
+// followed, mirroring the strict checks on the generations directory. The
+// returned generation dirs (and launchersDir) are for empty-directory removal
+// after the transaction commits; file contents themselves are deleted inside
+// the transaction as mode-0o755 FileChanges (kind "launcher"), so a rollback
+// or crash recovery restores them exactly like generation manifests.
+// Launchers are deterministically regenerated from a generation's closure on
+// activation/rollback (profileLauncherChanges in internal/app), so deleting
+// launchers of pruned generations cannot strand a retained generation.
+func launcherCleanupChanges(paths platform.AppPaths, filename string, retain map[string]bool) ([]transaction.FileChange, []string, string, error) {
+	profileDir := filepath.Join(paths.Profiles, strings.TrimSuffix(filename, ".toml"))
+	launchersDir := filepath.Join(profileDir, "launchers")
+	info, err := os.Lstat(launchersDir)
+	if os.IsNotExist(err) {
+		return nil, nil, launchersDir, nil
+	}
+	if err != nil {
+		return nil, nil, "", apperrors.Wrap("io_error", "inspect profile launchers", err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, "", apperrors.New("invalid_database", "profile launchers path must be a real directory")
+	}
+	genEntries, err := os.ReadDir(launchersDir)
+	if err != nil {
+		return nil, nil, "", apperrors.Wrap("io_error", "list profile launchers", err)
+	}
+	changes := []transaction.FileChange{}
+	genDirs := []string{}
+	for _, genEntry := range genEntries {
+		genID := genEntry.Name()
+		if retain != nil && retain[genID] {
+			continue
+		}
+		if !profilefiles.ValidID(genID) {
+			return nil, nil, "", apperrors.New("invalid_database", "profile launchers directory contains an unsupported entry")
+		}
+		genDir := filepath.Join(launchersDir, genID)
+		genInfo, err := os.Lstat(genDir)
+		if err != nil {
+			return nil, nil, "", apperrors.Wrap("io_error", "inspect profile launcher generation", err)
+		}
+		if !genInfo.IsDir() || genInfo.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, "", apperrors.New("invalid_database", "profile launcher generation must be a real directory")
+		}
+		fileEntries, err := os.ReadDir(genDir)
+		if err != nil {
+			return nil, nil, "", apperrors.Wrap("io_error", "list profile launcher generation", err)
+		}
+		for _, fileEntry := range fileEntries {
+			path, err := profilefiles.LauncherPath(paths.Profiles, filename, genID, fileEntry.Name())
+			if err != nil {
+				return nil, nil, "", apperrors.New("invalid_database", "profile launchers directory contains an unsupported entry")
+			}
+			fileInfo, err := os.Lstat(path)
+			if err != nil {
+				return nil, nil, "", apperrors.Wrap("io_error", "inspect profile launcher", err)
+			}
+			if !fileInfo.Mode().IsRegular() {
+				return nil, nil, "", apperrors.New("invalid_database", "profile launcher must be a regular file")
+			}
+			change, err := transaction.CaptureFileChange(path, nil, 0o755, true)
+			if err != nil {
+				return nil, nil, "", apperrors.Wrap("io_error", "prepare profile launcher cleanup", err)
+			}
+			changes = append(changes, change)
+		}
+		genDirs = append(genDirs, genDir)
+	}
+	return changes, genDirs, launchersDir, nil
+}
+
+// removeEmptyDirectory removes dir only when it is an empty real directory.
+// Missing directories are success. When strict is false, a non-empty
+// directory is also success (e.g. the launchers parent of retained
+// generations); when strict is true it is an error, since callers have
+// already journaled deletion of every expected entry.
+func removeEmptyDirectory(dir string, strict bool) error {
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if strict {
+			return apperrors.New("invalid_database", "profile directory cleanup expected a real directory: "+dir)
+		}
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		if strict {
+			return apperrors.New("invalid_database", "profile directory is not empty after cleanup: "+dir)
+		}
+		return nil
+	}
+	return os.Remove(dir)
+}
+
+func removeEmptyDirectories(dirs []string, launchersDir string) error {
+	for _, dir := range dirs {
+		if err := removeEmptyDirectory(dir, true); err != nil {
+			return apperrors.Wrap("io_error", "remove empty profile launcher directory", err)
+		}
+	}
+	if launchersDir != "" {
+		if err := removeEmptyDirectory(launchersDir, false); err != nil {
+			return apperrors.Wrap("io_error", "remove empty profile launchers directory", err)
+		}
+	}
+	return nil
+}
+
 // PruneProfileGenerations removes old history manifests but always retains the
 // current generation. Store artifacts are collected separately by `store gc`.
 func PruneProfileGenerations(paths platform.AppPaths, name string, keep int) (int, error) {
@@ -356,6 +477,7 @@ func PruneProfileGenerations(paths platform.AppPaths, name string, keep int) (in
 	}
 	retain := retainedGenerationIDs(generations, current, keep)
 	changes := []transaction.FileChange{}
+	manifestCount := 0
 	for _, generation := range generations {
 		if retain[generation.ID] {
 			continue
@@ -369,8 +491,27 @@ func PruneProfileGenerations(paths platform.AppPaths, name string, keep int) (in
 			return 0, apperrors.Wrap("io_error", "prepare profile history cleanup", err)
 		}
 		changes = append(changes, change)
+		manifestCount++
 	}
+	// Launcher scripts follow the same retention as their generation
+	// manifests, in the same transaction. Enumerating by directory (not by
+	// the pruned-generation list) also reclaims orphan launcher dirs left
+	// by manifests pruned before this cleanup existed. The returned count
+	// stays the number of pruned generations, as before.
+	filename, err := ProfileFilename(name)
+	if err != nil {
+		return 0, err
+	}
+	launcherChanges, launcherGenDirs, launchersDir, err := launcherCleanupChanges(paths, filename, retain)
+	if err != nil {
+		return 0, err
+	}
+	changes = append(changes, launcherChanges...)
 	if len(changes) == 0 {
+		// Nothing journaled: only empty launcher dirs can remain.
+		if err := removeEmptyDirectories(launcherGenDirs, launchersDir); err != nil {
+			return 0, err
+		}
 		return 0, nil
 	}
 	if err := platform.EnsureDirectory(paths.Staging, 0o755); err != nil {
@@ -394,7 +535,10 @@ func PruneProfileGenerations(paths platform.AppPaths, name string, keep int) (in
 	if err := transaction.Apply(paths, journal, db); err != nil {
 		return 0, apperrors.Wrap("transaction_failed", "prune profile history", err)
 	}
-	return len(changes), nil
+	if err := removeEmptyDirectories(launcherGenDirs, launchersDir); err != nil {
+		return manifestCount, err
+	}
+	return manifestCount, nil
 }
 
 func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan func([]domain.PackageTransactionItem), commit CommitFunc, planChanges PlanChangesFunc) error {
@@ -598,6 +742,15 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 		cleanupStage()
 		return apperrors.Wrap("io_error", "list profile generation files", readErr)
 	}
+	// All launcher scripts of this profile follow the profile into the same
+	// transaction (retain=nil); their (now empty) directories are removed
+	// strictly after commit below.
+	launcherChanges, launcherGenDirs, launchersDir, launcherErr := launcherCleanupChanges(paths, filename, nil)
+	if launcherErr != nil {
+		cleanupStage()
+		return launcherErr
+	}
+	files = append(files, launcherChanges...)
 	if pointer, pointerErr := profilefiles.PointerPath(paths.Profiles, filename); pointerErr == nil {
 		change, changeErr := transaction.CaptureFileChange(pointer, nil, 0o600, true)
 		if changeErr != nil {
@@ -648,8 +801,19 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 	if err := transaction.Apply(paths, journal, newDB); err != nil {
 		return apperrors.Wrap("transaction_failed", "remove profile", err)
 	}
-	_ = os.Remove(generationDir)
-	_ = os.Remove(filepath.Dir(generationDir))
+	// Propagate directory-cleanup failures instead of silently orphaning
+	// the profile tree: every expected entry was journaled above, so each
+	// directory must now be empty (or already gone).
+	for _, dir := range launcherGenDirs {
+		if err := removeEmptyDirectory(dir, true); err != nil {
+			return apperrors.Wrap("io_error", "remove empty profile launcher directory", err)
+		}
+	}
+	for _, dir := range []string{launchersDir, generationDir, filepath.Dir(generationDir)} {
+		if err := removeEmptyDirectory(dir, true); err != nil {
+			return apperrors.Wrap("io_error", "remove empty profile directory", err)
+		}
+	}
 	platform.SyncDirectory(paths.Profiles)
 	return nil
 }

@@ -483,3 +483,214 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 		t.Fatalf("Store artifact remains after all profile history was pruned: %v", err)
 	}
 }
+
+// --- BUG-04: launcher cleanup on prune / profile removal ---
+
+func writeLauncherGenFixture(t *testing.T, paths platform.AppPaths, profile, genID string) string {
+	t.Helper()
+	path, err := profilefiles.LauncherPath(paths.Profiles, profile, genID, "demo")
+	if err != nil {
+		t.Fatalf("resolve launcher path for %s: %v", genID, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create launcher dir %s: %v", genID, err)
+	}
+	content := []byte("#!/bin/sh\nexec '/store/demo/payload/bin/demo' \"$@\"\n")
+	if err := platform.AtomicWriteFile(path, content, 0o755); err != nil {
+		t.Fatalf("write launcher %s: %v", genID, err)
+	}
+	return path
+}
+
+func setupLauncherProfileFixture(t *testing.T, paths platform.AppPaths) []string {
+	t.Helper()
+	if _, err := config.LoadSettings(paths); err != nil {
+		t.Fatalf("initialize profile configuration: %v", err)
+	}
+	if err := config.InstallProfile(paths, "work"); err != nil {
+		t.Fatalf("create work profile: %v", err)
+	}
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatalf("load profile database: %v", err)
+	}
+	profileSettings, err := config.LoadNamedSettings(paths, "work")
+	if err != nil {
+		t.Fatalf("load work settings: %v", err)
+	}
+	ids := []string{"testgen0", "testgen1", "testgen2"}
+	for index, id := range ids {
+		generation, err := profilefiles.NewGeneration(profileSettings.Enabled, db.ProfileClosures["work.toml"], db.ProfileFrozen["work.toml"], "work.toml")
+		if err != nil {
+			t.Fatalf("create generation fixture %s: %v", id, err)
+		}
+		generation.ID = id
+		generation.CreatedAt = time.Now().UTC().Add(time.Duration(index+1) * time.Minute)
+		generation.Digest, err = profilefiles.Digest(generation)
+		if err != nil {
+			t.Fatalf("digest generation fixture %s: %v", id, err)
+		}
+		content, err := profilefiles.Encode(generation)
+		if err != nil {
+			t.Fatalf("encode generation fixture %s: %v", id, err)
+		}
+		path, err := profilefiles.ManifestPath(paths.Profiles, "work.toml", id)
+		if err != nil {
+			t.Fatalf("resolve generation fixture path %s: %v", id, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("create generation directory: %v", err)
+		}
+		if err := platform.AtomicWriteFile(path, content, 0o644); err != nil {
+			t.Fatalf("write generation fixture %s: %v", id, err)
+		}
+		writeLauncherGenFixture(t, paths, "work.toml", id)
+	}
+	if err := platform.AtomicWriteFile(filepath.Join(paths.Profiles, "work", ".generation"), []byte("testgen2\n"), 0o600); err != nil {
+		t.Fatalf("select current generation: %v", err)
+	}
+	return ids
+}
+
+func TestPruneAndRemoveProfileCleanUpLaunchers(t *testing.T) {
+	paths := sandboxPaths(t)
+	ids := setupLauncherProfileFixture(t, paths)
+	launcherPaths := make(map[string]string, len(ids))
+	for _, id := range ids {
+		p, err := profilefiles.LauncherPath(paths.Profiles, "work.toml", id, "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		launcherPaths[id] = p
+		if _, err := os.Lstat(p); err != nil {
+			t.Fatalf("precondition: launcher %s missing: %v", p, err)
+		}
+	}
+	before, _, err := config.ListProfileGenerations(paths, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := config.PruneProfileGenerations(paths, "work", 1)
+	if err != nil || removed != len(before)-1 {
+		t.Fatalf("prune removed %d generations, err=%v; want %d (launcher deletes must not inflate count)", removed, err, len(before)-1)
+	}
+	for _, id := range []string{"testgen0", "testgen1"} {
+		if _, err := os.Lstat(launcherPaths[id]); !os.IsNotExist(err) {
+			t.Fatalf("pruned generation %s launcher leaked at %s: stat err=%v", id, launcherPaths[id], err)
+		}
+		if _, err := os.Lstat(filepath.Dir(launcherPaths[id])); !os.IsNotExist(err) {
+			t.Fatalf("pruned generation %s launcher dir leaked at %s: stat err=%v", id, filepath.Dir(launcherPaths[id]), err)
+		}
+	}
+	if _, err := os.Lstat(launcherPaths["testgen2"]); err != nil {
+		t.Fatalf("retained (current) generation launcher was deleted: %v", err)
+	}
+
+	if err := config.RemoveProfile(paths, "work"); err != nil {
+		t.Fatalf("remove work profile: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Profiles, "work.toml")); !os.IsNotExist(err) {
+		t.Fatalf("work profile file still exists after removal: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Profiles, "work")); !os.IsNotExist(err) {
+		t.Fatalf("profile directory tree (incl. launchers/) leaked after removal: stat err=%v", err)
+	}
+}
+
+func TestPruneRejectsSymlinkedLauncher(t *testing.T) {
+	paths := sandboxPaths(t)
+	setupLauncherProfileFixture(t, paths)
+	outside := filepath.Join(t.TempDir(), "outside-demo")
+	if err := os.WriteFile(outside, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pruned, err := profilefiles.LauncherPath(paths.Profiles, "work.toml", "testgen0", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(pruned); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, pruned); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.PruneProfileGenerations(paths, "work", 1); err == nil {
+		t.Fatal("prune followed/deleted a symlinked launcher; want error")
+	}
+	if raw, err := os.ReadFile(outside); err != nil || string(raw) != "keep me" {
+		t.Fatalf("symlink target outside profiles was harmed: %q err=%v", raw, err)
+	}
+	manifest, err := profilefiles.ManifestPath(paths.Profiles, "work.toml", "testgen0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(manifest); err != nil {
+		t.Fatalf("manifest was deleted despite rejected prune: %v", err)
+	}
+}
+
+func TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune(t *testing.T) {
+	artifacts := map[string][]byte{
+		"alpha": makeTestPackage(t, "alpha", "1.0.0", nil, []byte("#!/bin/sh\necho alpha\n")),
+		"beta":  makeTestPackage(t, "beta", "1.0.0", nil, []byte("#!/bin/sh\necho beta\n")),
+	}
+	server := newTestRepository(t, artifacts)
+	defer server.Close()
+	paths := sandboxPaths(t)
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#alpha#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install alpha: %v", err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#beta#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install beta: %v", err)
+	}
+	generations, currentID, err := config.ListProfileGenerations(paths, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alphaGen string
+	for _, g := range generations {
+		if len(g.Enabled) == 1 && g.Enabled[0] == "alpha#1.0.0" {
+			alphaGen = g.ID
+		}
+	}
+	if alphaGen == "" || alphaGen == currentID {
+		t.Fatalf("alpha generation %q not found distinct from current %q in %#v", alphaGen, currentID, generations)
+	}
+	// Prune keeping all but the oldest generation: alphaGen retained, its
+	// launchers must survive; the current generation's launchers too.
+	keep := len(generations) - 1
+	if keep < 2 {
+		keep = len(generations)
+	}
+	if _, err := config.PruneProfileGenerations(paths, "default", keep); err != nil {
+		t.Fatalf("prune retaining alpha generation: %v", err)
+	}
+	alphaLauncher, err := app.ProfileLauncherPath(paths, "default.toml", alphaGen, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(alphaLauncher); err != nil {
+		t.Fatalf("retained generation launcher missing after prune: %v", err)
+	}
+	// Prove regeneration: remove retained launchers, then rollback onto
+	// that generation must recreate them deterministically (commit path).
+	if err := os.RemoveAll(filepath.Dir(alphaLauncher)); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.RollbackProfileWithPlan(paths, "default", alphaGen, nil, app.CommitConfigPlan, app.ConfigPlanChanges); err != nil {
+		t.Fatalf("rollback to retained generation after prune: %v", err)
+	}
+	if info, err := os.Lstat(alphaLauncher); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("rollback did not regenerate launcher %s: info=%v err=%v", alphaLauncher, info, err)
+	}
+	settings, err := config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.GenerationID != alphaGen {
+		t.Fatalf("after rollback GenerationID=%q, want %q", settings.GenerationID, alphaGen)
+	}
+}
