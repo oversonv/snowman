@@ -100,6 +100,42 @@ func ReadCurrentProfile(paths platform.AppPaths) (string, error) {
 	return filename, nil
 }
 
+// readProfileEnabled parses a profile file's enabled list. The strict
+// form (allowMissing=false, LoadProfileSettings) requires a regular,
+// readable file; the read-only form treats a missing profile as an empty
+// enabled list (synthesized default) and returns other read errors raw.
+// Parse errors are invalid_config "<filename>: ..." in both forms, and
+// unknown keys warn (INT-13) inside ParseProfileTOML in both forms.
+func readProfileEnabled(path, filename string, allowMissing bool) ([]string, error) {
+	if allowMissing {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			enabled, err := settingsformat.ParseProfileTOML(string(raw))
+			if err != nil {
+				return nil, apperrors.New("invalid_config", filename+": "+err.Error())
+			}
+			return enabled, nil
+		}
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+		return []string{}, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, apperrors.New("invalid_config", "profile must be a regular file: "+filename)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, apperrors.New("invalid_config", "profile cannot be read: "+filename)
+	}
+	enabled, err := settingsformat.ParseProfileTOML(string(raw))
+	if err != nil {
+		return nil, apperrors.New("invalid_config", filename+": "+err.Error())
+	}
+	return enabled, nil
+}
+
 func LoadProfileSettings(paths platform.AppPaths, filename string) (domain.Settings, error) {
 	path, err := ProfilePath(paths, filename)
 	if err != nil {
@@ -112,17 +148,9 @@ func LoadProfileSettings(paths platform.AppPaths, filename string) (domain.Setti
 	if !exists {
 		return domain.Settings{}, apperrors.New("invalid_config", "channels.json is missing")
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return domain.Settings{}, apperrors.New("invalid_config", "profile must be a regular file: "+filename)
-	}
-	raw, err := os.ReadFile(path)
+	enabled, err := readProfileEnabled(path, filename, false)
 	if err != nil {
-		return domain.Settings{}, apperrors.New("invalid_config", "profile cannot be read: "+filename)
-	}
-	enabled, err := settingsformat.ParseProfileTOML(string(raw))
-	if err != nil {
-		return domain.Settings{}, apperrors.New("invalid_config", filename+": "+err.Error())
+		return domain.Settings{}, err
 	}
 	warnConflictingProfilePackages(filename, enabled)
 	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}

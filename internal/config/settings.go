@@ -54,6 +54,80 @@ func warnDroppedMergedEnabled(primary, legacy []string) {
 	}
 }
 
+// readLegacySettings reads the legacy settings.toml, if present. A
+// non-not-exist read error is returned unwrapped (callers wrap as they did
+// historically: the read-only loader returns it raw, EnsureConfiguration
+// wraps it as io_error); a parse error is already invalid_config.
+func readLegacySettings(paths platform.AppPaths) (domain.Settings, bool, error) {
+	raw, err := os.ReadFile(paths.Settings)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return domain.Settings{}, false, nil
+		}
+		return domain.Settings{}, false, err
+	}
+	if strings.TrimSpace(string(raw)) == "enabled = true" {
+		return settingsformat.DefaultSettings(), true, nil
+	}
+	legacy, err := settingsformat.ParseSettingsTOML(string(raw))
+	if err != nil {
+		return domain.Settings{}, true, apperrors.New("invalid_config", err.Error())
+	}
+	return legacy, true, nil
+}
+
+// channelsWithLegacyMerge resolves channels.json merged (in memory only)
+// with any legacy settings.toml channels, exactly as both the read-only
+// loader and EnsureConfiguration historically did inline: synthesized
+// defaults when channels.json is absent, legacy-first merge in that case
+// so defaults do not shadow an explicitly configured legacy channel, and
+// a channels-only NormalizeSettings. It returns whether channels.json
+// existed; writing it back remains the caller's decision.
+func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, legacyExists bool) ([]domain.Channel, bool, error) {
+	channels, exists, err := ReadChannels(paths.Channels)
+	if err != nil {
+		return nil, exists, err
+	}
+	if !exists {
+		channels = settingsformat.DefaultSettings().Channels
+	}
+	if legacyExists && !exists {
+		// Synthesized defaults must not shadow an explicitly
+		// configured legacy channel of the same name (e.g. termux).
+		warnDroppedMergedChannels(legacy.Channels, channels)
+		channels = mergeChannels(legacy.Channels, channels)
+	} else if legacyExists {
+		warnDroppedMergedChannels(channels, legacy.Channels)
+		channels = mergeChannels(channels, legacy.Channels)
+	}
+	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
+	if err := settingsformat.NormalizeSettings(&channelSettings); err != nil {
+		return nil, exists, err
+	}
+	return channelSettings.Channels, exists, nil
+}
+
+// mergeLegacyEnabledWarned merges legacy enabled entries into enabled,
+// warning about each legacy entry dropped as a duplicate.
+func mergeLegacyEnabledWarned(enabled, legacy []string) []string {
+	warnDroppedMergedEnabled(enabled, legacy)
+	return mergeProfileEnabled(enabled, legacy)
+}
+
+// mergeLegacyIntoProfileFile folds legacy enabled entries into the named
+// profile on disk (EnsureConfiguration migration). It intentionally uses
+// the strict LoadProfileSettings, so conflicting-version warnings fire on
+// the pre-merge profile entries as before; the read-only loader instead
+// merges in memory first and warns on the merged set.
+func mergeLegacyIntoProfileFile(paths platform.AppPaths, filename string, legacy domain.Settings) error {
+	settings, err := LoadProfileSettings(paths, filename)
+	if err != nil {
+		return err
+	}
+	settings.Enabled = mergeLegacyEnabledWarned(settings.Enabled, legacy.Enabled)
+	return WriteProfile(paths, filename, settings.Enabled)
+}
+
 func CloneSettings(settings domain.Settings) domain.Settings {
 	return domain.Settings{
 		Channels:                  append([]domain.Channel(nil), settings.Channels...),
@@ -166,42 +240,14 @@ func LoadNamedSettingsWithOptions(paths platform.AppPaths, name string, dryRun b
 // An omitted name means the currently loaded profile; an explicit name does
 // not change which profile is loaded.
 func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Settings, error) {
-	var legacy domain.Settings
-	legacyExists := false
-	if raw, readErr := os.ReadFile(paths.Settings); readErr == nil {
-		legacyExists = true
-		if strings.TrimSpace(string(raw)) != "enabled = true" {
-			legacy, readErr = settingsformat.ParseSettingsTOML(string(raw))
-			if readErr != nil {
-				return domain.Settings{}, apperrors.New("invalid_config", readErr.Error())
-			}
-		} else {
-			legacy = settingsformat.DefaultSettings()
-		}
-	} else if !os.IsNotExist(readErr) {
-		return domain.Settings{}, readErr
-	}
-	channels, exists, err := ReadChannels(paths.Channels)
+	legacy, legacyExists, err := readLegacySettings(paths)
 	if err != nil {
 		return domain.Settings{}, err
 	}
-	if !exists {
-		channels = settingsformat.DefaultSettings().Channels
-	}
-	if legacyExists && !exists {
-		// Synthesized defaults must not shadow an explicitly
-		// configured legacy channel of the same name (e.g. termux).
-		warnDroppedMergedChannels(legacy.Channels, channels)
-		channels = mergeChannels(legacy.Channels, channels)
-	} else if legacyExists {
-		warnDroppedMergedChannels(channels, legacy.Channels)
-		channels = mergeChannels(channels, legacy.Channels)
-	}
-	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
-	if err := settingsformat.NormalizeSettings(&channelSettings); err != nil {
+	channels, _, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
+	if err != nil {
 		return domain.Settings{}, err
 	}
-	channels = channelSettings.Channels
 
 	filename := strings.TrimSpace(requested)
 	if filename == "" || filename == "@default" {
@@ -254,21 +300,17 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if err != nil {
 		return domain.Settings{}, err
 	}
-	raw, readErr := os.ReadFile(path)
-	enabled := []string{}
-	if readErr == nil {
-		enabled, err = settingsformat.ParseProfileTOML(string(raw))
-		if err != nil {
-			return domain.Settings{}, apperrors.New("invalid_config", filename+": "+err.Error())
-		}
-	} else if !os.IsNotExist(readErr) {
-		return domain.Settings{}, readErr
+	enabled, err := readProfileEnabled(path, filename, true)
+	if err != nil {
+		return domain.Settings{}, err
 	}
 	if legacyExists {
-		warnDroppedMergedEnabled(enabled, legacy.Enabled)
-		enabled = mergeProfileEnabled(enabled, legacy.Enabled)
+		enabled = mergeLegacyEnabledWarned(enabled, legacy.Enabled)
 	}
 	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}
+	// Intentional divergence from LoadProfileSettings: the read-only
+	// loader reads the generation pointer raw (no ID/manifest validation
+	// via profilefiles.ReadCurrent) and never errors on a missing one.
 	if raw, markerErr := os.ReadFile(filepath.Join(paths.Profiles, strings.TrimSuffix(filename, ".toml"), ".generation")); markerErr == nil {
 		settings.GenerationID = strings.TrimSpace(string(raw))
 	} else if !os.IsNotExist(markerErr) {
@@ -308,44 +350,20 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		return apperrors.New("io_error", err.Error())
 	}
 
-	var legacy domain.Settings
-	legacyExists := false
-	if raw, err := os.ReadFile(paths.Settings); err == nil {
-		legacyExists = true
-		if strings.TrimSpace(string(raw)) != "enabled = true" {
-			legacy, err = settingsformat.ParseSettingsTOML(string(raw))
-			if err != nil {
-				return apperrors.New("invalid_config", err.Error())
-			}
-		} else {
-			legacy = settingsformat.DefaultSettings()
+	legacy, legacyExists, err := readLegacySettings(paths)
+	if err != nil {
+		if _, ok := apperrors.As(err); ok {
+			return err // parse error, already invalid_config
 		}
-	} else if !os.IsNotExist(err) {
 		return apperrors.New("io_error", err.Error())
 	}
 
-	channels, channelsExist, err := ReadChannels(paths.Channels)
+	channels, channelsExist, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
 	if err != nil {
 		return err
 	}
-	if !channelsExist {
-		channels = settingsformat.DefaultSettings().Channels
-	}
-	if legacyExists && !channelsExist {
-		// Synthesized defaults must not shadow an explicitly
-		// configured legacy channel of the same name (e.g. termux).
-		warnDroppedMergedChannels(legacy.Channels, channels)
-		channels = mergeChannels(legacy.Channels, channels)
-	} else if legacyExists {
-		warnDroppedMergedChannels(channels, legacy.Channels)
-		channels = mergeChannels(channels, legacy.Channels)
-	}
-	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
-	if err := settingsformat.NormalizeSettings(&channelSettings); err != nil {
-		return err
-	}
 	if !channelsExist || legacyExists {
-		if err := WriteChannels(paths.Channels, channelSettings.Channels); err != nil {
+		if err := WriteChannels(paths.Channels, channels); err != nil {
 			return apperrors.New("io_error", err.Error())
 		}
 	}
@@ -368,13 +386,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		} else {
 			filename = newestProfile(paths, profiles)
 			if legacyExists {
-				settings, loadErr := LoadProfileSettings(paths, filename)
-				if loadErr != nil {
-					return loadErr
-				}
-				warnDroppedMergedEnabled(settings.Enabled, legacy.Enabled)
-				settings.Enabled = mergeProfileEnabled(settings.Enabled, legacy.Enabled)
-				if err := WriteProfile(paths, filename, settings.Enabled); err != nil {
+				if err := mergeLegacyIntoProfileFile(paths, filename, legacy); err != nil {
 					return err
 				}
 			}
@@ -383,13 +395,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 			return err
 		}
 	} else if legacyExists {
-		settings, loadErr := LoadProfileSettings(paths, filename)
-		if loadErr != nil {
-			return loadErr
-		}
-		warnDroppedMergedEnabled(settings.Enabled, legacy.Enabled)
-		settings.Enabled = mergeProfileEnabled(settings.Enabled, legacy.Enabled)
-		if err := WriteProfile(paths, filename, settings.Enabled); err != nil {
+		if err := mergeLegacyIntoProfileFile(paths, filename, legacy); err != nil {
 			return err
 		}
 	}
