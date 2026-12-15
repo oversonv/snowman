@@ -209,7 +209,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			plan.Opts.OnResolveStart()
 		}
 	})
-	index, err := apt.LoadRepositoryIndexCached(plan.Opts.context(), channel, plan.Opts.cacheOptions(), plan.Indexes)
+	index, err := repositoryLoader.LoadIndexCached(plan.Opts.context(), channel, plan.Opts.cacheOptions(), plan.Indexes)
 	if err != nil {
 		return err
 	}
@@ -541,7 +541,7 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 
 	for _, alternative := range alternatives {
 		name, constraint := alternative[0], alternative[1]
-		repo, _, resolvedVersion, selectedEntry, selectErr := apt.SelectRepositoryVersionCached(plan.Opts.context(), settings, name, constraint, preferredRepo, plan.Opts.cacheOptions(), plan.Indexes)
+		repo, _, resolvedVersion, selectedEntry, selectErr := repositoryLoader.SelectVersionCached(plan.Opts.context(), settings, name, constraint, preferredRepo, plan.Opts.cacheOptions(), plan.Indexes)
 		if selectErr != nil {
 			lastErr = selectErr
 			continue

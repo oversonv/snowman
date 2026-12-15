@@ -169,7 +169,7 @@ func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spe
 		if !exists {
 			return apperrors.New("channel_not_found", pkgRepo)
 		}
-		index, err := apt.LoadRepositoryIndexCached(opts.context(), channel, opts.cacheOptions(), plan.Indexes)
+		index, err := repositoryLoader.LoadIndexCached(opts.context(), channel, opts.cacheOptions(), plan.Indexes)
 		if err != nil {
 			return err
 		}
@@ -277,7 +277,7 @@ func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, make
 		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(packageName)]; exists {
 			preferredRepo = installed.Source
 		}
-		repo, _, resolvedVersion, _, err := apt.FindRepositoryVersionCached(opts.context(), settings, packageName, oldVersion, preferredRepo, opts.cacheOptions(), plan.Indexes)
+		repo, _, resolvedVersion, _, err := repositoryLoader.FindVersionCached(opts.context(), settings, packageName, oldVersion, preferredRepo, opts.cacheOptions(), plan.Indexes)
 		if err != nil {
 			return err
 		}
