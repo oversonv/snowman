@@ -368,12 +368,24 @@ func PackagesForProfile(db domain.Database, profile string) map[string]domain.In
 	if !hasClosure {
 		return packages
 	}
+	// PERF-10: size the result once and normalise each closure name a
+	// single time (previously up to 3x per entry). A raw-equal
+	// pkg.Name needs no second normalisation: equal strings normalise
+	// equally. No cross-call caching is done here — callers mutate db
+	// maps in place between calls (e.g. SetProfileClosure during
+	// commit, before the post-commit PackagesForProfile(newDB) read),
+	// so a memo keyed on the by-value Database would serve stale views.
+	packages = make(map[string]domain.InstalledPackage, len(closure))
 	for name, artifactID := range closure {
 		pkg, exists := db.Artifacts[artifactID]
-		if !exists || versionpkg.NormalizePackageName(pkg.Name) != versionpkg.NormalizePackageName(name) {
+		if !exists {
 			continue
 		}
-		packages[versionpkg.NormalizePackageName(name)] = pkg
+		key := versionpkg.NormalizePackageName(name)
+		if pkg.Name != name && versionpkg.NormalizePackageName(pkg.Name) != key {
+			continue
+		}
+		packages[key] = pkg
 	}
 	return packages
 }
