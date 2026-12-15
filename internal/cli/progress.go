@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"github.com/oversonv/snowman/internal/app"
+	"io"
 	"math/rand"
 	"os"
 	"strings"
@@ -43,6 +44,44 @@ type operationProgress struct {
 	done       chan struct{}
 	stopOnce   sync.Once
 	drawnLines int
+
+	// out receives live-screen writes; nil means os.Stdout. Tests inject a
+	// counting writer (PERF-12 render-coalescing harness).
+	out io.Writer
+	// lastFrame holds the truncated lines of the last frame actually
+	// written, for identical-frame coalescing in drawLinesLocked.
+	lastFrame []string
+	// termWidthCache/termWidthAt cache terminalColumns() for
+	// progressWidthCacheTTL so ticks don't ioctl per frame (PERF-12).
+	termWidthCache int
+	termWidthAt    time.Time
+}
+
+func (p *operationProgress) stdout() io.Writer {
+	if p.out != nil {
+		return p.out
+	}
+	return os.Stdout
+}
+
+// terminalWidthLocked returns the cached terminal width, re-querying at
+// most once per progressWidthCacheTTL. Caller must hold p.mu.
+func (p *operationProgress) terminalWidthLocked() int {
+	now := time.Now()
+	if p.termWidthCache > 0 && now.Sub(p.termWidthAt) < progressWidthCacheTTL {
+		return p.termWidthCache
+	}
+	p.termWidthCache = terminalColumns()
+	p.termWidthAt = now
+	return p.termWidthCache
+}
+
+func (p *operationProgress) progressLineWidthLocked() int {
+	width := p.terminalWidthLocked()
+	if width <= 1 {
+		return 1
+	}
+	return width - 1
 }
 
 func progressCompletionLabel(label string) string {
@@ -161,16 +200,10 @@ func (p *operationProgress) loop() {
 	}
 }
 
-// progressLineWidth returns the terminal width available for a single-line
-// progress display. Keeping the live display to one physical row avoids
-// cursor-up redraws, which are unreliable in some Android terminal setups.
-func progressLineWidth() int {
-	width := terminalColumns()
-	if width <= 1 {
-		return 1
-	}
-	return width - 1
-}
+// progressLineWidthLocked (above) returns the terminal width available for
+// a single-line progress display from the per-instance cache. Keeping the
+// live display to one physical row avoids cursor-up redraws, which are
+// unreliable in some Android terminal setups.
 
 func truncateProgressLine(value string, maxColumns int) string {
 	if maxColumns <= 0 {
@@ -245,7 +278,7 @@ func (p *operationProgress) buildLiveLinesLocked() []string {
 		header := fmt.Sprintf("%s %s (%d/%d)", spin, headerText, doneCount, totalCount)
 		lines := make([]string, 0, 1+len(active))
 		lines = append(lines, header)
-		width := terminalColumns()
+		width := p.terminalWidthLocked()
 		for _, entry := range active {
 			lines = append(lines, formatDownloadLine(entry.name, entry.done, entry.total, maxLabel, width, p.colored))
 		}
@@ -355,30 +388,59 @@ func (p *operationProgress) drawLocked() {
 		snowLabel = "\033[2m" + snowLabel + resetColor
 	}
 	lines := append([]string{fmt.Sprintf("%s %s", p.snow.render(p.colored), snowLabel)}, p.buildLiveLinesLocked()...)
-	width := progressLineWidth()
+	p.drawLinesLocked(lines)
+}
+
+// drawLinesLocked writes one live frame unless its truncated lines are
+// identical to the last frame written (PERF-12 render coalescing). The
+// 40ms ticker, 80ms spinner and 180ms snow step mean many ticks produce
+// byte-identical frames; skipping those removes redundant terminal writes
+// without changing cadence or content. A width change alters the truncated
+// lines, so resizes still redraw. Reports whether a frame was written.
+// Caller must hold p.mu.
+func (p *operationProgress) drawLinesLocked(lines []string) bool {
+	width := p.progressLineWidthLocked()
+	truncated := make([]string, len(lines))
 	for i := range lines {
-		lines[i] = truncateProgressLine(lines[i], width)
+		truncated[i] = truncateProgressLine(lines[i], width)
+	}
+	if equalStringSlices(truncated, p.lastFrame) {
+		return false
 	}
 	var b strings.Builder
 	if p.drawnLines > 1 {
 		fmt.Fprintf(&b, "\033[%dA", p.drawnLines-1)
 	}
-	for i, line := range lines {
+	for i, line := range truncated {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
 		b.WriteString("\r\033[2K")
 		b.WriteString(line)
 	}
-	extra := p.drawnLines - len(lines)
+	extra := p.drawnLines - len(truncated)
 	for i := 0; i < extra; i++ {
 		b.WriteString("\r\n\033[2K")
 	}
 	if extra > 0 {
 		fmt.Fprintf(&b, "\033[%dA", extra)
 	}
-	p.drawnLines = len(lines)
-	fmt.Fprint(os.Stdout, b.String())
+	p.drawnLines = len(truncated)
+	fmt.Fprint(p.stdout(), b.String())
+	p.lastFrame = truncated
+	return true
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *operationProgress) clearDrawnLocked() string {
@@ -396,6 +458,7 @@ func (p *operationProgress) clearDrawnLocked() string {
 		fmt.Fprintf(&b, "\033[%dA", p.drawnLines-1)
 	}
 	p.drawnLines = 0
+	p.lastFrame = nil
 	return b.String()
 }
 
@@ -407,6 +470,10 @@ func (p *operationProgress) setResolving(detail string) {
 	defer p.mu.Unlock()
 	p.phase = "resolving"
 	p.resolveDetail = detail
+	// No immediate draw: OnResolveStep fires per dependency, so this is a
+	// high-frequency detail update coalesced by the ticker (PERF-12), not
+	// a once-per-operation phase transition like startPreparing/
+	// startInstalling below.
 }
 
 func (p *operationProgress) addLog(lines ...string) {
@@ -430,7 +497,7 @@ func (p *operationProgress) startPreparing(items []app.DownloadProgressItem) {
 	defer p.mu.Unlock()
 	if p.paused {
 		p.paused = false
-		fmt.Fprint(os.Stdout, "\033[?25l")
+		fmt.Fprint(p.stdout(), "\033[?25l")
 	}
 	p.phase = "preparing"
 	p.downloadStart = time.Now()
@@ -440,6 +507,9 @@ func (p *operationProgress) startPreparing(items []app.DownloadProgressItem) {
 	for _, item := range items {
 		p.downloads[item.Name] = &downloadEntryState{name: item.Name, total: item.Total}
 		p.downloadOrder = append(p.downloadOrder, item.Name)
+	}
+	if !p.paused && !p.closed {
+		p.drawLocked()
 	}
 }
 
@@ -455,6 +525,12 @@ func (p *operationProgress) updateDownload(name string, done, total int64) {
 		p.downloads[name] = entry
 		p.downloadOrder = append(p.downloadOrder, name)
 	}
+	// PERF-12: per-32KiB callbacks only mutate state (rendering is
+	// ticker-driven and coalesced in drawLinesLocked); an unchanged
+	// update is a no-op. The latest done/total always win otherwise.
+	if entry.done == done && (total <= 0 || entry.total == total) {
+		return
+	}
 	entry.done = done
 	if total > 0 {
 		entry.total = total
@@ -469,7 +545,7 @@ func (p *operationProgress) startInstalling(verb string, total int) {
 	defer p.mu.Unlock()
 	if p.paused {
 		p.paused = false
-		fmt.Fprint(os.Stdout, "\033[?25l")
+		fmt.Fprint(p.stdout(), "\033[?25l")
 	}
 	if p.phase == "preparing" && !p.downloadLogged && len(p.downloadOrder) > 0 {
 		p.log = append(p.log, formatSummaryLine("Prepared", len(p.downloadOrder), time.Since(p.downloadStart)))
@@ -479,6 +555,9 @@ func (p *operationProgress) startInstalling(verb string, total int) {
 	p.installVerb = verb
 	p.installDone = 0
 	p.installTotal = total
+	if !p.paused && !p.closed {
+		p.drawLocked()
+	}
 }
 
 func (p *operationProgress) updateInstall(done, total int) {
@@ -510,7 +589,7 @@ func (p *operationProgress) pause() {
 		b.WriteByte('\n')
 	}
 	b.WriteString("\033[?25h")
-	fmt.Fprint(os.Stdout, b.String())
+	fmt.Fprint(p.stdout(), b.String())
 	p.log = nil
 }
 
@@ -537,7 +616,7 @@ func (p *operationProgress) abort() {
 	b.WriteString(p.clearDrawnLocked())
 	b.WriteString("\n")
 	b.WriteString("\033[?25h")
-	fmt.Fprint(os.Stdout, b.String())
+	fmt.Fprint(p.stdout(), b.String())
 }
 
 func (p *operationProgress) complete() {
@@ -584,7 +663,7 @@ func (p *operationProgress) closeWithLines(keep ...string) {
 		b.WriteByte('\n')
 	}
 	b.WriteString("\033[?25h")
-	fmt.Fprint(os.Stdout, b.String())
+	fmt.Fprint(p.stdout(), b.String())
 }
 
 var progressFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}

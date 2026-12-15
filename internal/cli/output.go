@@ -34,8 +34,12 @@ const (
 	colorResetFg         = "\033[39m"
 	progressTickInterval = 40 * time.Millisecond
 	spinnerFrameInterval = 80 * time.Millisecond
-	snowWidth            = 5
-	snowDelay            = 180 * time.Millisecond
+	// progressWidthCacheTTL bounds how long a live progress instance reuses
+	// its cached terminal width between TIOCGWINSZ ioctls (PERF-12). A
+	// terminal resize is reflected within this window.
+	progressWidthCacheTTL = 500 * time.Millisecond
+	snowWidth             = 5
+	snowDelay             = 180 * time.Millisecond
 )
 
 func terminalColumns() int {
