@@ -95,7 +95,7 @@ step_begin() { # LABEL
 		_i=0
 		while :; do
 			for _f in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do
-				draw "$(paint "$1" "$UI_WHITE") $(paint "$_f" "$UI_GRAY")"
+				draw "$(paint "$_f" "$UI_GRAY") $(paint "$1" "$UI_WHITE")"
 				sleep "$UI_PAUSE"
 				_i=$((_i + 1))
 			done

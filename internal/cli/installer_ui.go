@@ -140,7 +140,8 @@ func (ui *installerUI) Spinner(label, done string, work func() error) error {
 
 func (ui *installerUI) drawSpinnerFrame(label string, frame int) {
 	f := brailleFrames[frame%len(brailleFrames)]
-	ui.draw(fmt.Sprintf("%s %s", ui.paint(label, uiWhite), ui.paint(f, uiGray)))
+	// Spinner frame on the LEFT of the label.
+	ui.draw(fmt.Sprintf("%s %s", ui.paint(f, uiGray), ui.paint(label, uiWhite)))
 }
 
 // Shimmer sweeps a white highlight across word left-to-right while work
