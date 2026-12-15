@@ -134,7 +134,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			if err != nil {
 				return reportError(ctx, err)
 			}
-			wouldRemove := countPrunableGenerations(generations, current, keep)
+			wouldRemove := config.CountPrunableGenerations(generations, current, keep)
 			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvAccent("Would prune"), wouldRemove, len(generations)-wouldRemove)
 			if gc {
 				gcReport, err := app.CollectStoreGC(paths, db, true)
@@ -312,59 +312,14 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 	return 0
 }
 
-// resolveProfileGenerationSelector resolves a `profiles show` selector
-// against the chronological generation list: empty means the current
-// generation, a canonical positive number is a 1-based chronological
-// index, and anything else must be an exact generation ID. This duplicates
-// the minimal logic of the unexported config.resolveGenerationSelector
-// (whose empty selector instead means "previous generation" for rollback),
-// because that helper is not exported to this package.
-func resolveProfileGenerationSelector(generations []ProfileGeneration, current, selector string) (ProfileGeneration, error) {
-	if selector == "" {
-		for _, generation := range generations {
-			if generation.ID == current && current != "" {
-				return generation, nil
-			}
-		}
-		return ProfileGeneration{}, appError("invalid_database", "current profile generation is missing")
-	}
-	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector {
-		if number > len(generations) {
-			return ProfileGeneration{}, appError("profile_not_found", "generation "+selector)
-		}
-		return generations[number-1], nil
-	}
-	for _, generation := range generations {
-		if generation.ID == selector {
-			return generation, nil
-		}
-	}
-	return ProfileGeneration{}, appError("profile_not_found", "generation "+selector)
-}
-
 func resolveProfileGenerationForShow(paths AppPaths, name, selector string) (ProfileGeneration, error) {
 	generations, current, err := config.ListProfileGenerations(paths, name)
 	if err != nil {
 		return ProfileGeneration{}, err
 	}
-	return resolveProfileGenerationSelector(generations, current, selector)
-}
-
-// countPrunableGenerations mirrors the retention rule in
-// config.PruneProfileGenerations (current always retained, then newest
-// first up to keep) so a dry-run prune can report without mutating.
-func countPrunableGenerations(generations []ProfileGeneration, current string, keep int) int {
-	retain := map[string]bool{current: true}
-	for i := len(generations) - 1; i >= 0 && len(retain) < keep; i-- {
-		retain[generations[i].ID] = true
-	}
-	count := 0
-	for _, generation := range generations {
-		if !retain[generation.ID] {
-			count++
-		}
-	}
-	return count
+	// Empty selector means the current generation for `profiles show`
+	// (rollback uses GenerationSelectorPrevious; see config).
+	return config.ResolveGenerationSelector(generations, current, selector, config.GenerationSelectorCurrent)
 }
 
 func renderProfileGeneration(generation ProfileGeneration, current bool) {

@@ -254,30 +254,91 @@ func ListProfileGenerations(paths platform.AppPaths, name string) ([]domain.Prof
 	return generations, current, nil
 }
 
-func resolveGenerationSelector(generations []domain.ProfileGeneration, current, selector string) (string, error) {
+// GenerationSelectorEmptyMode selects what an empty generation selector
+// means. The two callers genuinely differ: `profiles show` with no selector
+// shows the current generation, while `profiles rollback` with no selector
+// rolls back to the previous generation.
+type GenerationSelectorEmptyMode int
+
+const (
+	// GenerationSelectorCurrent resolves an empty selector to the current
+	// generation (used by `profiles show`).
+	GenerationSelectorCurrent GenerationSelectorEmptyMode = iota
+	// GenerationSelectorPrevious resolves an empty selector to the
+	// generation immediately before the current one (used by rollback).
+	GenerationSelectorPrevious
+)
+
+// ResolveGenerationSelector resolves a selector against the chronological
+// generation list. An empty selector follows emptyMode; a canonical positive
+// number is a 1-based chronological index (non-canonical forms such as "0",
+// "01" or "+1" fall through to exact-ID matching); anything else must be an
+// exact generation ID.
+func ResolveGenerationSelector(generations []domain.ProfileGeneration, current, selector string, emptyMode GenerationSelectorEmptyMode) (domain.ProfileGeneration, error) {
 	if selector == "" {
-		for i, generation := range generations {
-			if generation.ID == current {
-				if i == 0 {
-					return "", apperrors.New("invalid_config", "no older generation available for rollback")
+		switch emptyMode {
+		case GenerationSelectorCurrent:
+			if current != "" {
+				for _, generation := range generations {
+					if generation.ID == current {
+						return generation, nil
+					}
 				}
-				return generations[i-1].ID, nil
 			}
+		case GenerationSelectorPrevious:
+			for i, generation := range generations {
+				if generation.ID == current {
+					if i == 0 {
+						return domain.ProfileGeneration{}, apperrors.New("invalid_config", "no older generation available for rollback")
+					}
+					return generations[i-1], nil
+				}
+			}
+		default:
+			return domain.ProfileGeneration{}, apperrors.New("invalid_config", "unknown generation selector mode")
 		}
-		return "", apperrors.New("invalid_database", "current profile generation is missing")
+		return domain.ProfileGeneration{}, apperrors.New("invalid_database", "current profile generation is missing")
 	}
 	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector {
 		if number > len(generations) {
-			return "", apperrors.New("profile_not_found", "generation "+selector)
+			return domain.ProfileGeneration{}, apperrors.New("profile_not_found", "generation "+selector)
 		}
-		return generations[number-1].ID, nil
+		return generations[number-1], nil
 	}
 	for _, generation := range generations {
 		if generation.ID == selector {
-			return selector, nil
+			return generation, nil
 		}
 	}
-	return "", apperrors.New("profile_not_found", "generation "+selector)
+	return domain.ProfileGeneration{}, apperrors.New("profile_not_found", "generation "+selector)
+}
+
+// retainedGenerationIDs computes the generations kept by a prune: the
+// current generation is always retained, then newest first up to keep
+// generations in total. Note current counts toward keep even when empty,
+// matching PruneProfileGenerations' long-standing behavior.
+func retainedGenerationIDs(generations []domain.ProfileGeneration, current string, keep int) map[string]bool {
+	retain := map[string]bool{current: true}
+	for i := len(generations) - 1; i >= 0 && len(retain) < keep; i-- {
+		retain[generations[i].ID] = true
+	}
+	return retain
+}
+
+// CountPrunableGenerations reports how many generations a prune with the
+// given keep count would remove, without mutating anything. It shares the
+// retention rule with PruneProfileGenerations so dry-run counts cannot drift
+// from real prune behavior. Callers must pass keep >= 1 (enforced by
+// PruneProfileGenerations and the CLI argument validation).
+func CountPrunableGenerations(generations []domain.ProfileGeneration, current string, keep int) int {
+	retain := retainedGenerationIDs(generations, current, keep)
+	count := 0
+	for _, generation := range generations {
+		if !retain[generation.ID] {
+			count++
+		}
+	}
+	return count
 }
 
 // PruneProfileGenerations removes old history manifests but always retains the
@@ -293,10 +354,7 @@ func PruneProfileGenerations(paths platform.AppPaths, name string, keep int) (in
 	if err != nil {
 		return 0, err
 	}
-	retain := map[string]bool{current: true}
-	for i := len(generations) - 1; i >= 0 && len(retain) < keep; i-- {
-		retain[generations[i].ID] = true
-	}
+	retain := retainedGenerationIDs(generations, current, keep)
 	changes := []transaction.FileChange{}
 	for _, generation := range generations {
 		if retain[generation.ID] {
@@ -354,10 +412,11 @@ func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan fu
 	if listErr != nil {
 		return listErr
 	}
-	id, err = resolveGenerationSelector(gens, currentID, id)
+	resolved, err := ResolveGenerationSelector(gens, currentID, id, GenerationSelectorPrevious)
 	if err != nil {
 		return err
 	}
+	id = resolved.ID
 	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, filename, id)
 	if err != nil {
 		return err
