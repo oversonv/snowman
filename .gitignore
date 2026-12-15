@@ -13,3 +13,4 @@
 *.test
 *.bak
 coverage.out
+cover.out

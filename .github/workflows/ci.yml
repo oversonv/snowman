@@ -11,14 +11,48 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # QUAL-03: total statement-coverage floor (percent). Ratchet upward as
+    # coverage improves; do not lower it to make a red build pass. Raising
+    # coverage in config/app is tracked under QUAL-02.
+    # Measured baseline: 47.7% total via
+    #   go test -coverprofile=cover.out ./... && go tool cover -func=cover.out
+    # locally on go1.27.4 (android/arm64). CI runs go 1.20.x on linux/amd64,
+    # where statement counting/platform paths may differ slightly, hence the
+    # threshold is set 5.7 points below the measured total (47.7 - 5.7 = 42.0)
+    # rather than exactly at it. Coverage is measured in this existing test
+    # job: the coverprofile run IS the test run (no second test execution),
+    # unlike a dedicated coverage job which would double that cost, and no
+    # third-party service (e.g. Codecov, needing a token/external upload) is
+    # introduced -- only the first-party upload action below.
+    env:
+      COVERAGE_MIN: '42.0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.20.x'
-      - run: go test ./...
+      - run: go test -coverprofile=cover.out ./...
       - run: go vet ./...
       - run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+      - name: Enforce coverage floor (QUAL-03)
+        run: |
+          total=$(go tool cover -func=cover.out | awk '/^total:/ { gsub("%", "", $3); print $3 }')
+          echo "Total coverage: ${total}% (minimum: ${COVERAGE_MIN}%)"
+          awk -v total="$total" -v min="$COVERAGE_MIN" \
+            'BEGIN { if (total + 0 < min + 0) { print "FAIL: coverage " total "% is below minimum " min "%"; exit 1 } }'
+      # actions/upload-artifact@v4: first-party, matching the checkout@v4
+      # major already used here (setup-go is @v5). No new third-party action.
+      # if: always() so the profile is preserved for diagnosis even when the
+      # test or coverage-threshold step above fails; retention-days stays
+      # short because the profile is a CI diagnostic, not a release artifact.
+      - name: Upload coverage profile (QUAL-03)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: cover.out
+          retention-days: 14
+          if-no-files-found: warn
   # QUAL-05: race detector on linux/amd64 (CGO required; unsupported on android).
   # Separate job so the plain test job above keeps its existing semantics and
   # a race failure is attributable at a glance. Runs in parallel with test.
