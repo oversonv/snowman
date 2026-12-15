@@ -106,12 +106,12 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			return reportError(ctx, err)
 		}
 	case "profiles install":
-		if err := config.InstallProfile(paths, arg); err != nil {
+		if err := app.InstallProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Created profile", arg, "")
 	case "profiles remove":
-		if err := config.RemoveProfile(paths, arg); err != nil {
+		if err := app.RemoveProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Removed profile", arg, "")
@@ -134,7 +134,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			if err != nil {
 				return reportError(ctx, err)
 			}
-			wouldRemove := config.CountPrunableGenerations(generations, current, keep)
+			wouldRemove := app.CountPrunableGenerations(generations, current, keep)
 			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvAccent("Would prune"), wouldRemove, len(generations)-wouldRemove)
 			if gc {
 				gcReport, err := app.CollectStoreGC(paths, db, true)
@@ -145,7 +145,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			}
 			return 0
 		}
-		removed, err := config.PruneProfileGenerations(paths, arg, keep)
+		removed, err := app.PruneProfileGenerations(paths, arg, keep)
 		if err != nil {
 			return reportError(ctx, err)
 		}
@@ -189,13 +189,13 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		var changes []PackageTransactionItem
 		var progress *operationProgress
 		operationStarted := time.Now()
-		err := config.RollbackProfileWithPlan(paths, arg, genID, func(resolved []PackageTransactionItem) {
+		err := app.RollbackProfileWithPlan(paths, arg, genID, func(resolved []PackageTransactionItem) {
 			changes = resolved
 			progress = startOperationProgress("Updates")
 			if progress == nil {
 				fmt.Printf("%s\n", uvDim("Restoring profile generation..."))
 			}
-		}, app.CommitConfigPlan, app.ConfigPlanChanges)
+		})
 		if progress != nil {
 			if err == nil {
 				progress.complete()
@@ -217,7 +217,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			renderActionSuccess("Restored profile", arg, targetLabel)
 		}
 	case "profiles use", "profiles switch":
-		if err := config.UseProfile(paths, arg, app.CommitConfigPlan); err != nil {
+		if err := app.UseProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Loaded profile", arg, "")

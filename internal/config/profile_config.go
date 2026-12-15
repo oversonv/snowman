@@ -24,6 +24,11 @@ func reportWarning(message string) {
 	_, _ = os.Stderr.WriteString("warning: " + message + "\n")
 }
 
+// ReportWarning writes a user-facing warning to stderr. Exported for
+// app, which owns profile lifecycle orchestration since ARCH-01/11 and
+// needs the same legacy-entry migration warning config emits.
+func ReportWarning(message string) { reportWarning(message) }
+
 func stderrColorsEnabled() bool {
 	if os.Getenv("NO_COLOR") != "" {
 		return false
