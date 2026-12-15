@@ -66,6 +66,15 @@ func mapDebPayloadPath(raw string) (string, error) {
 	parts := strings.Split(value, "/")
 	switch parts[0] {
 	case "bin", "sbin", "games":
+		// INT-12 (deliberate, documented): sbin and games are folded
+		// into payload/bin. The store, database validation, profile
+		// launchers and journal all require entrypoints under
+		// payload/bin/, so distinct payload/sbin|games roots would be
+		// unreachable and invalid without a cross-scope \$PREFIX/bin
+		// layout redesign. A bin/foo vs sbin/foo name collision is a
+		// fatal duplicate-path error in deb.go, never a silent
+		// overwrite; directory entries for bin/sbin/games merge into
+		// the single payload/bin directory.
 		remaining := strings.TrimPrefix(value, parts[0])
 		remaining = strings.TrimPrefix(remaining, "/")
 		if remaining == "" {
@@ -102,15 +111,24 @@ func mapDebPayloadDirectoryPath(raw string) (string, bool) {
 func normalizeDebSymlinkTarget(storedName, originalName, rawTarget string) (string, error) {
 	var mappedTarget string
 	if strings.HasPrefix(rawTarget, "/") {
-		_, isAppPrefix := trimAndroidAppPrefix(strings.TrimPrefix(rawTarget, "/"))
-		allowed := isAppPrefix ||
-			strings.HasPrefix(rawTarget, "/usr/") || strings.HasPrefix(rawTarget, "/bin/") ||
-			strings.HasPrefix(rawTarget, "/sbin/") || strings.HasPrefix(rawTarget, "/etc/") ||
-			strings.HasPrefix(rawTarget, "/lib/") || strings.HasPrefix(rawTarget, "/lib64/")
-		if !allowed {
-			return "", fmt.Errorf("absolute symlink target is outside a supported package prefix")
+		// INT-12: any absolute target is accepted, but it is never
+		// preserved verbatim. The cleaned target is rewritten through
+		// mapDebPayloadPath into the payload namespace (/opt/foo ->
+		// payload/opt/foo, /usr/bin/foo -> payload/bin/foo, an Android
+		// app prefix -> payload/usr/...) and then relativised against
+		// the link's stored location below; the caller additionally
+		// requires platform.SafeSymlinkTarget. The stored target is
+		// therefore always relative and resolves inside payload/, so
+		// widening beyond the former /usr|/bin|/sbin|/etc|/lib whitelist
+		// cannot create a host-filesystem escape.
+		if strings.Contains(rawTarget, "\\") {
+			return "", fmt.Errorf("invalid symlink target")
 		}
-		target, err := mapDebPayloadPath(strings.TrimPrefix(rawTarget, "/"))
+		trimmed := strings.TrimPrefix(path.Clean(rawTarget), "/")
+		if trimmed == "" || trimmed == "." {
+			return "", fmt.Errorf("invalid symlink target")
+		}
+		target, err := mapDebPayloadPath(trimmed)
 		if err != nil {
 			return "", err
 		}
