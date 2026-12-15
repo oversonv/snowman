@@ -153,13 +153,27 @@ func CompareDebian(a, b string) (int, error) {
 }
 
 // Compare compares two version strings using PEP 440 or Debian ordering.
+//
+// Ambiguity decision: a bare hyphen form such as "1.0-1" is both a valid
+// PEP 440 post release (1.0.post1) and a valid Debian version (upstream 1.0,
+// revision 1), and Compare has no channel/scheme context to disambiguate.
+// When both sides parse as PEP 440 and at least one side spells the post
+// release explicitly (post/rev/r, e.g. "1.0.post1"), the pair is treated as
+// PEP 440, so "1.0-1" == "1.0.post1". Pairs with no explicit post marker
+// keep the previous dispatch (Debian when either side contains ":~-"),
+// preserving Debian semantics for pure Debian strings such as "1.0-1" vs
+// "1.0-2" and "1.0" vs "1.0-0".
 func Compare(a, b string) (int, error) {
+	pa, pb := ParsePEP440(a), ParsePEP440(b)
+	if pa.Valid && pb.Valid && (hasExplicitPEP440Post(a, pa) || hasExplicitPEP440Post(b, pb)) {
+		return ComparePEP440(a, b)
+	}
 	if strings.ContainsAny(a+b, ":~-") {
 		if cmp, err := CompareDebian(a, b); err == nil {
 			return cmp, nil
 		}
 	}
-	if ParsePEP440(a).Valid && ParsePEP440(b).Valid {
+	if pa.Valid && pb.Valid {
 		return ComparePEP440(a, b)
 	}
 	return CompareDebian(a, b)

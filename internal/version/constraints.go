@@ -74,7 +74,11 @@ func Satisfies(version, constraints string) (bool, error) {
 
 		candidateVersion := ParsePEP440(version)
 		wantedVersion := ParsePEP440(wanted)
-		if !candidateVersion.Valid || !wantedVersion.Valid || strings.ContainsAny(version+wanted, ":~-") || op == ">>" || op == "<<" {
+		// An explicit PEP 440 post marker on either side (see Compare) keeps
+		// the pair on the PEP 440 path even if the other side uses the bare
+		// hyphen form; otherwise ":~-" still routes to Debian via Compare.
+		explicitPost := hasExplicitPEP440Post(version, candidateVersion) || hasExplicitPEP440Post(wanted, wantedVersion)
+		if !candidateVersion.Valid || !wantedVersion.Valid || (strings.ContainsAny(version+wanted, ":~-") && !explicitPost) || op == ">>" || op == "<<" {
 			return CompareConstraint(version, wanted, op)
 		}
 		if op != "==" && op != "!=" && len(wantedVersion.Local) != 0 {

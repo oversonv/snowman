@@ -9,6 +9,9 @@ import (
 var (
 	pep440Pattern           = regexp.MustCompile(`(?i)^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:(?:[-_.]?)(a|b|c|rc|alpha|beta|pre|preview)(?:[-_.]?(\d+))?)?(?:(?:-(\d+))|(?:[-_.]?(post|rev|r)(?:[-_.]?(\d+))?))?(?:[-_.]?(dev)(?:[-_.]?(\d+))?)?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$`)
 	pep440LocalSplitPattern = regexp.MustCompile(`[-_.]`)
+	// Matches an explicit PEP 440 post marker (post/rev/r), as opposed to the
+	// bare hyphen-digit form (-N) which is also a Debian revision.
+	pep440ExplicitPostPattern = regexp.MustCompile(`(?i)(?:^|[-_.0-9])(?:post|rev|r)(?:[-_.]?\d|$)`)
 )
 
 type PEPVersion struct {
@@ -73,6 +76,20 @@ func ParsePEP440(value string) PEPVersion {
 		}
 	}
 	return v
+}
+
+// hasExplicitPEP440Post reports whether value uses an explicit PEP 440 post
+// marker (post/rev/r, e.g. ".post1") rather than only a bare hyphen post
+// ("-1"). The local segment after '+' is ignored. A bare "-N" is ambiguous
+// with a Debian revision, so it does not count as explicit.
+func hasExplicitPEP440Post(value string, parsed PEPVersion) bool {
+	if !parsed.Valid || parsed.Post == nil {
+		return false
+	}
+	if i := strings.IndexByte(value, '+'); i >= 0 {
+		value = value[:i]
+	}
+	return pep440ExplicitPostPattern.MatchString(value)
 }
 
 // IsValid reports whether v is a valid PEP 440 or Debian version.
