@@ -113,8 +113,8 @@ func TestFormatDownloadLineResponsiveWidth(t *testing.T) {
 		t.Fatalf("expected compact K tail on narrow terminal, got %q", narrow)
 	}
 	wide := formatDownloadLine("httpx", 35*1024, 70*1024, 6, 90, true)
-	if !strings.Contains(wide, "KiB") || !strings.Contains(wide, "\033[38;5;75m") {
-		t.Fatalf("expected KiB tail and accent bar on wide terminal, got %q", wide)
+	if !strings.Contains(wide, "KiB") || !strings.Contains(wide, "\033[37m") {
+		t.Fatalf("expected KiB tail and white bar on wide terminal, got %q", wide)
 	}
 }
 
