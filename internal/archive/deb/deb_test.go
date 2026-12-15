@@ -412,7 +412,103 @@ func TestDebianArchitectureRestrictionsAreApplied(t *testing.T) {
 	if _, _, err := FilterDebianArchitectureRestriction("bash [aarch64", "aarch64", "android"); err == nil {
 		t.Fatal("unterminated architecture restriction accepted")
 	}
-	if _, err := ParseDependencies("bash <stage1>"); err == nil {
-		t.Fatal("unsupported build-profile restriction was silently ignored")
+	if _, err := ParseDependencies("bash <stage1>"); err != nil {
+		t.Fatalf("positive build-profile restriction must drop the alternative, not error: %v", err)
+	}
+}
+
+// TestINT05Policy71Matrix covers the proven INT-05 divergences (Policy 7.1)
+// plus guards for cells that were already correct.
+func TestINT05Policy71Matrix(t *testing.T) {
+	hostArch := platform.DebianArchitecture()
+	foreignArch := "amd64"
+	if canonicalArchCPU(hostArch) == "amd64" {
+		foreignArch = "arm64"
+	}
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{name: "qualifier any", in: "foo:any (>= 2)", want: []string{"foo>=2"}},
+		{name: "qualifier native", in: "foo:native", want: []string{"foo"}},
+		{name: "qualifier all", in: "foo:all", want: []string{"foo"}},
+		{name: "qualifier host arch", in: "foo:" + hostArch, want: []string{"foo"}},
+		{name: "qualifier foreign arch dropped", in: "foo:" + foreignArch + " (>= 2), bar", want: []string{"bar"}},
+		{name: "qualifier after version", in: "foo (>= 2):any", want: []string{"foo>=2"}},
+		{name: "positive profile dropped", in: "foo (>= 1) <nocheck>, bar", want: []string{"bar"}},
+		{name: "negated profile kept", in: "foo (>= 1) <!nocheck>", want: []string{"foo>=1"}},
+		{name: "profile alternatives", in: "foo <nocheck> | foo:any", want: []string{"foo"}},
+		{name: "legacy lt", in: "foo (< 2.0)", want: []string{"foo<=2.0"}},
+		{name: "legacy gt", in: "foo (> 1.0)", want: []string{"foo>=1.0"}},
+		{name: "newline before version", in: "foo\n(>= 2),\nbar", want: []string{"foo>=2", "bar"}},
+		{name: "no space before version", in: "foo(>=2)", want: []string{"foo>=2"}},
+		{name: "name punctuation kept", in: "FOO+bar.baz-1", want: []string{"FOO+bar.baz-1"}},
+		{name: "standard operators", in: "foo (<< 2), bar (= 1.0), baz (>> 0.9)", want: []string{"foo<2", "bar==1.0", "baz>0.9"}},
+		{name: "shift op not mistaken for profile", in: "foo (<< 2) <!nocheck>", want: []string{"foo<2"}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ParseDependencies(test.in)
+			if err != nil {
+				t.Fatalf("ParseDependencies(%q): %v", test.in, err)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("ParseDependencies(%q) = %q, want %q", test.in, got, test.want)
+			}
+		})
+	}
+	for _, in := range []string{
+		"foo (1.0)", "foo >= 1", "foo | ", "foo,", "foo:", "foo:bar:baz", "foo:bad!!",
+		"foo:amd64:any", "foo:any:amd64 (>= 1)", "foo (>= 1):bad!!",
+	} {
+		t.Run("reject "+in, func(t *testing.T) {
+			if _, err := ParseDependencies(in); err == nil {
+				t.Fatalf("ParseDependencies(%q) accepted, want error", in)
+			}
+		})
+	}
+}
+
+func TestINT05ArchPatternMatrix(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		arch    string
+		os      string
+		applies bool
+	}{
+		{name: "any-arm matches arm only", text: "bash [any-arm]", arch: "arm", os: "linux", applies: true},
+		{name: "any-arm does not substring-match armhf", text: "bash [any-arm]", arch: "armhf", os: "linux", applies: false},
+		{name: "any-arm64 matches aarch64 alias", text: "bash [any-arm64]", arch: "aarch64", os: "android", applies: true},
+		{name: "arm-any is os-arm does not match armhf", text: "bash [arm-any]", arch: "armhf", os: "linux", applies: false},
+		{name: "linux-any on android", text: "bash [linux-any]", arch: "aarch64", os: "android", applies: true},
+		{name: "star-any", text: "bash [*-any]", arch: "amd64", os: "linux", applies: true},
+		{name: "any-star", text: "bash [any-*]", arch: "amd64", os: "linux", applies: true},
+		{name: "exact tuple", text: "bash [linux-amd64]", arch: "amd64", os: "linux", applies: true},
+		{name: "exact tuple wrong os", text: "bash [linux-amd64]", arch: "amd64", os: "darwin", applies: false},
+		{name: "profile before arch", text: "bash <nocheck> [amd64]", arch: "amd64", os: "linux", applies: false},
+		{name: "negated profile before arch", text: "bash <!nocheck> [amd64]", arch: "amd64", os: "linux", applies: true},
+		{name: "profile after arch negated", text: "bash [!armhf] <!stage1>", arch: "amd64", os: "linux", applies: true},
+		{name: "multiple profiles AND", text: "bash <!stage1> <nocheck>", arch: "amd64", os: "linux", applies: false},
+		{name: "multiple arch groups AND", text: "bash [amd64] [linux-any]", arch: "amd64", os: "linux", applies: true},
+		{name: "multiple arch groups mismatch", text: "bash [amd64] [arm64]", arch: "amd64", os: "linux", applies: false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			_, applies, err := FilterDebianArchitectureRestriction(test.text, test.arch, test.os)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applies != test.applies {
+				t.Fatalf("applies=%v, want %v", applies, test.applies)
+			}
+		})
+	}
+	if _, _, err := FilterDebianArchitectureRestriction("bash <> [amd64]", "amd64", "linux"); err == nil {
+		t.Fatal("empty build-profile restriction accepted")
+	}
+	if _, _, err := FilterDebianArchitectureRestriction("bash <!!nocheck>", "amd64", "linux"); err == nil {
+		t.Fatal("double-negated build-profile restriction accepted")
 	}
 }
