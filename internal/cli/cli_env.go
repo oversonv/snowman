@@ -269,7 +269,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		ui.Begin()
 		_, err := func() ([]string, error) {
 			var dirs []string
-			spinErr := ui.Spinner("Preparation of Snowman catalogs", "Catalogs Snowman are built", func() error {
+			spinErr := ui.SpinnerCtx(cliCtx, "Preparation of Snowman catalogs", "Catalogs Snowman are built", func() error {
 				var err error
 				dirs, err = ensure()
 				return err

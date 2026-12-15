@@ -231,7 +231,7 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		return nil
 	}
 	if ui != nil {
-		if err := ui.Spinner("Checking your linux", "", check); err != nil {
+		if err := ui.SpinnerCtx(ctx, "Checking your linux", "", check); err != nil {
 			return report, err
 		}
 		ui.PrintVersionLine(report.Latest)
@@ -269,10 +269,10 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		return err
 	}
 	if ui != nil {
-		if err := ui.Spinner("Downloading Snowman", "", download); err != nil {
+		if err := ui.SpinnerCtx(ctx, "Downloading Snowman", "", download); err != nil {
 			return report, err
 		}
-		if err := ui.Shimmer("Installing ", "Snowman", install); err != nil {
+		if err := ui.ShimmerCtx(ctx, "Installing ", "Snowman", install); err != nil {
 			return report, err
 		}
 		report.InstalledPath = installedPath
@@ -292,7 +292,7 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 			}
 			return nil
 		}
-		if err := ui.Spinner("Preparation of Snowman catalogs", "Catalogs Snowman are built", verify); err != nil {
+		if err := ui.SpinnerCtx(ctx, "Preparation of Snowman catalogs", "Catalogs Snowman are built", verify); err != nil {
 			return report, err
 		}
 	} else {

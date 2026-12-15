@@ -585,6 +585,12 @@ func downloadPendingPackages(plan *PackagePlan) error {
 	}
 	close(jobs)
 
+	// C-1: derived ctx so the first failure cancels in-flight sibling
+	// downloads (and deb-convert semaphore waits, which select on it)
+	// instead of letting them run to completion on a doomed install.
+	ctx, cancel := context.WithCancel(plan.Opts.context())
+	defer cancel()
+
 	var mu sync.Mutex
 	var firstErr error
 	var wg sync.WaitGroup
@@ -601,7 +607,7 @@ func downloadPendingPackages(plan *PackagePlan) error {
 				}
 				item := plan.PendingDownloads[k]
 				var lastTotal int64 = item.Entry.Size
-				resolved, downloadErr := downloadRepositoryPackage(plan.Opts.context(), item.ChannelURL, item.Name, item.Version, item.Entry, item.Repo, func(done, total int64) {
+				resolved, downloadErr := downloadRepositoryPackage(ctx, item.ChannelURL, item.Name, item.Version, item.Entry, item.Repo, func(done, total int64) {
 					if total > 0 {
 						lastTotal = total
 					}
@@ -627,6 +633,7 @@ func downloadPendingPackages(plan *PackagePlan) error {
 				if downloadErr != nil {
 					if firstErr == nil {
 						firstErr = downloadErr
+						cancel()
 					}
 				} else {
 					plan.Artifacts[k] = resolved

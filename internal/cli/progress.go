@@ -393,7 +393,7 @@ func (p *operationProgress) drawLocked() {
 
 // drawLinesLocked writes one live frame unless its truncated lines are
 // identical to the last frame written (PERF-12 render coalescing). The
-// 40ms ticker, 80ms spinner and 180ms snow step mean many ticks produce
+// 80ms ticker, 80ms spinner and 180ms snow step mean many ticks produce
 // byte-identical frames; skipping those removes redundant terminal writes
 // without changing cadence or content. A width change alters the truncated
 // lines, so resizes still redraw. Reports whether a frame was written.

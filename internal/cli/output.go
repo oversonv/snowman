@@ -29,15 +29,23 @@ const (
 	// colorErrorPrefix is the dim gray (ANSI 2) used for the "error:"
 	// prefix and summary labels — same gray as the "Resolved" verb in
 	// operation summaries (single canonical gray for status text).
-	colorErrorPrefix     = "2"
-	colorUsageHeading    = "34"
-	colorUsageCyan       = "96"
-	colorUsageCyanPlain  = "36"
-	colorUsageBright     = "97"
-	colorUsageGray       = "37"
-	colorTrackMuted      = "30;2"
-	colorResetFg         = "\033[39m"
-	progressTickInterval = 40 * time.Millisecond
+	colorErrorPrefix    = "2"
+	colorUsageHeading   = "34"
+	colorUsageCyan      = "96"
+	colorUsageCyanPlain = "36"
+	colorUsageBright    = "97"
+	colorUsageGray      = "37"
+	colorTrackMuted     = "30;2"
+	colorResetFg        = "\033[39m"
+	// C-6: tick aligned with the 80ms spinner frame interval. At 40ms
+	// half the ticks drew byte-identical (coalesced) frames while still
+	// contending on progress.mu; 80ms halves that lock churn with no
+	// visible difference (spinner glyphs only change every 80ms).
+	// Residual: progress.mu is still held during the terminal write in
+	// drawLinesLocked — snapshot-and-write-after-unlock was rejected
+	// here because the pause/abort/complete clear-draw sequencing makes
+	// lock-free writes order-unsafe without an extra write serializer.
+	progressTickInterval = 80 * time.Millisecond
 	spinnerFrameInterval = 80 * time.Millisecond
 	// progressWidthCacheTTL bounds how long a live progress instance reuses
 	// its cached terminal width between TIOCGWINSZ ioctls (PERF-12). A

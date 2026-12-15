@@ -202,6 +202,9 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		operationStarted := time.Now()
 		err := app.RollbackProfileWithPlan(paths, arg, genID, func(resolved []PackageTransactionItem) {
 			changes = resolved
+			if progress != nil {
+				return
+			}
 			progress = startOperationProgress("Updates")
 			if progress == nil {
 				fmt.Printf("%s\n", uvDim("Restoring profile generation..."))
