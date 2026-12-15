@@ -553,13 +553,20 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 
 	for _, alternative := range alternatives {
 		name, constraint := alternative[0], alternative[1]
-		repo, _, resolvedVersion, _, selectErr := apt.SelectRepositoryVersionCached(plan.Opts.context(), settings, name, constraint, preferredRepo, plan.Opts.cacheOptions(), plan.Indexes)
+		repo, _, resolvedVersion, selectedEntry, selectErr := apt.SelectRepositoryVersionCached(plan.Opts.context(), settings, name, constraint, preferredRepo, plan.Opts.cacheOptions(), plan.Indexes)
 		if selectErr != nil {
 			lastErr = selectErr
 			continue
 		}
+		// resolvedVersion is the provider's real version. When the
+		// dependency named a virtual package, ResolvePackage must look
+		// up the providing package, not the virtual name.
+		resolveName := name
+		if selectedEntry.Package != "" && gversion.NormalizePackageName(selectedEntry.Package) != gversion.NormalizePackageName(name) {
+			resolveName = selectedEntry.Package
+		}
 		candidatePlan := clonePackagePlan(plan)
-		if resolveErr := ResolvePackage(paths, settings, db, candidatePlan, repo, name, resolvedVersion, allowDowngrade); resolveErr != nil {
+		if resolveErr := ResolvePackage(paths, settings, db, candidatePlan, repo, resolveName, resolvedVersion, allowDowngrade); resolveErr != nil {
 			lastErr = resolveErr
 			continue
 		}

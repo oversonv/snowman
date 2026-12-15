@@ -482,27 +482,61 @@ type cachedRepositoryIndex struct {
 	IndexFiles       []cachedIndexFile `json:"index_files,omitempty"`
 }
 
+// parseProvidesToken splits one comma-separated Provides token into the
+// virtual package name and its provided version. Debian syntax is
+// "foo (1.0)"; packages in the wild also use "foo (= 1.0)". The version is empty for
+// an unversioned token ("foo").
+func parseProvidesToken(token string) (name, providedVersion string) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return "", ""
+	}
+	if open := strings.Index(token, "("); open >= 0 {
+		name = strings.TrimSpace(token[:open])
+		rest := token[open+1:]
+		if closeIdx := strings.Index(rest, ")"); closeIdx >= 0 {
+			rest = rest[:closeIdx]
+		}
+		providedVersion = strings.TrimSpace(rest)
+		providedVersion = strings.TrimSpace(strings.TrimPrefix(providedVersion, "="))
+		providedVersion = strings.TrimSpace(strings.TrimPrefix(providedVersion, "="))
+		return version.NormalizePackageName(name), providedVersion
+	}
+	if idx := strings.IndexAny(token, " \t"); idx >= 0 {
+		token = token[:idx]
+	}
+	return version.NormalizePackageName(token), ""
+}
+
+// providedVersionFor returns the version entry declares for virtualKey in
+// its Provides field. found is false when entry does not provide the name;
+// an empty providedVersion then means an unversioned Provides entry.
+func providedVersionFor(entry domain.RepositoryVersion, virtualKey string) (providedVersion string, found bool) {
+	for _, raw := range strings.Split(entry.Provides, ",") {
+		name, ver := parseProvidesToken(raw)
+		if name != "" && name == virtualKey {
+			return ver, true
+		}
+	}
+	return "", false
+}
+
 // BuildProvidesIndex populates the Provides lookup map on index.
 func BuildProvidesIndex(index *domain.RepositoryIndex) {
 	if index == nil {
 		return
 	}
 	provides := map[string][]string{}
+	providesVersions := map[string][]domain.ProvidedPackage{}
 	seen := map[string]map[string]bool{}
+	seenVersioned := map[string]map[domain.ProvidedPackage]bool{}
 	for pkgKey, versions := range index.Packages {
 		for _, entry := range versions {
 			if strings.TrimSpace(entry.Provides) == "" {
 				continue
 			}
 			for _, raw := range strings.Split(entry.Provides, ",") {
-				token := strings.TrimSpace(raw)
-				if token == "" {
-					continue
-				}
-				if idx := strings.IndexAny(token, " ("); idx >= 0 {
-					token = token[:idx]
-				}
-				vKey := version.NormalizePackageName(token)
+				vKey, providedVersion := parseProvidesToken(raw)
 				if vKey == "" || vKey == pkgKey {
 					continue
 				}
@@ -513,13 +547,30 @@ func BuildProvidesIndex(index *domain.RepositoryIndex) {
 					seen[vKey][pkgKey] = true
 					provides[vKey] = append(provides[vKey], pkgKey)
 				}
+				if seenVersioned[vKey] == nil {
+					seenVersioned[vKey] = map[domain.ProvidedPackage]bool{}
+				}
+				provided := domain.ProvidedPackage{Package: pkgKey, Version: providedVersion}
+				if !seenVersioned[vKey][provided] {
+					seenVersioned[vKey][provided] = true
+					providesVersions[vKey] = append(providesVersions[vKey], provided)
+				}
 			}
 		}
 	}
 	for vKey := range provides {
 		sort.Strings(provides[vKey])
 	}
+	for vKey := range providesVersions {
+		sort.Slice(providesVersions[vKey], func(i, j int) bool {
+			if providesVersions[vKey][i].Package != providesVersions[vKey][j].Package {
+				return providesVersions[vKey][i].Package < providesVersions[vKey][j].Package
+			}
+			return providesVersions[vKey][i].Version < providesVersions[vKey][j].Version
+		})
+	}
 	index.Provides = provides
+	index.ProvidesVersions = providesVersions
 }
 
 func repositoryDiskCachePath(cacheDir string, channel domain.Channel) string {
@@ -896,23 +947,66 @@ func SelectRepositoryVersionCached(ctx context.Context, settings domain.Settings
 			continue
 		}
 		sawValidIndex = true
-		versions := index.Packages[version.NormalizePackageName(name)]
-		if len(versions) == 0 && len(index.Provides) > 0 {
-			if providers := index.Provides[version.NormalizePackageName(name)]; len(providers) > 0 {
-				versions = index.Packages[providers[0]]
+		key := version.NormalizePackageName(name)
+		versions := index.Packages[key]
+		virtual := len(versions) == 0
+		type versionedEntry struct {
+			ver     string
+			entry   domain.RepositoryVersion
+			checked string // version tested against constraint
+		}
+		var entries []versionedEntry
+		if !virtual {
+			for ver, entry := range versions {
+				entries = append(entries, versionedEntry{ver: ver, entry: entry, checked: ver})
+			}
+		} else {
+			// Virtual package: a constraint is tested against the version
+			// a provider declares in Provides for this name (Debian
+			// policy), never against the provider's own version. An
+			// unversioned Provides satisfies only an unversioned
+			// constraint. Consider every provider, not just the first.
+			providerSet := map[string]bool{}
+			for _, provider := range index.Provides[key] {
+				providerSet[provider] = true
+			}
+			for pkgKey, pkgVersions := range index.Packages {
+				if providerSet[pkgKey] {
+					continue
+				}
+				for _, entry := range pkgVersions {
+					if _, found := providedVersionFor(entry, key); found {
+						providerSet[pkgKey] = true
+						break
+					}
+				}
+			}
+			providers := make([]string, 0, len(providerSet))
+			for provider := range providerSet {
+				providers = append(providers, provider)
+			}
+			sort.Strings(providers)
+			for _, provider := range providers {
+				for ver, entry := range index.Packages[provider] {
+					provided, found := providedVersionFor(entry, key)
+					if !found {
+						continue
+					}
+					if strings.TrimSpace(constraint) != "" && provided == "" {
+						continue
+					}
+					entries = append(entries, versionedEntry{ver: ver, entry: entry, checked: provided})
+				}
 			}
 		}
-		versionNames := make([]string, 0, len(versions))
-		for ver := range versions {
-			versionNames = append(versionNames, ver)
-		}
-		sort.Strings(versionNames)
-		for _, ver := range versionNames {
-			ok, err := version.Satisfies(ver, constraint)
+		sort.Slice(entries, func(i, j int) bool { return entries[i].ver < entries[j].ver })
+		for _, cand := range entries {
+			ver := cand.ver
+			ok, err := version.Satisfies(cand.checked, constraint)
 			if err != nil || !ok {
 				continue
 			}
-			item := candidate{repo: ch.Name, channel: ch, version: ver, entry: versions[ver]}
+			item := candidate{repo: ch.Name, channel: ch, version: ver, entry: cand.entry}
 			if !item.entry.Debian && version.IsPEP440Prerelease(ver) {
 				prerelease = append(prerelease, item)
 			} else {

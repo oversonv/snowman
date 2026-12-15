@@ -107,11 +107,25 @@ type RepositoryVersion struct {
 	Debian       bool   `json:"debian,omitempty"`
 }
 
+// ProvidedPackage records one provider of a virtual package name.
+// Version is the version declared in a versioned Provides entry
+// (e.g. "foo (= 1.0)"); it is empty for an unversioned Provides entry,
+// which per Debian policy cannot satisfy a versioned constraint.
+type ProvidedPackage struct {
+	Package string `json:"package"`
+	Version string `json:"version,omitempty"`
+}
+
 // RepositoryIndex holds parsed package and virtual-provide mappings for a channel.
 type RepositoryIndex struct {
 	Packages map[string]map[string]RepositoryVersion `json:"-"`
 	Provides map[string][]string                     `json:"-"`
-	Debian   bool                                    `json:"-"`
+	// ProvidesVersions retains the provided version per virtual name,
+	// keyed alongside Provides (which stays name-only for existing
+	// callers). The authoritative per-package-version value is parsed
+	// from each RepositoryVersion.Provides string at selection time.
+	ProvidesVersions map[string][]ProvidedPackage `json:"-"`
+	Debian           bool                         `json:"-"`
 }
 
 // ChannelStatus describes the result of probing a channel repository.
