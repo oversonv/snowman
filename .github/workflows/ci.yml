@@ -67,6 +67,25 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go test -race ./...
+  # QUAL-12: short fuzz smoke for the hand-rolled TOML parser and the
+  # settings/profile layers built on it (10s per target). Separate parallel
+  # job so a fuzz failure is attributable and the plain test job keeps its
+  # semantics. Fuzzing needs linux/amd64: `go test -fuzz` is unsupported on
+  # android/arm64 (the dev device), where seed corpora still run as unit
+  # tests in the test job above. Fuzzing exists since Go 1.18, so the
+  # job's go 1.20.x toolchain is sufficient; shipped code stays on 1.20.x.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.20.x'
+      - name: Fuzz smoke (QUAL-12)
+        run: |
+          go test -run '^$' -fuzz '^FuzzTomlParse$' -fuzztime=10s ./internal/toml/
+          go test -run '^$' -fuzz '^FuzzParseSettingsTOML' -fuzztime=10s ./internal/settingsformat/
+          go test -run '^$' -fuzz '^FuzzParseProfileTOML' -fuzztime=10s ./internal/settingsformat/
   # QUAL-05: vulnerability scan. Pinned tool version via `go run pkg@version`
   # (module-proxy checksum verification) instead of a third-party action, so
   # no new action supply-chain surface is introduced. govulncheck v1.2.0
