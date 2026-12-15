@@ -98,7 +98,7 @@ func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, sp
 	// resolver progress. Invalid package names should fail without a spinner.
 	for i := range requests {
 		request := &requests[i]
-		request.ResolvedRepo, _, request.SelectedVersion, _, err = apt.FindRepositoryVersionCached(opts.context(), settings, request.Name, request.Version, request.Repo, opts.cacheOptions(), plan.Indexes)
+		request.ResolvedRepo, _, request.SelectedVersion, _, err = repositoryLoader.FindVersionCached(opts.context(), settings, request.Name, request.Version, request.Repo, opts.cacheOptions(), plan.Indexes)
 		if err != nil {
 			return err
 		}
@@ -130,7 +130,7 @@ func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, sp
 		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(rootName)]; exists {
 			preferredRepo = installed.Source
 		}
-		rootRepo, _, selectedVersion, _, selectErr := apt.FindRepositoryVersionCached(opts.context(), settings, rootName, rootVersion, preferredRepo, opts.cacheOptions(), plan.Indexes)
+		rootRepo, _, selectedVersion, _, selectErr := repositoryLoader.FindVersionCached(opts.context(), settings, rootName, rootVersion, preferredRepo, opts.cacheOptions(), plan.Indexes)
 		if selectErr != nil {
 			return selectErr
 		}

@@ -312,7 +312,7 @@ func SearchRepositoryPackagesWithOptions(ctx context.Context, settings domain.Se
 	var lastErr error
 	sawValidIndex := false
 	for _, ch := range settings.Channels {
-		index, err := apt.LoadRepositoryIndexCached(ctx, ch, cacheOpts, cache)
+		index, err := repositoryLoader.LoadIndexCached(ctx, ch, cacheOpts, cache)
 		if err != nil {
 			lastErr = err
 			continue
@@ -415,14 +415,14 @@ func InspectRepositoryPackageWithOptions(ctx context.Context, settings domain.Se
 		}
 	}
 	cache := map[string]domain.RepositoryIndex{}
-	chName, _, resolvedVer, entry, err := apt.FindRepositoryVersionCached(ctx, settings, name, version, repo, cacheOpts, cache)
+	chName, _, resolvedVer, entry, err := repositoryLoader.FindVersionCached(ctx, settings, name, version, repo, cacheOpts, cache)
 	if err != nil {
 		return domain.PackageInfo{}, err
 	}
 	key := gversion.NormalizePackageName(name)
 	available := []string{}
 	if ch, ok := apt.RepositoryChannel(settings, chName); ok {
-		if idx, idxErr := apt.LoadRepositoryIndexCached(ctx, ch, cacheOpts, cache); idxErr == nil {
+		if idx, idxErr := repositoryLoader.LoadIndexCached(ctx, ch, cacheOpts, cache); idxErr == nil {
 			for v := range idx.Packages[key] {
 				available = append(available, v)
 			}
