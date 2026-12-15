@@ -13,8 +13,8 @@ type AppError struct {
 	Cause  error
 }
 
-// Stable error codes emitted via New/Wrap (and the cli appError/wrapAppError
-// helpers). Every code used by production call sites must be declared here
+// Stable error codes emitted via New/Wrap (and the cli appError helper).
+// Every code used by production call sites must be declared here
 // and present in errorMessages below; errorMessages is keyed by these
 // constants so the registry cannot drift from the message map. Codes are
 // part of the user-visible and programmatic contract: do not rename them.

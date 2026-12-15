@@ -62,16 +62,6 @@ type ArMember struct {
 	Data []byte
 }
 
-type debPayloadFile struct {
-	data  []byte
-	mode  osFileMode
-	isDir bool
-}
-
-// osFileMode is kept as a uint32 here so the parser does not depend on host
-// permission semantics when building a store archive.
-type osFileMode uint32
-
 // ToZip reads the Debian ar container and its control/data tar archives
 // directly. dpkg-deb is deliberately not a runtime dependency.
 func ToZip(ctx context.Context, raw []byte) ([]byte, error) {
@@ -218,7 +208,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			if err != nil {
 				return nil, nil, nil, 0, err
 			}
-			mode := uint32(header.Mode) & 0o777
+			mode := sanitizeDebMode(uint32(header.Mode))
 			if mode == 0 {
 				mode = 0o644
 			}
@@ -804,102 +794,6 @@ func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string,
 	return control, scriptContents, maintainerScripts, nil
 }
 
-func readDebDataTar(raw []byte) (map[string]debPayloadFile, error) {
-	tr := tar.NewReader(bytes.NewReader(raw))
-	files := map[string]debPayloadFile{}
-	links := []struct {
-		name, target string
-		mode         uint32
-	}{}
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("invalid data.tar archive: %w", err)
-		}
-		name, err := normalizeDebPayloadPath(header.Name)
-		if err != nil {
-			return nil, err
-		}
-		if name == "" {
-			continue
-		}
-		stored, err := mapDebPayloadPath(name)
-		if err != nil && header.Typeflag == tar.TypeDir {
-			if directoryPath, ok := mapDebPayloadDirectoryPath(name); ok {
-				stored = directoryPath
-				err = nil
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-		mode := uint32(header.Mode) & 0o777
-		if mode == 0 {
-			mode = 0o644
-		}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			if _, exists := files[stored]; exists {
-				return nil, fmt.Errorf("duplicate normalized payload path %q", stored)
-			}
-			files[stored] = debPayloadFile{mode: osFileMode(mode), isDir: true}
-		case tar.TypeReg, tar.TypeRegA:
-			if header.Size < 0 || header.Size > maxDebPayloadSize {
-				return nil, fmt.Errorf("invalid data.tar member size for %q", name)
-			}
-			content, err := io.ReadAll(io.LimitReader(tr, maxDebPayloadSize+1))
-			if err != nil {
-				return nil, err
-			}
-			if int64(len(content)) > maxDebPayloadSize || int64(len(content)) != header.Size {
-				return nil, fmt.Errorf("invalid data.tar member contents for %q", name)
-			}
-			if _, exists := files[stored]; exists {
-				return nil, fmt.Errorf("duplicate normalized payload path %q", stored)
-			}
-			files[stored] = debPayloadFile{data: content, mode: osFileMode(mode)}
-		case tar.TypeSymlink:
-			target, targetErr := normalizeDebSymlinkTarget(stored, name, header.Linkname)
-			if targetErr != nil || !platform.SafeSymlinkTarget(stored, target) {
-				return nil, fmt.Errorf("unsafe Debian symlink %q -> %q", stored, header.Linkname)
-			}
-			if _, exists := files[stored]; exists {
-				return nil, fmt.Errorf("duplicate normalized payload path %q", stored)
-			}
-			files[stored] = debPayloadFile{data: []byte(target), mode: osFileMode(0o120000)}
-		case tar.TypeLink:
-			target, targetErr := normalizeDebPayloadPath(header.Linkname)
-			if targetErr != nil {
-				return nil, targetErr
-			}
-			mappedTarget, targetErr := mapDebPayloadPath(target)
-			if targetErr != nil {
-				return nil, targetErr
-			}
-			links = append(links, struct {
-				name, target string
-				mode         uint32
-			}{stored, mappedTarget, mode})
-		default:
-			return nil, fmt.Errorf("unsupported special Debian payload entry %q (type %d)", name, header.Typeflag)
-		}
-	}
-	for _, link := range links {
-		target, ok := files[link.target]
-		if !ok || target.isDir || target.mode&0o170000 == 0o120000 {
-			return nil, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file", link.target)
-		}
-		if _, exists := files[link.name]; exists {
-			return nil, fmt.Errorf("duplicate normalized payload path %q", link.name)
-		}
-		files[link.name] = debPayloadFile{data: target.data, mode: osFileMode(link.mode)}
-	}
-	return files, nil
-}
-
 func normalizeDebPayloadPath(raw string) (string, error) {
 	if raw == "" || strings.Contains(raw, "\\") || strings.HasPrefix(raw, "/") {
 		return "", fmt.Errorf("unsafe absolute or empty Debian payload path %q", raw)
@@ -1028,11 +922,20 @@ func normalizeDebSymlinkTarget(storedName, originalName, rawTarget string) (stri
 	return filepath.ToSlash(relative), nil
 }
 
+// sanitizeDebMode clamps a tar-supplied mode for the generated zip
+// (SEC-08): &0o777 strips setuid/setgid/sticky (and file-type bits);
+// &^0o002 additionally strips other-write so the converted zip carries
+// no world-writable files/dirs. Store extraction re-clamps, so
+// externally supplied zips are covered even though they never pass here.
+func sanitizeDebMode(mode uint32) uint32 {
+	return mode & 0o777 &^ 0o002
+}
+
 func fileModeForZip(mode uint32) os.FileMode {
 	if mode&0o170000 == 0o120000 {
 		return os.ModeSymlink | 0o777
 	}
-	return os.FileMode(mode & 0o777)
+	return os.FileMode(sanitizeDebMode(mode))
 }
 
 func debArchitectureMatches(arch string) bool {
