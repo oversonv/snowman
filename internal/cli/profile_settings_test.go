@@ -232,6 +232,15 @@ func TestProfileLegacyEnabledSyntaxIsNormalized(t *testing.T) {
 	if len(settings.Enabled) != 1 || settings.Enabled[0] != "neofetch#7.1.0-1" {
 		t.Fatalf("legacy enabled entry was not normalized: %#v", settings.Enabled)
 	}
+	// LEG-03: load migrates in memory only; the on-disk file is rewritten
+	// (in canonical form) only by a writable commit, not by loading.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "[profile]\nenabled = ['neofetch==7.1.0-1']\n" {
+		t.Fatalf("load rewrote the profile file: %q", raw)
+	}
 }
 
 func TestChannelMultiInstallAndRemoveAreAtomic(t *testing.T) {

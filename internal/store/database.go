@@ -614,11 +614,15 @@ func isSHA256(value string) bool {
 }
 
 func canonicalStoredSpec(spec string) string {
-	name, version, err := versionpkg.ParseStoredPackageVersion(spec)
+	// Compare-only tolerance (LEG-03): generation manifests are
+	// digest-sealed and cannot be migrated on disk, so a pre-1.0.1
+	// manifest may still carry name==version specs. Canonicalizing for
+	// comparison is not acceptance into the canonical grammar.
+	canonical, _, err := versionpkg.CanonicalizeStoredSpec(spec)
 	if err != nil {
 		return spec
 	}
-	return versionpkg.FormatPackageVersion(name, version)
+	return canonical
 }
 
 func sameEnabledSpecs(a, b []string) bool {
@@ -1039,7 +1043,18 @@ func ValidateProfileGeneration(paths platform.AppPaths, generation domain.Profil
 	if err := profilefiles.Validate(generation, db.Artifacts); err != nil {
 		return err
 	}
-	settings := domain.Settings{ProfileName: generation.Profile, Enabled: generation.Enabled}
+	// Canonicalize a copy of the sealed manifest's enabled specs
+	// (LEG-03): a pre-1.0.1 generation may carry name==version entries
+	// that cannot be rewritten in place without breaking its digest.
+	// Unparseable entries pass through so EnsureProfileClosure reports
+	// them through the existing invalid_config path.
+	enabled := append([]string(nil), generation.Enabled...)
+	for i, spec := range enabled {
+		if canonical, _, err := versionpkg.CanonicalizeStoredSpec(spec); err == nil {
+			enabled[i] = canonical
+		}
+	}
+	settings := domain.Settings{ProfileName: generation.Profile, Enabled: enabled}
 	// EnsureProfileClosure only reads db, so a shallow view suffices:
 	// copy the two outer profile maps (never the package records) and
 	// override this profile's closure/frozen in the copy. This avoids a

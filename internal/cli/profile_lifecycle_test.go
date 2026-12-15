@@ -694,3 +694,129 @@ func TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune(t *testing.T
 		t.Fatalf("after rollback GenerationID=%q, want %q", settings.GenerationID, alphaGen)
 	}
 }
+
+// LEG-03 regression (police must-fix): a digest-sealed generation
+// manifest whose Enabled uses the pre-1.0.1 name==version spelling must
+// (a) pass store.ValidateProfileGeneration, (b) survive an end-to-end
+// config rollback to that generation (load named settings + generation
+// activation via RollbackProfileWithPlan, the same level as
+// TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune), and
+// (c) remain byte-for-byte unmutated (its digest still validates and its
+// Enabled still spells alpha==1.0.0 after the rollback). The fixture is
+// a real installed generation re-sealed with the == spelling and a
+// digest recomputed over it — exactly what a pre-1.0.1 snowman wrote.
+func TestRollbackToLegacyEnabledSealedGeneration(t *testing.T) {
+	artifacts := map[string][]byte{
+		"alpha": makeTestPackage(t, "alpha", "1.0.0", nil, []byte("#!/bin/sh\necho alpha\n")),
+		"beta":  makeTestPackage(t, "beta", "1.0.0", nil, []byte("#!/bin/sh\necho beta\n")),
+	}
+	server := newTestRepository(t, artifacts)
+	defer server.Close()
+	paths := sandboxPaths(t)
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#alpha#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install alpha: %v", err)
+	}
+	generations, _, err := config.ListProfileGenerations(paths, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alphaGen string
+	for _, g := range generations {
+		if len(g.Enabled) == 1 && g.Enabled[0] == "alpha#1.0.0" {
+			alphaGen = g.ID
+		}
+	}
+	if alphaGen == "" {
+		t.Fatalf("alpha generation not found in %#v", generations)
+	}
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, "default.toml", alphaGen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := profilefiles.ReadManifest(manifestPath, "default.toml", alphaGen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Re-seal with the legacy spelling, digest computed over it.
+	generation.Enabled = []string{"alpha==1.0.0"}
+	generation.Digest, err = profilefiles.Digest(generation)
+	if err != nil {
+		t.Fatalf("digest legacy generation: %v", err)
+	}
+	sealed, err := profilefiles.Encode(generation)
+	if err != nil {
+		t.Fatalf("encode legacy generation: %v", err)
+	}
+	if err := platform.AtomicWriteFile(manifestPath, sealed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sealedBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sealedBytes), "alpha==1.0.0") {
+		t.Fatalf("precondition: sealed manifest does not carry == spelling: %q", sealedBytes)
+	}
+
+	// (a) Validation level (police probe, mechanically): the sealed ==
+	// generation validates and validation does not mutate the slice.
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ValidateProfileGeneration(paths, generation, db); err != nil {
+		t.Fatalf("legacy sealed generation validation: %v", err)
+	}
+	if len(generation.Enabled) != 1 || generation.Enabled[0] != "alpha==1.0.0" {
+		t.Fatalf("validation mutated sealed Enabled: %#v", generation.Enabled)
+	}
+
+	// Move current state past the legacy generation (exercises the
+	// sameEnabledSpecs cross-check against the == active manifest on
+	// every load), then roll back to it end-to-end.
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#beta#1.0.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install beta: %v", err)
+	}
+	if err := config.RollbackProfileWithPlan(paths, "default", alphaGen, nil, app.CommitConfigPlan, app.ConfigPlanChanges); err != nil {
+		t.Fatalf("rollback to legacy sealed generation: %v", err)
+	}
+
+	// (c) Sealed manifest untouched: same bytes, digest revalidates,
+	// == spelling intact (migration happens on copies/in memory only).
+	afterBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBytes) != string(sealedBytes) {
+		t.Fatalf("rollback mutated sealed manifest bytes:\nbefore: %q\nafter:  %q", sealedBytes, afterBytes)
+	}
+	reread, err := profilefiles.ReadManifest(manifestPath, "default.toml", alphaGen)
+	if err != nil {
+		t.Fatalf("reread sealed manifest: %v", err)
+	}
+	digest, err := profilefiles.Digest(reread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest != reread.Digest {
+		t.Fatalf("sealed manifest digest no longer validates: %q != %q", digest, reread.Digest)
+	}
+	if len(reread.Enabled) != 1 || reread.Enabled[0] != "alpha==1.0.0" {
+		t.Fatalf("sealed manifest Enabled mutated: %#v", reread.Enabled)
+	}
+
+	// (b) Rollback activated it: active settings are canonical # form.
+	settings, err := config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.GenerationID != alphaGen {
+		t.Fatalf("after rollback GenerationID=%q, want %q", settings.GenerationID, alphaGen)
+	}
+	if len(settings.Enabled) != 1 || settings.Enabled[0] != "alpha#1.0.0" {
+		t.Fatalf("after rollback Enabled=%#v, want [alpha#1.0.0]", settings.Enabled)
+	}
+}

@@ -58,6 +58,20 @@ func NormalizeSettings(settings *domain.Settings) error {
 	settings.Channels = channels
 	selected := map[string]string{}
 	for _, spec := range settings.Enabled {
+		// LEG-03: NormalizeSettings is the single ingest-migration point
+		// every loader and commit funnels through. A legacy
+		// <name>==<version> entry (pre-1.0.1) is migrated to canonical
+		// <name>#<version> here with a warning, so the sighting is
+		// surfaced on every load until a writable commit persists the
+		// canonical form; ParseStoredPackageVersion itself is strict.
+		canonical, migrated, err := pkgversion.CanonicalizeStoredSpec(spec)
+		if err != nil {
+			return apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)
+		}
+		if migrated {
+			fmt.Fprintf(os.Stderr, "warning: legacy enabled entry %q migrated to %q; update the profile file to the name#version form\n", spec, canonical)
+		}
+		spec = canonical
 		name, version, err := pkgversion.ParseStoredPackageVersion(spec)
 		if err != nil {
 			return apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)

@@ -46,21 +46,37 @@ func DeriveChannelName(repoURL string) string {
 	return "channel"
 }
 
+// storedSpecName parses a stored enabled spec at an ingest boundary,
+// tolerating the legacy name==version form (LEG-03) via
+// CanonicalizeStoredSpec and returning the canonical spec alongside the
+// package name. ok is false for specs neither form parses.
+func storedSpecName(spec string) (name, canonical string, ok bool) {
+	canonical, _, err := pkgversion.CanonicalizeStoredSpec(spec)
+	if err != nil {
+		return "", "", false
+	}
+	name, _, err = pkgversion.ParseStoredPackageVersion(canonical)
+	if err != nil {
+		return "", "", false
+	}
+	return name, canonical, true
+}
+
 func mergeProfileEnabled(primary, legacy []string) []string {
 	merged := append([]string(nil), primary...)
 	seen := map[string]bool{}
 	for _, spec := range primary {
-		name, _, err := pkgversion.ParseStoredPackageVersion(spec)
-		if err == nil {
+		name, _, ok := storedSpecName(spec)
+		if ok {
 			seen[pkgversion.NormalizePackageName(name)] = true
 		}
 	}
 	for _, spec := range legacy {
-		name, _, err := pkgversion.ParseStoredPackageVersion(spec)
-		if err != nil || seen[pkgversion.NormalizePackageName(name)] {
+		name, canonical, ok := storedSpecName(spec)
+		if !ok || seen[pkgversion.NormalizePackageName(name)] {
 			continue
 		}
-		merged = append(merged, spec)
+		merged = append(merged, canonical)
 		seen[pkgversion.NormalizePackageName(name)] = true
 	}
 	return merged

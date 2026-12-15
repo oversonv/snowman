@@ -37,13 +37,13 @@ func warnDroppedMergedChannels(primary, additional []domain.Channel) {
 func warnDroppedMergedEnabled(primary, legacy []string) {
 	seen := map[string]bool{}
 	for _, spec := range primary {
-		if name, _, err := pkgversion.ParseStoredPackageVersion(spec); err == nil {
+		if name, _, ok := storedSpecName(spec); ok {
 			seen[pkgversion.NormalizePackageName(name)] = true
 		}
 	}
 	for _, spec := range legacy {
-		name, _, err := pkgversion.ParseStoredPackageVersion(spec)
-		if err != nil {
+		name, _, ok := storedSpecName(spec)
+		if !ok {
 			continue
 		}
 		key := pkgversion.NormalizePackageName(name)
