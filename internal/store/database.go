@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -49,8 +50,48 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 	if strings.TrimSpace(string(raw)) == "null" {
 		return domain.Database{}, apperrors.New("invalid_database", "legacy database must be a JSON object")
 	}
-	var db domain.Database
-	if err := json.Unmarshal(raw, &db); err == nil && (db.Packages != nil || db.Artifacts != nil || db.ProfileClosures != nil) {
+	// Probe schema_version alone, before any content-based fallthrough:
+	// a newer-schema file must be rejected as too new even when its
+	// content maps are absent/null, instead of reaching the legacy loader.
+	var probe struct {
+		SchemaVersion *int `json:"schema_version"`
+	}
+	probeErr := json.Unmarshal(raw, &probe)
+	if probeErr == nil && probe.SchemaVersion != nil && *probe.SchemaVersion > databaseSchemaVersion {
+		return domain.Database{}, apperrors.New("invalid_database", fmt.Sprintf("database schema %d is newer than supported schema %d", *probe.SchemaVersion, databaseSchemaVersion))
+	}
+	// Current-schema files are identified by schema_version or any known
+	// top-level Database key. Legacy flat files (arbitrary package-name
+	// keys) are not current-schema and keep the legacy loader below.
+	isCurrentSchema := probeErr == nil && probe.SchemaVersion != nil
+	if !isCurrentSchema {
+		var topLevel map[string]json.RawMessage
+		if json.Unmarshal(raw, &topLevel) == nil {
+			for key := range topLevel {
+				switch key {
+				case "schema_version", "packages", "legacy_packages", "artifacts", "profile_closures", "profile_frozen":
+					isCurrentSchema = true
+				}
+			}
+		}
+	}
+	if isCurrentSchema {
+		// Strict decoding: unknown fields (e.g. written by a newer
+		// snowman) must fail loudly instead of being silently dropped
+		// by the struct re-marshal in SaveDatabase.
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		var db domain.Database
+		if err := decoder.Decode(&db); err != nil {
+			return domain.Database{}, apperrors.New("invalid_database", err.Error())
+		}
+		var extra any
+		if err := decoder.Decode(&extra); err != io.EOF {
+			if err == nil {
+				err = fmt.Errorf("trailing data after database JSON value")
+			}
+			return domain.Database{}, apperrors.New("invalid_database", err.Error())
+		}
 		if db.SchemaVersion > databaseSchemaVersion {
 			return domain.Database{}, apperrors.New("invalid_database", fmt.Sprintf("database schema %d is newer than supported schema %d", db.SchemaVersion, databaseSchemaVersion))
 		}
