@@ -11,7 +11,7 @@ fail() {
 
 case "$(uname -s)" in
 	Linux) ;;
-	*) fail "unsupported operating system: $(uname -s)" ;;
+	*) fail "unsupported operating system: $(uname -s) (supported: Linux; assets: snowman-linux-amd64, snowman-linux-arm64, snowman-android-arm64)" ;;
 esac
 
 IS_ANDROID=false
@@ -23,16 +23,16 @@ MACHINE=$(uname -m)
 if [ "$IS_ANDROID" = true ]; then
 	case "$MACHINE" in
 		aarch64|arm64) TARGET=snowman-android-arm64 ;;
-		*) fail "unsupported Android architecture: $MACHINE" ;;
+		*) fail "unsupported Android architecture: $MACHINE (supported: aarch64/arm64 -> snowman-android-arm64)" ;;
 	esac
 	DEFAULT_INSTALL_DIR=$PREFIX/bin
 else
+	# Only targets built by .github/workflows/release.yml may be offered;
+	# anything else (e.g. linux-386, linux-arm) would guarantee a 404.
 	case "$MACHINE" in
 		aarch64|arm64) TARGET=snowman-linux-arm64 ;;
 		x86_64|amd64) TARGET=snowman-linux-amd64 ;;
-		i386|i486|i586|i686) TARGET=snowman-linux-386 ;;
-		armv7l|armv6l) TARGET=snowman-linux-arm ;;
-		*) fail "unsupported Linux architecture: $MACHINE" ;;
+		*) fail "unsupported Linux architecture: $MACHINE (supported: x86_64/amd64 -> snowman-linux-amd64, aarch64/arm64 -> snowman-linux-arm64)" ;;
 	esac
 	if [ "$(id -u)" -eq 0 ] && [ -w /usr/local/bin ]; then
 		DEFAULT_INSTALL_DIR=/usr/local/bin
@@ -58,14 +58,34 @@ download() {
 	fi
 }
 
+resolve_latest_version() {
+	if command -v curl >/dev/null 2>&1; then
+		FINAL=$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest" 2>/dev/null || true)
+		case "$FINAL" in
+			*/releases/tag/*) printf '%s\n' "${FINAL##*/tag/}"; return 0 ;;
+		esac
+		return 1
+	fi
+	# wget-only: GNU wget (and recent BusyBox) can report the redirect
+	# target via --spider/--server-response; take the last Location header.
+	HEADERS=$(wget --spider --server-response "https://github.com/$REPOSITORY/releases/latest" 2>&1 || true)
+	FINAL=$(printf '%s\n' "$HEADERS" | sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | sed 's/\r$//' | tail -n 1)
+	case "$FINAL" in
+		"https://github.com/$REPOSITORY/releases/tag/"*)
+			printf '%s\n' "${FINAL##*/tag/}"; return 0 ;;
+	esac
+	# Fallback for wgets without --server-response (older BusyBox): the
+	# GitHub API over https, fetched to stdout (-qO- works on GNU+BusyBox).
+	# The result still passes the $VERSION validation below (SEC-05).
+	API_JSON=$(wget -qO- "https://api.github.com/repos/$REPOSITORY/releases/latest" 2>/dev/null || true)
+	printf '%s\n' "$API_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
 VERSION=${SNOWMAN_VERSION:-}
 if [ -z "$VERSION" ]; then
-	FINAL=$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest" 2>/dev/null || true)
-	case "$FINAL" in
-		*/releases/tag/*) VERSION=${FINAL##*/tag/} ;;
-	esac
+	VERSION=$(resolve_latest_version || true)
 fi
-[ -n "$VERSION" ] || fail "could not resolve latest snowman release"
+[ -n "$VERSION" ] || fail "could not resolve latest snowman release (install curl, or set SNOWMAN_VERSION=vX.Y.Z)"
 case "$VERSION" in
 	v*) ;;
 	*) VERSION=v$VERSION ;;
