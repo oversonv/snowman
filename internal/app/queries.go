@@ -43,13 +43,15 @@ func StorePackageLines(db domain.Database, profile string) []string {
 	return store.ListAllInstalled(db, profile)
 }
 
-// FrozenPackageLines lists frozen packages for a profile as display
-// lines from an already-loaded database snapshot.
+// FrozenPackageLines lists all frozen packages store-wide (global
+// registry union every profile's pins) as display lines from an
+// already-loaded database snapshot.
 func FrozenPackageLines(db domain.Database, profile string) []string {
 	return store.FrozenPackages(db, profile)
 }
 
-// IsLoadedPackageFrozen reports whether a package is frozen in a profile.
+// IsLoadedPackageFrozen reports whether a package version is frozen
+// (global registry or the given profile's pins).
 func IsLoadedPackageFrozen(db domain.Database, profile, name, version string) bool {
 	return store.IsPackageFrozen(db, profile, name, version)
 }

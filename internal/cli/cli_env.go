@@ -22,8 +22,8 @@ type catalogsReport struct {
 }
 
 // installedPackageJSON re-exposes the frozen flag in JSON output.
-// Frozen state is per-profile and canonical in Database.ProfileFrozen;
-// callers compute it via app.IsLoadedPackageFrozen.
+// Frozen state is the union of the global registry and per-profile
+// pins; callers compute it via app.IsLoadedPackageFrozen.
 type installedPackageJSON struct {
 	InstalledPackage
 	Frozen bool `json:"frozen"`
@@ -367,7 +367,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			if progress != nil {
 				progress.setResolving("Resolving package updates...")
 			} else {
-				fmt.Println(uvDim("Resolving package updates in the current profile..."))
+				fmt.Println(uvDim("Resolving package updates in the store..."))
 			}
 		}
 		execOpts.OnResolveStep = func(name, version string) {

@@ -91,6 +91,12 @@ type Database struct {
 	Artifacts       map[string]InstalledPackage  `json:"artifacts,omitempty"`
 	ProfileClosures map[string]map[string]string `json:"profile_closures,omitempty"`
 	ProfileFrozen   map[string]map[string]string `json:"profile_frozen,omitempty"`
+	// FrozenPackages is the global (store-wide) freeze registry:
+	// normalized package name -> pinned version. Per-profile
+	// ProfileFrozen pins remain effective forever (union semantics);
+	// new freezes write both. Old store.json files without this field
+	// decode with a nil map, normalized on load/save.
+	FrozenPackages map[string]string `json:"frozen_packages,omitempty"`
 }
 
 // ProfileGeneration is an immutable profile snapshot for offline rollback.

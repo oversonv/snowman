@@ -250,18 +250,16 @@ func renderUpdateResultTo(writer io.Writer, plan app.PackageUpdatePlan, elapsed 
 }
 
 func renderEnvironmentUpdateResultTo(writer io.Writer, plan app.EnvUpdatePlan, elapsed time.Duration) {
-	profileLabel := "current profile"
-	if plan.Profile != "" {
-		profileLabel = "profile " + plan.Profile
-	}
+	// env update is store-wide: it applies in every referencing
+	// profile, not just the loaded one.
 	if plan.TargetCount == 0 {
-		fmt.Fprintf(writer, "%s %s in %s.\n", uvDim("No enabled packages from channel"), uvBold(plan.Channel), profileLabel)
+		fmt.Fprintf(writer, "%s %s in the store.\n", uvDim("No packages from channel"), uvBold(plan.Channel))
 	} else if len(plan.Changes) > 0 {
 		renderPackageChangesTo(writer, plan.Changes, elapsed)
 	} else if len(plan.Frozen) > 0 || len(plan.Unavailable) > 0 {
 		fmt.Fprintln(writer, uvDim("No package updates were applied."))
 	} else {
-		fmt.Fprintf(writer, "%s\n", uvDim("No updates available in "+profileLabel+"."))
+		fmt.Fprintf(writer, "%s\n", uvDim("No updates available in the store."))
 	}
 	for _, pkg := range plan.Frozen {
 		fmt.Fprintf(writer, "%s %s\n", uvDim("Skipped frozen:"), uvPackageRef(pkg.Name, pkg.Version))
