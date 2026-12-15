@@ -165,13 +165,21 @@ func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManif
 		if err != nil {
 			return domain.PackageManifest{}, nil, err
 		}
-		return InspectPackageArchive(ctx, converted)
+		// The converted zip was generated in-process above (its
+		// checksums.sha256 holds the digests deb conversion computed
+		// from the very same payload bytes), so re-hashing its payload
+		// files here would only recompute those digests (PERF-04).
+		reader, err := zip.NewReader(bytes.NewReader(converted), int64(len(converted)))
+		if err != nil {
+			return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
+		}
+		return inspectPackageZip(ctx, reader, false)
 	}
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
 	}
-	return inspectPackageZip(ctx, reader)
+	return inspectPackageZip(ctx, reader, true)
 }
 
 // InspectPackageArchiveAt is InspectPackageArchive for a file-backed zip:
@@ -181,10 +189,35 @@ func InspectPackageArchiveAt(ctx context.Context, r io.ReaderAt, size int64) (do
 	if err != nil {
 		return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
 	}
-	return inspectPackageZip(ctx, reader)
+	return inspectPackageZip(ctx, reader, true)
 }
 
-func inspectPackageZip(ctx context.Context, reader *zip.Reader) (domain.PackageManifest, []string, error) {
+// InspectGeneratedPackageArchiveAt is InspectPackageArchiveAt for a zip the
+// caller generated in-process (e.g. deb.ToZipToWriter writing to a private
+// temp file) from input whose integrity was already established. Such a
+// zip's checksums.sha256 was computed by the generator from the same payload
+// bytes it wrote, so re-inflating and re-hashing every regular payload file
+// would only recompute those digests (PERF-04). All structural checks are
+// retained: safe/duplicate paths, member allowlist, maintainer-script
+// rules, manifest parsing, checksum-record completeness, entrypoint
+// existence, the expanded-size limit, and symlink-target safety (symlink
+// payloads are still read and hashed, since they are read anyway).
+// Zip CRCs are still enforced when extraction (or any later read) inflates
+// an entry, and the stored checksums.sha256 remains the reference for
+// post-install verification of the extracted tree.
+//
+// Never use this for an externally supplied archive: there the per-file
+// checksum re-verification in InspectPackageArchiveAt is the integrity
+// check against that archive's own checksums.sha256.
+func InspectGeneratedPackageArchiveAt(ctx context.Context, r io.ReaderAt, size int64) (domain.PackageManifest, []string, error) {
+	reader, err := zip.NewReader(r, size)
+	if err != nil {
+		return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
+	}
+	return inspectPackageZip(ctx, reader, false)
+}
+
+func inspectPackageZip(ctx context.Context, reader *zip.Reader, verifyPayloadChecksums bool) (domain.PackageManifest, []string, error) {
 	var err error
 	files := map[string]*zip.File{}
 	var packageTOML, checksums []byte
@@ -266,6 +299,20 @@ func inspectPackageZip(ctx context.Context, reader *zip.Reader) (domain.PackageM
 		digest, ok := expected[name]
 		if !ok {
 			return manifest, nil, fmt.Errorf("missing checksum for %s", name)
+		}
+		if !verifyPayloadChecksums && f.Mode()&os.ModeSymlink == 0 {
+			// Generated archive (see InspectGeneratedPackageArchiveAt):
+			// the generator already hashed these bytes when writing
+			// checksums.sha256. Enforce the size limit from the header
+			// (extraction re-enforces it against actual bytes read)
+			// without inflating/hashing the payload again.
+			remaining := maxPackagePayloadSize - payloadSize
+			if remaining < 0 || f.UncompressedSize64 > uint64(remaining) {
+				return manifest, nil, fmt.Errorf("package payload exceeds the 512 MiB expanded size limit")
+			}
+			payloadSize += int64(f.UncompressedSize64)
+			fileNames = append(fileNames, "payload/"+rel)
+			continue
 		}
 		rc, e := f.Open()
 		if e != nil {

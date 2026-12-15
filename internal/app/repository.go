@@ -64,6 +64,8 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if hex.EncodeToString(sum[:]) != expected {
 		return domain.PackageArtifact{}, apperrors.New("checksum_mismatch", gversion.FormatPackageVersion(packageName, version))
 	}
+	// Verified: sha256(raw) == expected. Both artifact branches below reuse
+	// expected as Hash instead of recomputing PackageHash(raw) (PERF-04).
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		// Stream the conversion straight to a temp file: neither the
 		// converted zip nor the decompressed tar ever sits in memory.
@@ -86,7 +88,11 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 			cleanup()
 			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 		}
-		manifest, files, err := store.InspectPackageArchiveAt(ctx, tmpFile, info.Size())
+		// The zip was just generated in-process by ToZipToWriter from the
+		// SHA-verified deb above; use the generated-archive inspect, which
+		// keeps all structural checks but skips re-hashing payload files
+		// whose digests conversion already computed (PERF-04).
+		manifest, files, err := store.InspectGeneratedPackageArchiveAt(ctx, tmpFile, info.Size())
 		if err != nil {
 			cleanup()
 			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
@@ -122,7 +128,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 			os.Remove(tmpFile.Name())
 			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
 		}
-		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
+		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 	}
 	storeRaw := raw
 	manifest, files, err := store.InspectPackageArchive(ctx, storeRaw)
@@ -152,7 +158,7 @@ func downloadRepositoryPackageWithProgress(ctx context.Context, baseURL, package
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
-	artifact := domain.PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: store.PackageHash(raw), ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
+	artifact := domain.PackageArtifact{Manifest: manifest, Raw: storeRaw, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
 	if len(storeRaw) > 16<<20 {
 		tmpFile, err := os.CreateTemp("", "snowman-artifact-*.zip")
 		if err != nil {
