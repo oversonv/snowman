@@ -69,13 +69,35 @@ func parseInstallRequests(specs []string) ([]packageInstallRequest, error) {
 	return requests, nil
 }
 
+// checkInstallRequestChannels is the per-request channel_not_found
+// check. At base it ran after the target-settings load and BEFORE the
+// active-settings and DB loads; the wrapper preserves that position
+// exactly so direct callers keep the base error precedence and no
+// writable active/DB migration runs on the channel-error path. The
+// Loaded variant rechecks (harmless) for CLI callers whose state was
+// already loaded by Bootstrap.
+func checkInstallRequestChannels(requests []packageInstallRequest, settings domain.Settings) error {
+	for _, request := range requests {
+		if request.Repo != "" {
+			if _, exists := apt.RepositoryChannel(settings, request.Repo); !exists {
+				return apperrors.New("channel_not_found", request.Repo)
+			}
+		}
+	}
+	return nil
+}
+
 func EnvInstallManyForProfileWithProgressWithOptions(paths platform.AppPaths, specs []string, profile string, opts ExecutionOptions, onStart func(), onPlan func(PackageInstallPlan)) error {
 	// Parse before loading, preserving the original error precedence.
-	if _, err := parseInstallRequests(specs); err != nil {
+	requests, err := parseInstallRequests(specs)
+	if err != nil {
 		return err
 	}
 	settings, err := config.LoadEnvironmentSettingsWithOptions(paths, profile, opts.DryRun)
 	if err != nil {
+		return err
+	}
+	if err := checkInstallRequestChannels(requests, settings); err != nil {
 		return err
 	}
 	active, err := config.LoadSettingsWithOptions(paths, opts.DryRun)
@@ -102,12 +124,8 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 	if err != nil {
 		return err
 	}
-	for _, request := range requests {
-		if request.Repo != "" {
-			if _, exists := apt.RepositoryChannel(settings, request.Repo); !exists {
-				return apperrors.New("channel_not_found", request.Repo)
-			}
-		}
+	if err := checkInstallRequestChannels(requests, settings); err != nil {
+		return err
 	}
 	newSettings := config.CloneSettings(settings)
 	verified := map[string]error{}
