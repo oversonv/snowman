@@ -55,24 +55,45 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, load
 		return "", err
 	}
 	key := gversion.NormalizePackageName(name)
-	// PERF-10 (local reuse only): no db mutation intervenes before
-	// plan.Resolved below, so one build serves the lookup and the plan.
-	profilePackages := store.PackagesForProfile(db, settings.ProfileName)
-	p, ok := profilePackages[key]
+	// Freeze is a store property: the package must be physically in
+	// the store (any artifact), not necessarily in the target
+	// profile's closure. Freeze never removes the package from any
+	// profile closure or Enabled set.
+	p, ok := findStoreWidePackage(db, key, version)
 	if !ok {
 		return "", apperrors.New("package_not_installed", spec)
 	}
-	if version == "" {
-		version = p.Version
-	} else if !gversion.Equal(p.Version, version) {
-		return "", apperrors.New("package_not_installed", spec)
+	version = p.Version
+	// PERF-10 (local reuse only): no db mutation intervenes before
+	// plan.Resolved below, so one build serves the lookup and the plan.
+	profilePackages := store.PackagesForProfile(db, settings.ProfileName)
+	// inProfileAtVersion: the target profile holds this exact version.
+	// A per-profile pin is only valid then (closure validation rejects
+	// pins referencing absent/different versions).
+	inProfileAtVersion := false
+	if profPkg, ok := profilePackages[key]; ok && gversion.Equal(profPkg.Version, version) {
+		inProfileAtVersion = true
 	}
-	currentlyFrozen := gversion.Equal(db.ProfileFrozen[settings.ProfileName][key], version)
-	if currentlyFrozen == frozen {
-		if frozen {
+
+	globalPinned := gversion.Equal(db.FrozenPackages[key], version)
+	profilePinned := gversion.Equal(db.ProfileFrozen[settings.ProfileName][key], version)
+	anyProfilePinned := false
+	for _, frozen := range db.ProfileFrozen {
+		if gversion.Equal(frozen[key], version) {
+			anyProfilePinned = true
+			break
+		}
+	}
+	if frozen {
+		// Already fully frozen (globally, and per-profile when the
+		// package lives in the target profile): no-op success.
+		if globalPinned && (!inProfileAtVersion || profilePinned) {
 			return version, nil
 		}
-		return "", apperrors.New("package_not_frozen", spec)
+	} else {
+		if !globalPinned && !profilePinned && !anyProfilePinned {
+			return "", apperrors.New("package_not_frozen", spec)
+		}
 	}
 	active, err := loadActive()
 	if err != nil {
@@ -86,9 +107,35 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, load
 		plan.Frozen[packageName] = packageVersion
 	}
 	if frozen {
-		plan.Frozen[key] = version
+		// Dual write: global registry always; the target profile's
+		// pins only when the profile holds this exact version (a
+		// per-profile pin for an absent/different version would fail
+		// closure validation).
+		if inProfileAtVersion {
+			plan.Frozen[key] = version
+		}
 	} else {
 		delete(plan.Frozen, key)
+	}
+	plan.FrozenGlobal = map[string]string{}
+	for packageName, packageVersion := range db.FrozenPackages {
+		plan.FrozenGlobal[packageName] = packageVersion
+	}
+	if frozen {
+		plan.FrozenGlobal[key] = version
+	} else {
+		delete(plan.FrozenGlobal, key)
+		// Unfreeze is total: clear this name's pin in every profile.
+		plan.FrozenProfiles = map[string]map[string]string{}
+		for profile, frozenMap := range db.ProfileFrozen {
+			replacement := map[string]string{}
+			for packageName, packageVersion := range frozenMap {
+				if gversion.NormalizePackageName(packageName) != key {
+					replacement[packageName] = packageVersion
+				}
+			}
+			plan.FrozenProfiles[profile] = replacement
+		}
 	}
 	if err := commitPackagePlan(paths, db, plan, settings, settings, active, active, false); err != nil {
 		return "", err
@@ -111,9 +158,13 @@ type EnvUpdatePlan struct {
 	Unavailable []domain.InstalledPackage
 }
 
-// UpdateEnvironmentForProfileWithPlanWithOptions upgrades roots in the named
-// (or currently loaded, when empty) profile. The channel is mandatory so an
-// update never silently changes package source.
+// UpdateEnvironmentForProfileWithPlanWithOptions upgrades the selected
+// package(s) store-wide: every profile referencing an older version
+// moves to the newest channel version (the profile argument only
+// selects which settings provide channels and the plan's profile
+// label), store-only artifacts are replaced, and frozen packages are
+// skipped and reported. The channel is mandatory so an update never
+// silently changes package source.
 func UpdateEnvironmentForProfileWithPlanWithOptions(paths platform.AppPaths, spec, profile string, opts ExecutionOptions, onStart func(), onPlan func(EnvUpdatePlan)) error {
 	// Parse before loading, preserving the original error precedence.
 	if _, _, err := gversion.ParseUpdateSpec(spec); err != nil {
@@ -145,6 +196,35 @@ func UpdateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	})
 }
 
+// isFrozenForUpdate reports whether updating name from its current
+// version is blocked by a freeze (global registry or the given
+// profile's pins — store.IsPackageFrozen is the union helper).
+func isFrozenForUpdate(db domain.Database, profile, name, version string) bool {
+	return store.IsPackageFrozen(db, profile, name, version)
+}
+
+type envUpdateJob struct {
+	settings    domain.Settings
+	newSettings domain.Settings
+	plan        *PackagePlan
+	storeOnly   bool
+}
+
+// updateEnvironmentLoaded is the store-wide env update: for the
+// selected package(s) it resolves the latest version in the channel
+// once, then updates EVERY profile whose closure references an older
+// version (Enabled roots move to the new version; dependency-only
+// references move when the new version satisfies dependents), replaces
+// store-only artifacts, skips frozen packages with an explicit report,
+// and finally physically deletes replaced artifacts that no current
+// closure references (deleteUnreferencedRemovedArtifacts).
+//
+// Commit route: planning for all profiles happens first against the
+// original snapshot (so the aggregated plan and DryRun are write-free);
+// commits then run sequentially per profile via commitPackagePlan,
+// reloading the DB from disk between jobs. Each job is journal-atomic;
+// a failure in job N leaves jobs <N committed and consistent, job N
+// uncommitted, and jobs >N unattempted.
 func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts ExecutionOptions, onStart func(), onPlan func(EnvUpdatePlan), settings domain.Settings, db domain.Database, loadActive func() (domain.Settings, error)) error {
 	repo, selector, err := gversion.ParseUpdateSpec(spec)
 	if err != nil {
@@ -154,141 +234,342 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
 		return err
 	}
-	profileDB := store.DatabaseForProfile(db, settings)
 	if repo != "" {
 		if _, exists := apt.RepositoryChannel(settings, repo); !exists {
 			return apperrors.New("channel_not_found", repo)
 		}
 	}
-	selected := map[string]domain.InstalledPackage{}
+	isAll := strings.EqualFold(selector, "all")
 	selectedKey := gversion.NormalizePackageName(selector)
-	for _, enabled := range settings.Enabled {
-		name, _, parseErr := gversion.ParseStoredPackageVersion(enabled)
-		if parseErr != nil {
-			return parseErr
+
+	// Physical store inventory grouped by normalized name.
+	byName := map[string][]domain.InstalledPackage{}
+	for _, pkg := range store.AllInstalledPackages(db) {
+		key := gversion.NormalizePackageName(pkg.Name)
+		byName[key] = append(byName[key], pkg)
+	}
+
+	sharedIndexes := map[string]domain.RepositoryIndex{}
+	candidateKeys := []string{}
+	if isAll {
+		channel, exists := apt.RepositoryChannel(settings, repo)
+		if !exists {
+			return apperrors.New("channel_not_found", repo)
 		}
-		pkg, installed := profileDB.Packages[gversion.NormalizePackageName(name)]
-		if !installed {
-			continue
+		index, err := repositoryLoader.LoadIndexCached(opts.context(), channel, opts.cacheOptions(), sharedIndexes)
+		if err != nil {
+			return err
 		}
-		if strings.EqualFold(selector, "all") {
-			if repo == "" || pkg.Source == repo {
-				selected[gversion.NormalizePackageName(name)] = pkg
+		for key, pkgs := range byName {
+			match := false
+			for _, pkg := range pkgs {
+				if pkg.Source == repo {
+					match = true
+					break
+				}
 			}
-		} else if gversion.NormalizePackageName(name) == selectedKey {
-			selected[gversion.NormalizePackageName(name)] = pkg
+			if !match {
+				// Source absent (empty) on some artifact: fall back
+				// to resolvability by name in this channel.
+				for _, pkg := range pkgs {
+					if pkg.Source == "" {
+						if _, resolvable := index.Packages[key]; resolvable {
+							match = true
+						}
+						break
+					}
+				}
+			}
+			if match {
+				candidateKeys = append(candidateKeys, key)
+			}
 		}
+	} else {
+		if _, ok := byName[selectedKey]; !ok {
+			return apperrors.New("package_not_installed", selector+" in the store")
+		}
+		candidateKeys = []string{selectedKey}
 	}
-	if !strings.EqualFold(selector, "all") && len(selected) == 0 {
-		return apperrors.New("package_not_installed", selector+" in the currently loaded profile")
-	}
+	sort.Strings(candidateKeys)
 
 	channelLabel := repo
 	if channelLabel == "" {
 		channelLabel = "all"
 	}
-	result := EnvUpdatePlan{Channel: channelLabel, Selector: selector, Profile: strings.TrimSuffix(settings.ProfileName, ".toml"), TargetCount: len(selected)}
-	if len(selected) == 0 {
-		if onPlan != nil {
-			onPlan(result)
-		}
-		return nil
-	}
-	updateKeys := make([]string, 0, len(selected))
-	for key, pkg := range selected {
-		if store.IsPackageFrozen(db, settings.ProfileName, key, pkg.Version) {
+	result := EnvUpdatePlan{Channel: channelLabel, Selector: selector, Profile: strings.TrimSuffix(settings.ProfileName, ".toml"), TargetCount: len(candidateKeys)}
+
+	frozenSeen := map[string]bool{}
+	addFrozen := func(pkg domain.InstalledPackage) {
+		line := gversion.FormatPackageVersion(pkg.Name, pkg.Version)
+		if !frozenSeen[line] {
+			frozenSeen[line] = true
 			result.Frozen = append(result.Frozen, pkg)
-			continue
 		}
-		updateKeys = append(updateKeys, key)
 	}
-	sort.Strings(updateKeys)
-	if len(updateKeys) == 0 {
-		if onPlan != nil {
-			onPlan(result)
+	unavailableSeen := map[string]bool{}
+	addUnavailable := func(pkg domain.InstalledPackage) {
+		line := gversion.FormatPackageVersion(pkg.Name, pkg.Version)
+		if !unavailableSeen[line] {
+			unavailableSeen[line] = true
+			result.Unavailable = append(result.Unavailable, pkg)
 		}
-		return nil
 	}
-	plan := newPackagePlanWithOptions(opts)
-	seedPlanVerifiedDirs(plan, verified)
-	plan.ParallelDownload = true
-	newSettings := config.CloneSettings(settings)
-	for _, key := range updateKeys {
-		installed := selected[key]
-		pkgRepo := repo
-		if pkgRepo == "" {
-			pkgRepo = installed.Source
+
+	// Referenced artifact dirs and referencing profiles (original snapshot).
+	referencedDirs := map[string]bool{}
+	profileNames := make([]string, 0, len(db.ProfileClosures))
+	for profile, closure := range db.ProfileClosures {
+		profileNames = append(profileNames, profile)
+		for _, dir := range closure {
+			referencedDirs[dir] = true
 		}
-		channel, exists := apt.RepositoryChannel(settings, pkgRepo)
+	}
+	sort.Strings(profileNames)
+
+	profileSettingsCache := map[string]domain.Settings{}
+	loadProfileSettings := func(profile string) (domain.Settings, error) {
+		if cached, ok := profileSettingsCache[profile]; ok {
+			return cached, nil
+		}
+		var profSettings domain.Settings
+		var err error
+		if profile == settings.ProfileName {
+			profSettings = settings
+		} else {
+			profSettings, err = config.LoadEnvironmentSettingsWithOptions(paths, strings.TrimSuffix(profile, ".toml"), opts.DryRun)
+			if err != nil {
+				return domain.Settings{}, err
+			}
+			dbCopy := db
+			if err := store.EnsureProfileClosureWithCache(paths, &dbCopy, profSettings, verified); err != nil {
+				return domain.Settings{}, err
+			}
+		}
+		profileSettingsCache[profile] = profSettings
+		return profSettings, nil
+	}
+
+	started := false
+	markStarted := func() {
+		if onStart != nil && !started {
+			onStart()
+			started = true
+		}
+	}
+
+	var jobs []envUpdateJob
+	var deletionCandidates []domain.InstalledPackage
+	deletionSeen := map[string]bool{}
+	addDeletionCandidate := func(pkg domain.InstalledPackage) {
+		if pkg.Dir == "" || deletionSeen[pkg.Dir] {
+			return
+		}
+		deletionSeen[pkg.Dir] = true
+		deletionCandidates = append(deletionCandidates, pkg)
+	}
+
+	for _, key := range candidateKeys {
+		channel, exists := apt.RepositoryChannel(settings, repo)
 		if !exists {
-			return apperrors.New("channel_not_found", pkgRepo)
+			return apperrors.New("channel_not_found", repo)
 		}
-		index, err := repositoryLoader.LoadIndexCached(opts.context(), channel, opts.cacheOptions(), plan.Indexes)
+		index, err := repositoryLoader.LoadIndexCached(opts.context(), channel, opts.cacheOptions(), sharedIndexes)
 		if err != nil {
 			return err
 		}
 		entry, latest, found := apt.LatestRepositoryVersion(index.Packages[key])
 		if !found {
-			if !strings.EqualFold(selector, "all") {
-				return apperrors.New("version_not_found", installed.Name+" latest in channel "+pkgRepo)
+			if !isAll {
+				best, _ := findStoreWidePackage(db, key, "")
+				return apperrors.New("version_not_found", best.Name+" latest in channel "+repo)
 			}
-			result.Unavailable = append(result.Unavailable, installed)
+			if best, ok := findStoreWidePackage(db, key, ""); ok {
+				addUnavailable(best)
+			}
 			continue
 		}
-		comparison, compareErr := compareRepositoryVersions(latest, installed.Version, entry.Debian)
-		if compareErr != nil {
-			return apperrors.New("invalid_version", compareErr.Error())
+
+		profileJobsForKey := 0
+		anyProfileReferencesKey := false
+		for _, profile := range profileNames {
+			profSettings, err := loadProfileSettings(profile)
+			if err != nil {
+				return err
+			}
+			profileDB := store.DatabaseForProfile(db, profSettings)
+			oldPkg, ok := profileDB.Packages[key]
+			if !ok {
+				continue
+			}
+			anyProfileReferencesKey = true
+			if gversion.Equal(oldPkg.Version, latest) {
+				continue
+			}
+			comparison, compareErr := compareRepositoryVersions(latest, oldPkg.Version, entry.Debian)
+			if compareErr != nil {
+				return apperrors.New("invalid_version", compareErr.Error())
+			}
+			if comparison <= 0 {
+				continue
+			}
+			if isFrozenForUpdate(db, profile, key, oldPkg.Version) {
+				addFrozen(oldPkg)
+				continue
+			}
+			markStarted()
+			plan := newPackagePlanWithOptions(opts)
+			plan.Indexes = sharedIndexes
+			seedPlanVerifiedDirs(plan, verified)
+			plan.ParallelDownload = true
+			if err := ResolvePackage(paths, profSettings, profileDB, plan, repo, oldPkg.Name, latest, false); err != nil {
+				return err
+			}
+			newSettings := config.CloneSettings(profSettings)
+			for _, enabled := range profSettings.Enabled {
+				enabledName, _, parseErr := gversion.ParseStoredPackageVersion(enabled)
+				if parseErr != nil {
+					return parseErr
+				}
+				if gversion.NormalizePackageName(enabledName) == key {
+					if err := config.SetEnabledPackage(&newSettings, oldPkg.Name, latest); err != nil {
+						return err
+					}
+				}
+			}
+			available := make(map[string]domain.InstalledPackage, len(profileDB.Packages)+len(plan.Resolved))
+			for availKey, pkg := range profileDB.Packages {
+				available[availKey] = pkg
+			}
+			for availKey, pkg := range plan.Resolved {
+				available[availKey] = pkg
+			}
+			closure, err := closureFromEnabledWithPlanned(paths, newSettings, available, plan.Resolved, verified)
+			if err != nil {
+				return err
+			}
+			plan.Resolved = closure
+			result.Changes = append(result.Changes, packagePlanChanges(paths, profileDB.Packages, plan)...)
+			for pkgKey, pkg := range profileDB.Packages {
+				if _, retained := closure[pkgKey]; !retained {
+					result.Changes = append(result.Changes, domain.PackageTransactionItem{Package: pkg, Action: "Remove"})
+				}
+			}
+			jobs = append(jobs, envUpdateJob{settings: profSettings, newSettings: newSettings, plan: plan})
+			profileJobsForKey++
+			addDeletionCandidate(oldPkg)
 		}
-		if comparison <= 0 {
-			continue
-		}
-		if onStart != nil {
-			onStart()
-			onStart = nil
-		}
-		if err := ResolvePackage(paths, settings, profileDB, plan, pkgRepo, installed.Name, latest, false); err != nil {
-			return err
-		}
-		if err := config.SetEnabledPackage(&newSettings, installed.Name, latest); err != nil {
-			return err
+
+		// Store-only artifacts for this name: replaced when a profile
+		// job for this name exists in this invocation, or when no
+		// profile references the name at all. (An unrelated older
+		// store-only artifact left behind by a previous install is
+		// not garbage-collected by an update that changes nothing.)
+		if profileJobsForKey > 0 || !anyProfileReferencesKey {
+			var qualifying []domain.InstalledPackage
+			for _, pkg := range byName[key] {
+				if referencedDirs[pkg.Dir] {
+					continue
+				}
+				if gversion.Equal(pkg.Version, latest) {
+					continue
+				}
+				comparison, compareErr := compareRepositoryVersions(latest, pkg.Version, entry.Debian)
+				if compareErr != nil {
+					return apperrors.New("invalid_version", compareErr.Error())
+				}
+				if comparison <= 0 {
+					continue
+				}
+				qualifying = append(qualifying, pkg)
+			}
+			if len(qualifying) > 0 {
+				var unfrozen []domain.InstalledPackage
+				for _, pkg := range qualifying {
+					if isFrozenForUpdate(db, "", key, pkg.Version) {
+						addFrozen(pkg)
+					} else {
+						unfrozen = append(unfrozen, pkg)
+					}
+				}
+				if len(unfrozen) > 0 {
+					best := unfrozen[0]
+					for _, pkg := range unfrozen[1:] {
+						if cmp, cmpErr := gversion.Compare(pkg.Version, best.Version); cmpErr == nil && cmp > 0 {
+							best = pkg
+						}
+					}
+					markStarted()
+					plan := newPackagePlanWithOptions(opts)
+					plan.Indexes = sharedIndexes
+					seedPlanVerifiedDirs(plan, verified)
+					plan.ParallelDownload = true
+					targetDB := store.DatabaseForProfile(db, settings)
+					if err := ResolvePackage(paths, settings, targetDB, plan, repo, best.Name, latest, false); err != nil {
+						return err
+					}
+					if newPkg, ok := plan.Resolved[key]; ok && newPkg.Dir != best.Dir {
+						result.Changes = append(result.Changes, domain.PackageTransactionItem{Package: newPkg, Action: packageChangeAction(best, newPkg, true)})
+					}
+					jobs = append(jobs, envUpdateJob{settings: settings, newSettings: settings, plan: plan, storeOnly: true})
+					for _, pkg := range unfrozen {
+						addDeletionCandidate(pkg)
+					}
+				}
+			}
 		}
 	}
-	available := make(map[string]domain.InstalledPackage, len(profileDB.Packages)+len(plan.Resolved))
-	for key, pkg := range profileDB.Packages {
-		available[key] = pkg
-	}
-	for key, pkg := range plan.Resolved {
-		available[key] = pkg
-	}
-	closure, err := closureFromEnabledWithPlanned(paths, newSettings, available, plan.Resolved, verified)
-	if err != nil {
-		return err
-	}
-	plan.Resolved = closure
-	result.Changes = packagePlanChanges(paths, profileDB.Packages, plan)
-	for key, pkg := range profileDB.Packages {
-		if _, retained := closure[key]; !retained {
-			result.Changes = append(result.Changes, domain.PackageTransactionItem{Package: pkg, Action: "Remove"})
-		}
-	}
+
+	sort.Slice(result.Frozen, func(i, j int) bool {
+		return gversion.FormatPackageVersion(result.Frozen[i].Name, result.Frozen[i].Version) < gversion.FormatPackageVersion(result.Frozen[j].Name, result.Frozen[j].Version)
+	})
+	sort.Slice(result.Unavailable, func(i, j int) bool {
+		return gversion.FormatPackageVersion(result.Unavailable[i].Name, result.Unavailable[i].Version) < gversion.FormatPackageVersion(result.Unavailable[j].Name, result.Unavailable[j].Version)
+	})
 	if onPlan != nil {
 		onPlan(result)
 	}
-	if opts.DryRun {
+	if opts.DryRun || len(jobs) == 0 {
 		return nil
 	}
-	if err := downloadPendingPackages(plan); err != nil {
-		return err
-	}
-	active, err := loadActive()
+
+	currentActive, err := loadActive()
 	if err != nil {
 		return err
 	}
-	newActive := active
-	if active.ProfilePath == settings.ProfilePath {
-		newActive = newSettings
+	currentDB := db
+	for _, job := range jobs {
+		if err := downloadPendingPackages(job.plan); err != nil {
+			return err
+		}
+		newActive := currentActive
+		if !job.storeOnly && currentActive.ProfilePath == job.settings.ProfilePath {
+			newActive = job.newSettings
+		}
+		plan := job.plan
+		if job.storeOnly {
+			// Artifact-only commit: no profile closure is rewritten.
+			plan.Resolved = nil
+		}
+		if err := commitPackagePlan(paths, currentDB, plan, job.settings, job.newSettings, currentActive, newActive, false); err != nil {
+			return err
+		}
+		if !job.storeOnly && currentActive.ProfilePath == job.settings.ProfilePath {
+			currentActive = job.newSettings
+		}
+		reloaded, err := store.LoadDatabaseWithOptions(paths.Database, false)
+		if err != nil {
+			return err
+		}
+		currentDB = reloaded
 	}
-	return commitPackagePlan(paths, db, plan, settings, newSettings, active, newActive, false)
+	// Physical pass: replaced artifacts no current closure references
+	// are deleted through the single L1 mechanism.
+	if len(deletionCandidates) > 0 {
+		if err := deleteUnreferencedRemovedArtifacts(paths, deletionCandidates); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func compareRepositoryVersions(candidate, installed string, debian bool) (int, error) {

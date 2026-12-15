@@ -97,7 +97,7 @@ snowman profiles show work
 snowman profiles rollback work 2
 ```
 
-`profiles use` switches to an existing profile without upgrading it. `profiles default` changes the fallback profile; it does not switch the active one. `env update` upgrades enabled packages, while `profiles update` reconciles a profile with its already pinned versions.
+`profiles use` switches to an existing profile without upgrading it. `profiles default` changes the fallback profile; it does not switch the active one. `env update` upgrades a package everywhere in the store (every profile referencing it, plus store-only artifacts; frozen packages are skipped and reported), while `profiles update` reconciles a profile with its already pinned versions. `env freeze` pins a package version store-wide without removing it from any profile; `env frozen` lists all frozen packages.
 
 Remove old generation history and reclaim unreferenced Store files with:
 
@@ -218,7 +218,7 @@ snowman profiles show work
 snowman profiles rollback work 2
 ```
 
-`profiles use` переключает профиль без обновления пакетов. `profiles default` меняет профиль по умолчанию, но не активный профиль. `env update` обновляет включённые пакеты, а `profiles update` приводит профиль в соответствие с уже закреплёнными версиями.
+`profiles use` переключает профиль без обновления пакетов. `profiles default` меняет профиль по умолчанию, но не активный профиль. `env update` обновляет пакет везде в store (все профили, которые на него ссылаются, и store-only артефакты; замороженные пакеты пропускаются с явной пометкой), а `profiles update` приводит профиль в соответствие с уже закреплёнными версиями. `env freeze` пинит версию пакета глобально, не удаляя его из профилей; `env frozen` показывает все замороженные пакеты.
 
 Удалить старую историю поколений и освободить место от неиспользуемых файлов Store можно так:
 

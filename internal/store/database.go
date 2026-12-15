@@ -30,6 +30,7 @@ func EmptyDatabase() domain.Database {
 		SchemaVersion: databaseSchemaVersion, Packages: map[string]domain.InstalledPackage{},
 		LegacyPackages: map[string]domain.InstalledPackage{}, Artifacts: map[string]domain.InstalledPackage{},
 		ProfileClosures: map[string]map[string]string{}, ProfileFrozen: map[string]map[string]string{},
+		FrozenPackages: map[string]string{},
 	}
 }
 
@@ -70,7 +71,7 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 		if json.Unmarshal(raw, &topLevel) == nil {
 			for key := range topLevel {
 				switch key {
-				case "schema_version", "packages", "legacy_packages", "artifacts", "profile_closures", "profile_frozen":
+				case "schema_version", "packages", "legacy_packages", "artifacts", "profile_closures", "profile_frozen", "frozen_packages":
 					isCurrentSchema = true
 				}
 			}
@@ -113,6 +114,9 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 		}
 		if db.ProfileFrozen == nil {
 			db.ProfileFrozen = map[string]map[string]string{}
+		}
+		if db.FrozenPackages == nil {
+			db.FrozenPackages = map[string]string{}
 		}
 		for _, pkg := range db.Packages {
 			if pkg.Dir != "" {
@@ -230,6 +234,9 @@ func SaveDatabase(path string, db domain.Database) error {
 	if db.ProfileFrozen == nil {
 		db.ProfileFrozen = map[string]map[string]string{}
 	}
+	if db.FrozenPackages == nil {
+		db.FrozenPackages = map[string]string{}
+	}
 	for _, pkg := range db.Packages {
 		if pkg.Dir != "" {
 			db.Artifacts[pkg.Dir] = pkg
@@ -303,7 +310,7 @@ func CloneDatabase(db domain.Database) domain.Database {
 		SchemaVersion: databaseSchemaVersion,
 		Packages:      map[string]domain.InstalledPackage{}, LegacyPackages: map[string]domain.InstalledPackage{},
 		Artifacts: map[string]domain.InstalledPackage{}, ProfileClosures: map[string]map[string]string{},
-		ProfileFrozen: map[string]map[string]string{},
+		ProfileFrozen: map[string]map[string]string{}, FrozenPackages: map[string]string{},
 	}
 	for key, pkg := range db.Packages {
 		clone.Packages[key] = cloneInstalledPackage(pkg)
@@ -326,6 +333,9 @@ func CloneDatabase(db domain.Database) domain.Database {
 			clone.ProfileFrozen[profile][name] = value
 		}
 	}
+	for name, value := range db.FrozenPackages {
+		clone.FrozenPackages[name] = value
+	}
 	return clone
 }
 
@@ -343,6 +353,7 @@ func DatabaseForProfile(db domain.Database, settings domain.Settings) domain.Dat
 	view := domain.Database{
 		Packages:       PackagesForProfile(db, settings.ProfileName),
 		LegacyPackages: map[string]domain.InstalledPackage{}, Artifacts: artifacts,
+		FrozenPackages: cloneStringMap(db.FrozenPackages),
 	}
 	// Preserve this profile's frozen map (copied) so plan resolution on
 	// the profile-scoped view can consult the canonical source; the view
@@ -353,10 +364,24 @@ func DatabaseForProfile(db domain.Database, settings domain.Settings) domain.Dat
 	return view
 }
 
-// IsPackageFrozen reports whether name==version is frozen in profile,
-// per the canonical db.ProfileFrozen map (the only frozen source).
+// IsPackageFrozen reports whether name==version is frozen, by union
+// of the global registry (db.FrozenPackages) and the per-profile pins
+// (db.ProfileFrozen[profile]). An empty version matches any pin for
+// the name. Per-profile pins from before the global registry remain
+// effective forever (no forced migration).
 func IsPackageFrozen(db domain.Database, profile, name, version string) bool {
-	return versionpkg.Equal(db.ProfileFrozen[profile][versionpkg.NormalizePackageName(name)], version)
+	key := versionpkg.NormalizePackageName(name)
+	if pinned, ok := db.FrozenPackages[key]; ok && pinned != "" {
+		if version == "" || versionpkg.Equal(pinned, version) {
+			return true
+		}
+	}
+	if pinned := db.ProfileFrozen[profile][key]; pinned != "" {
+		if version == "" || versionpkg.Equal(pinned, version) {
+			return true
+		}
+	}
+	return false
 }
 
 func PackagesForProfile(db domain.Database, profile string) map[string]domain.InstalledPackage {
@@ -704,21 +729,33 @@ func ListInstalled(db domain.Database, profile string) []string {
 	return lines
 }
 
-// FrozenPackages lists profile's frozen packages per db.ProfileFrozen[profile].
-func FrozenPackages(db domain.Database, profile string) []string {
-	packages := PackagesForProfile(db, profile)
-	keys := make([]string, 0)
-	for key, p := range packages {
-		if IsPackageFrozen(db, profile, key, p.Version) {
-			keys = append(keys, key)
+// FrozenPackages lists every frozen package store-wide: the union of
+// the global registry (db.FrozenPackages) and all profiles'
+// per-profile pins, deduplicated by name#version and sorted. The
+// profile argument is retained for caller compatibility; the listing
+// is global (freeze is a store property, not a profile filter).
+func FrozenPackages(db domain.Database, _ string) []string {
+	seen := map[string]bool{}
+	lines := make([]string, 0)
+	add := func(name, version string) {
+		if name == "" || version == "" {
+			return
+		}
+		line := versionpkg.FormatPackageVersion(name, version)
+		if !seen[line] {
+			seen[line] = true
+			lines = append(lines, line)
 		}
 	}
-	sort.Strings(keys)
-	lines := make([]string, 0, len(keys))
-	for _, key := range keys {
-		p := packages[key]
-		lines = append(lines, versionpkg.FormatPackageVersion(p.Name, p.Version))
+	for name, version := range db.FrozenPackages {
+		add(name, version)
 	}
+	for _, frozen := range db.ProfileFrozen {
+		for name, version := range frozen {
+			add(name, version)
+		}
+	}
+	sort.Strings(lines)
 	return lines
 }
 

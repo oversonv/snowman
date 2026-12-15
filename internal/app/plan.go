@@ -74,9 +74,15 @@ type pendingPackageDownload struct {
 }
 
 type PackagePlan struct {
-	Artifacts          map[string]domain.PackageArtifact
-	Resolved           map[string]domain.InstalledPackage
-	Frozen             map[string]string
+	Artifacts map[string]domain.PackageArtifact
+	Resolved  map[string]domain.InstalledPackage
+	Frozen    map[string]string
+	// FrozenGlobal, when non-nil, replaces the global freeze registry
+	// (Database.FrozenPackages) at commit. FrozenProfiles, when
+	// non-nil, replaces the named profiles' per-profile frozen maps at
+	// commit (used by unfreeze to clear pins across all profiles).
+	FrozenGlobal       map[string]string
+	FrozenProfiles     map[string]map[string]string
 	ActivateGeneration string
 	Resolving          map[string]bool
 	Replace            map[string]bool
@@ -321,6 +327,15 @@ func repositoryEntryArchitectureMatches(entry domain.RepositoryVersion, manifest
 }
 
 func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settings, key, version string) bool {
+	// Global registry first (authoritative when the plan carries a
+	// replacement map, e.g. an unfreeze in flight).
+	if plan != nil && plan.FrozenGlobal != nil {
+		if gversion.Equal(plan.FrozenGlobal[key], version) {
+			return true
+		}
+	} else if gversion.Equal(db.FrozenPackages[key], version) {
+		return true
+	}
 	if plan != nil && plan.Frozen != nil {
 		return gversion.Equal(plan.Frozen[key], version)
 	}
@@ -789,6 +804,36 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 			}
 		}
 	}
+	if plan.FrozenGlobal != nil {
+		if len(db.FrozenPackages) != len(plan.FrozenGlobal) {
+			frozenChanged = true
+		} else {
+			for name, version := range plan.FrozenGlobal {
+				if !gversion.Equal(db.FrozenPackages[gversion.NormalizePackageName(name)], version) {
+					frozenChanged = true
+					break
+				}
+			}
+		}
+	}
+	for profile, frozen := range plan.FrozenProfiles {
+		currentFrozen := db.ProfileFrozen[profile]
+		if len(currentFrozen) != len(frozen) {
+			frozenChanged = true
+			break
+		}
+		differs := false
+		for name, version := range frozen {
+			if !gversion.Equal(currentFrozen[gversion.NormalizePackageName(name)], version) {
+				differs = true
+				break
+			}
+		}
+		if differs {
+			frozenChanged = true
+			break
+		}
+	}
 	activeGeneration := ""
 	if newSettings.ProfileName != "" {
 		var generationErr error
@@ -918,6 +963,19 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 				newDB.ProfileFrozen[newSettings.ProfileName][gversion.NormalizePackageName(name)] = version
 			}
 		}
+	}
+	if plan.FrozenGlobal != nil {
+		newDB.FrozenPackages = map[string]string{}
+		for name, version := range plan.FrozenGlobal {
+			newDB.FrozenPackages[gversion.NormalizePackageName(name)] = version
+		}
+	}
+	for profile, frozen := range plan.FrozenProfiles {
+		replacement := map[string]string{}
+		for name, version := range frozen {
+			replacement[gversion.NormalizePackageName(name)] = version
+		}
+		newDB.ProfileFrozen[profile] = replacement
 	}
 	removedDirs := make(map[string]domain.InstalledPackage)
 	// Build the generation-referenced set at most once, and only if a
