@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/oversonv/snowman/internal/domain"
@@ -213,13 +214,35 @@ func ManagedCommandTargetWithLegacy(paths platform.AppPaths, command, target str
 }
 
 func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings) ([]transaction.Link, error) {
-	oldLinks, err := PackageLinkMap(paths, oldDB, oldSettings)
+	oldPackages := store.PackagesForProfile(oldDB, oldSettings.ProfileName)
+	oldLinks, err := packageLinkMapFromPackages(paths, oldPackages, oldSettings)
 	if err != nil {
 		return nil, err
 	}
-	newLinks, err := PackageLinkMap(paths, newDB, newSettings)
-	if err != nil {
-		return nil, err
+	var newLinks map[string]string
+	if linkPackagesReusable(oldDB, newDB, oldSettings.ProfileName, newSettings.ProfileName) {
+		// PackagesForProfile is a pure function of the profile closure and
+		// the artifacts it references; when those and every field the link
+		// map reads (Name for its filter, Version, Dir, Entrypoints) are
+		// equal across old/new DBs, the old packages map yields the same
+		// link map inputs as rebuilding it for newDB (PERF-14). When the
+		// settings fields the link map reads are also equal, the link maps
+		// themselves are identical.
+		if oldSettings.ProfileName == newSettings.ProfileName &&
+			oldSettings.GenerationID == newSettings.GenerationID &&
+			equalStrings(oldSettings.Enabled, newSettings.Enabled) {
+			newLinks = oldLinks
+		} else {
+			newLinks, err = packageLinkMapFromPackages(paths, oldPackages, newSettings)
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		newLinks, err = PackageLinkMap(paths, newDB, newSettings)
+		if err != nil {
+			return nil, err
+		}
 	}
 	all := map[string]bool{}
 	for name := range oldLinks {
@@ -229,7 +252,17 @@ func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 		all[name] = true
 	}
 	// Include stale links created by older Snowman versions, which published
-	// every installed package regardless of settings.enabled.
+	// every installed package regardless of settings.enabled. This scan is
+	// load-bearing (PERF-14): it is the only source of managed-target-shaped
+	// names present in Bin but in neither link map, i.e. orphan detection.
+	// Its per-entry results are cached below so the candidate loop does not
+	// Lstat+Readlink (and re-validate the target) a second time.
+	type binEntry struct {
+		symlink bool
+		target  string
+		managed bool
+	}
+	scanned := map[string]binEntry{}
 	entries, readDirErr := os.ReadDir(paths.Bin)
 	if readDirErr != nil && !os.IsNotExist(readDirErr) {
 		return nil, readDirErr
@@ -241,13 +274,16 @@ func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 			return nil, statErr
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
+			scanned[entry.Name()] = binEntry{}
 			continue
 		}
 		target, linkErr := os.Readlink(path)
 		if linkErr != nil {
 			return nil, linkErr
 		}
-		if filepath.IsAbs(target) && ManagedCommandTargetWithLegacy(paths, "", target) {
+		managed := filepath.IsAbs(target) && ManagedCommandTargetWithLegacy(paths, "", target)
+		scanned[entry.Name()] = binEntry{symlink: true, target: target, managed: managed}
+		if managed {
 			all[entry.Name()] = true
 		}
 	}
@@ -256,13 +292,27 @@ func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 	for name := range all {
 		oldExpected := oldLinks[name]
 		newTarget := newLinks[name]
-		current, readErr := transaction.ReadLink(filepath.Join(paths.Bin, name))
-		if readErr != nil {
-			return nil, readErr
+		entry, wasScanned := scanned[name]
+		var current string
+		managed := false
+		if wasScanned {
+			if !entry.symlink {
+				// Exactly transaction.ReadLink's outcome for a
+				// non-symlink at this path.
+				return nil, apperrors.New("binary_conflict", filepath.Base(filepath.Join(paths.Bin, name)))
+			}
+			current = entry.target
+			managed = entry.managed
+		} else {
+			currentTarget, readErr := transaction.ReadLink(filepath.Join(paths.Bin, name))
+			if readErr != nil {
+				return nil, readErr
+			}
+			current = currentTarget
+			managed = filepath.IsAbs(current) && ManagedCommandTargetWithLegacy(paths, "", current)
 		}
 		if current != "" && current != oldExpected {
-			owned := filepath.IsAbs(current) && ManagedCommandTargetWithLegacy(paths, "", current)
-			if !owned {
+			if !managed {
 				if newTarget != "" {
 					return nil, apperrors.New("binary_conflict", name)
 				}
@@ -273,21 +323,68 @@ func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 			changes = append(changes, transaction.Link{Name: name, OldTarget: current, NewTarget: newTarget})
 		}
 	}
-	sortLinks(changes)
+	// Names are unique (keys of `all`), so this total order needs no stable
+	// tie-breaking; output is deterministic.
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Name < changes[j].Name })
 	return changes, nil
 }
 
-func sortLinks(links []transaction.Link) {
-	for i := 1; i < len(links); i++ {
-		for j := i; j > 0 && links[j].Name < links[j-1].Name; j-- {
-			links[j], links[j-1] = links[j-1], links[j]
+// linkPackagesReusable reports whether PackagesForProfile(newDB,
+// newProfile) would produce a packages map whose link-relevant fields are
+// identical to PackagesForProfile(oldDB, oldProfile)'s. PackagesForProfile
+// depends only on the profile's closure (name→artifactID) and, per closure
+// entry, the referenced artifact record (missing→skip, Name normalized
+// filter→skip). The link map in turn reads only Name (via that filter),
+// Version, Dir, and Entrypoints from each package, so equality of those
+// fields for every closure-referenced artifact is sufficient.
+func linkPackagesReusable(oldDB, newDB domain.Database, oldProfile, newProfile string) bool {
+	if oldProfile != newProfile {
+		return false
+	}
+	oldClosure := oldDB.ProfileClosures[oldProfile]
+	newClosure := newDB.ProfileClosures[newProfile]
+	if len(oldClosure) != len(newClosure) {
+		return false
+	}
+	for name, oldID := range oldClosure {
+		newID, ok := newClosure[name]
+		if !ok || newID != oldID {
+			return false
+		}
+		oldPkg, oldExists := oldDB.Artifacts[oldID]
+		newPkg, newExists := newDB.Artifacts[newID]
+		if oldExists != newExists {
+			return false
+		}
+		if !oldExists {
+			continue
+		}
+		if oldPkg.Name != newPkg.Name || oldPkg.Version != newPkg.Version ||
+			oldPkg.Dir != newPkg.Dir || !equalStrings(oldPkg.Entrypoints, newPkg.Entrypoints) {
+			return false
 		}
 	}
+	return true
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func PackageLinkMap(paths platform.AppPaths, db domain.Database, settings domain.Settings) (map[string]string, error) {
+	return packageLinkMapFromPackages(paths, store.PackagesForProfile(db, settings.ProfileName), settings)
+}
+
+func packageLinkMapFromPackages(paths platform.AppPaths, packages map[string]domain.InstalledPackage, settings domain.Settings) (map[string]string, error) {
 	result := map[string]string{}
-	packages := store.PackagesForProfile(db, settings.ProfileName)
 	for _, spec := range settings.Enabled {
 		name, version, err := pkgversion.ParseStoredPackageVersion(spec)
 		if err != nil {
