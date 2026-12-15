@@ -123,7 +123,8 @@ func TestLoadSettingsReadOnlyWarnsDuplicateChannels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read-only load: %v", err)
 	}
-	if len(loaded.Channels) != 1 || loaded.Channels[0].URL != "https://first.example/repo" {
+	// SPKG migration may append the default snowpkg channel after "main".
+	if len(loaded.Channels) < 1 || loaded.Channels[0].URL != "https://first.example/repo" {
 		t.Fatalf("first channel should win: %#v", loaded.Channels)
 	}
 	if !strings.Contains(warning, "duplicate channel") || !strings.Contains(warning, "https://second.example/repo") {
@@ -157,7 +158,7 @@ func TestLoadSettingsReadOnlyWarnsLegacyChannelDroppedByMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read-only load: %v", err)
 	}
-	if len(loaded.Channels) != 1 || loaded.Channels[0].URL != "https://current.example/repo" {
+	if len(loaded.Channels) < 1 || loaded.Channels[0].URL != "https://current.example/repo" {
 		t.Fatalf("current channel should win over legacy: %#v", loaded.Channels)
 	}
 	if !strings.Contains(warning, "duplicate channel") || !strings.Contains(warning, "https://legacy.example/repo") {
@@ -224,7 +225,7 @@ func TestLoadSettingsReadOnlyWarnsUnknownLegacySettingsKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read-only load with unknown legacy settings key: %v", err)
 	}
-	if len(loaded.Channels) != 1 {
+	if len(loaded.Channels) < 1 || loaded.Channels[0].Name != "main" {
 		t.Fatalf("channels should survive unknown legacy key: %#v", loaded.Channels)
 	}
 	if !strings.Contains(warning, "unknown TOML field") || !strings.Contains(warning, "future_opt") {

@@ -95,10 +95,10 @@ func channelPairKey(channel domain.Channel) string {
 // the legacy merge — so an empty legacy channels list, a legacy channel
 // dropped as a duplicate, or defaults identical to the synthesized
 // defaults do not count). Writing it back remains the caller's decision.
-func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, legacyExists bool) ([]domain.Channel, bool, bool, error) {
+func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, legacyExists bool) ([]domain.Channel, bool, bool, bool, error) {
 	channels, exists, err := ReadChannels(paths.Channels)
 	if err != nil {
-		return nil, exists, false, err
+		return nil, exists, false, false, err
 	}
 	if !exists {
 		channels = settingsformat.DefaultSettings().Channels
@@ -118,9 +118,30 @@ func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, le
 		warnDroppedMergedChannels(channels, legacy.Channels)
 		channels = mergeChannels(channels, legacy.Channels)
 	}
+	// SPKG migration: existing installs gain the default snowpkg
+	// channel once. Append-if-absent (case-insensitive name match),
+	// silent. There is no tombstone mechanism, so a user who removes
+	// the snowpkg channel would see it re-appended on next merge --
+	// accepted design (documented in the SPKG worklog). Fresh
+	// installs already carry it via DefaultSettings, so both paths
+	// converge without duplicates.
+	snowpkgAppended := false
+	if snowpkgChannel, ok := settingsformat.DefaultSnowpkgChannel(); ok {
+		hasSnowpkg := false
+		for _, channel := range channels {
+			if strings.EqualFold(strings.TrimSpace(channel.Name), "snowpkg") {
+				hasSnowpkg = true
+				break
+			}
+		}
+		if !hasSnowpkg {
+			channels = append(channels, snowpkgChannel)
+			snowpkgAppended = true
+		}
+	}
 	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
 	if err := settingsformat.NormalizeSettings(&channelSettings); err != nil {
-		return nil, exists, false, err
+		return nil, exists, false, false, err
 	}
 	contributed := false
 	if legacyExists {
@@ -131,7 +152,7 @@ func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, le
 			}
 		}
 	}
-	return channelSettings.Channels, exists, contributed, nil
+	return channelSettings.Channels, exists, contributed, snowpkgAppended, nil
 }
 
 // enabledSpecKey identifies a stored enabled entry by normalized package
@@ -342,7 +363,7 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	if err != nil {
 		return domain.Settings{}, err
 	}
-	channels, _, legacyChannelsContributed, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
+	channels, _, legacyChannelsContributed, _, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
 	if err != nil {
 		return domain.Settings{}, err
 	}
@@ -469,11 +490,11 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		return apperrors.New("io_error", err.Error())
 	}
 
-	channels, channelsExist, _, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
+	channels, channelsExist, _, snowpkgAppended, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
 	if err != nil {
 		return err
 	}
-	if !channelsExist || legacyExists {
+	if !channelsExist || legacyExists || snowpkgAppended {
 		if err := WriteChannels(paths.Channels, channels); err != nil {
 			return apperrors.New("io_error", err.Error())
 		}

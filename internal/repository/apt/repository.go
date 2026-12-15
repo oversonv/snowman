@@ -964,6 +964,11 @@ func saveCachedRepositoryIndex(cacheDir string, channel domain.Channel, cached c
 
 // LoadRepositoryIndex loads a repository index, consulting and updating the disk cache per opts.
 func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts CacheOptions) (domain.RepositoryIndex, error) {
+	// Snowpkg channels bypass the disk cache entirely (fresh signed
+	// fetch per load); see LoadSnowpkgIndex.
+	if IsSnowpkgChannel(channel) {
+		return LoadSnowpkgIndex(ctx, channel)
+	}
 	if opts.CacheDir != "" && !opts.ForceRefresh {
 		if index, ok := LoadRepositoryIndexFromDiskCache(opts.CacheDir, channel); ok {
 			return index, nil
@@ -1049,7 +1054,7 @@ func RepositoryChannel(settings domain.Settings, name string) (domain.Channel, b
 // RepositoryIndexCacheKey computes a stable cache key for a channel.
 func RepositoryIndexCacheKey(channel domain.Channel) string {
 	channel = domain.DefaultChannel(channel)
-	return strings.Join([]string{channel.Name, channel.URL, channel.Distribution, channel.Component, channel.Architecture, ChannelKeyringPath(channel)}, "\x00")
+	return strings.Join([]string{channel.Name, channel.URL, channel.Distribution, channel.Component, channel.Architecture, ChannelKeyringPath(channel), channel.Format}, "\x00")
 }
 
 // LoadRepositoryIndexCached loads a repository index using an in-memory cache and disk cache options.

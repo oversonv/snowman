@@ -253,11 +253,11 @@ func TestChannelArgPrechecks(t *testing.T) {
 			call: func() error { return ChannelInstallMany(paths, nil) }},
 		{name: "install name with many URLs", code: "invalid_args",
 			call: func() error {
-				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r", "https://b.example/r"}, "", "mine")
+				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r", "https://b.example/r"}, "", "mine", "")
 			}},
 		{name: "install invalid explicit name", code: "invalid_args",
 			call: func() error {
-				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r"}, "", "bad name!")
+				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r"}, "", "bad name!", "")
 			}},
 		{name: "remove no names", code: "missing_args",
 			call: func() error { return ChannelRemoveMany(paths, nil) }},

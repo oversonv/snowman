@@ -46,6 +46,7 @@ type cliCommandDefinition struct {
 	Profile     bool
 	Keyring     bool
 	ChannelName bool
+	Format      bool
 	GC          bool
 }
 
@@ -67,7 +68,7 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "env catalogs", Group: "env", Action: "catalogs", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "env update", Group: "env", Action: "update", Args: "<repo>#<package|all>#latest", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true},
 
-	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] <url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true, Keyring: true, ChannelName: true},
+	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] [--format apt|spkg] <url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true, Keyring: true, ChannelName: true, Format: true},
 	{Name: "channel remove", Group: "channel", Action: "remove", Args: "<name>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true},
 	{Name: "channel list", Group: "channel", Action: "list", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "channel fetch", Group: "channel", Action: "fetch", Args: "[name|all]", MinArgs: 0, MaxArgs: 1, JSON: true, Refresh: true},

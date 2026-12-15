@@ -20,7 +20,7 @@
 <a id="english"></a>
 ## 🇺🇸 English
 
-Snowman installs Debian `.deb` packages into its own Store instead of registering them in the host's package database. It keeps package environments in separate profiles and exposes commands from the active profile through your `PATH`.
+Snowman installs Debian `.deb` packages — and SPKG/2 `.spkg` packages (zstd-compressed tar) from the default `snowpkg` channel — into its own Store instead of registering them in the host's package database. It keeps package environments in separate profiles and exposes commands from the active profile through your `PATH`.
 
 ### Why Snowman?
 
@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | 
 
 The installer requires `curl` or `wget` and verifies the downloaded binary against the release `SHA256SUMS` before installing it.
 
-APT signature verification requires `gpgv`; XZ-compressed indexes or package archives require `xz`. On Bionic:
+APT signature verification requires `gpgv`; XZ-compressed indexes or package archives require `xz`; `.spkg` archives require `zstd`. On Bionic:
 
 ```sh
 pkg install gpgv xz

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/archive/spkg"
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
 	toml "github.com/oversonv/snowman/internal/toml"
@@ -206,7 +207,29 @@ func tomlStringArray(value any) ([]string, bool) {
 	return result, true
 }
 
+// spkgToZipBytes converts a .spkg byte slice to the internal zip
+// layout in memory (parity with the deb []byte wrappers; the
+// streaming file path is used by the app layer).
+func spkgToZipBytes(ctx context.Context, raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := spkg.ToZipToWriter(ctx, bytes.NewReader(raw), &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManifest, []string, error) {
+	if spkg.IsSpkgHeader(raw) {
+		converted, err := spkgToZipBytes(ctx, raw)
+		if err != nil {
+			return domain.PackageManifest{}, nil, err
+		}
+		reader, err := zip.NewReader(bytes.NewReader(converted), int64(len(converted)))
+		if err != nil {
+			return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
+		}
+		return inspectPackageZip(ctx, reader, false)
+	}
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
@@ -430,6 +453,13 @@ func inspectPackageZip(ctx context.Context, reader *zip.Reader, verifyPayloadChe
 }
 
 func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination string, manifest domain.PackageManifest) error {
+	if spkg.IsSpkgHeader(raw) {
+		converted, err := spkgToZipBytes(ctx, raw)
+		if err != nil {
+			return err
+		}
+		raw = converted
+	}
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {
@@ -492,6 +522,13 @@ func extractMaintainerScriptsZip(ctx context.Context, reader *zip.Reader, destin
 }
 
 func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, manifest domain.PackageManifest) ([]string, error) {
+	if spkg.IsSpkgHeader(raw) {
+		converted, err := spkgToZipBytes(ctx, raw)
+		if err != nil {
+			return nil, err
+		}
+		raw = converted
+	}
 	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
 		converted, err := deb.ToZip(ctx, raw)
 		if err != nil {

@@ -90,6 +90,7 @@ func formatUsage(colored bool) string {
 		{name: "--refresh", desc: "bypass cached repository indexes for supported queries"},
 		{name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
 		{name: "--name name", desc: "set custom channel name (channel install)"},
+		{name: "--format apt|spkg", desc: "set channel format (channel install; default apt)"},
 		{name: "--installed", desc: "filter search results to installed packages"},
 		{name: "--gc", desc: "run store garbage collection after profiles prune"},
 		{name: "--json", desc: "emit JSON for supported queries"},
