@@ -100,6 +100,16 @@ func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Sett
 		key := gversion.NormalizePackageName(name)
 		if existing, ok := closure[key]; ok {
 			if gversion.Equal(existing.Version, version) {
+				// A package still on the current traversal stack is an
+				// ancestor, not a finished (diamond) re-entry: reaching it
+				// again through a selected dependency closes a cycle.
+				// Check visiting before the memo hit, mirroring
+				// store.ensureProfileClosure, or the back-edge is silently
+				// accepted and committed here only to be rejected as
+				// dependency_cycle on the next strict load.
+				if visiting[key] {
+					return apperrors.New("dependency_cycle", name)
+				}
 				return nil
 			}
 			return apperrors.New("dependency_conflict", name+" has incompatible profile versions")
@@ -113,9 +123,6 @@ func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Sett
 		}
 		if !ok || !gversion.Equal(pkg.Version, version) || !plannedPackage && store.VerifyStoredPackageWithCache(paths, pkg, verified) != nil {
 			return apperrors.New("package_not_installed", gversion.FormatPackageVersion(name, version)+"; run profiles update to repair the profile closure")
-		}
-		if visiting[key] {
-			return apperrors.New("dependency_cycle", name)
 		}
 		visiting[key] = true
 		closure[key] = pkg
