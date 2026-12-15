@@ -8,21 +8,22 @@ import (
 )
 
 func TestDefaultSettingsContainsSnowpkgChannel(t *testing.T) {
-	channel, ok := DefaultSnowpkgChannel()
-	if !ok {
+	var channel domain.Channel
+	found := 0
+	for _, ch := range DefaultSettings().Channels {
+		if strings.EqualFold(ch.Name, "snowpkg") {
+			channel = ch
+			found++
+		}
+	}
+	if found == 0 {
 		t.Skip("platform has no snowpkg default channel")
 	}
-	if channel.Name != "snowpkg" || channel.URL != "https://oversonv.github.io/snowpkg" || channel.Format != "spkg" {
+	if channel.URL != "https://oversonv.github.io/snowpkg" || channel.Format != "spkg" {
 		t.Fatalf("default snowpkg channel = %+v", channel)
 	}
 	if channel.Keyring == "" {
 		t.Fatal("default snowpkg channel has no keyring")
-	}
-	found := 0
-	for _, ch := range DefaultSettings().Channels {
-		if strings.EqualFold(ch.Name, "snowpkg") {
-			found++
-		}
 	}
 	if found != 1 {
 		t.Fatalf("DefaultSettings snowpkg channels = %d, want 1", found)

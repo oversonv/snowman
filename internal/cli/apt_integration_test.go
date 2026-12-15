@@ -99,14 +99,14 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 	t.Setenv("HOME", home)
 	paths := platform.PathsForHome(home)
 	settings := Settings{Channels: []Channel{{
-		Name: "termux", URL: server.URL + basePath,
+		Name: "fixture", URL: server.URL + basePath,
 		Distribution: "stable", Component: "main", Architecture: architecture,
 	}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI(context.Background(), []string{"env", "install", "termux#neofetch#latest"}); code != 0 {
-		t.Fatalf("CLI env install termux#neofetch#latest exited with code %d", code)
+	if code := runCLI(context.Background(), []string{"env", "install", "fixture#neofetch#latest"}); code != 0 {
+		t.Fatalf("CLI env install fixture#neofetch#latest exited with code %d", code)
 	}
 
 	db, err := store.LoadDatabase(paths.Database)
@@ -114,7 +114,7 @@ func TestAPTInstallLatestDebEndToEndWithSystemDependency(t *testing.T) {
 		t.Fatal(err)
 	}
 	installed, ok := currentProfileDatabase(t, paths, db).Packages["neofetch"]
-	if !ok || installed.Version != "7.1.0-1" || installed.Source != "termux" {
+	if !ok || installed.Version != "7.1.0-1" || installed.Source != "fixture" {
 		t.Fatalf("installed package record is incorrect: %#v", installed)
 	}
 	if err := store.VerifyStoredPackage(paths, installed); err != nil {
@@ -168,12 +168,12 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	t.Setenv("PREFIX", prefix)
 	paths := platform.PathsForHome(home)
 	settings := Settings{Channels: []Channel{{
-		Name: "termux", URL: server.URL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(),
+		Name: "fixture", URL: server.URL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(),
 	}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI(context.Background(), []string{"env", "install", "termux#demo#1.0.0"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "fixture#demo#1.0.0"}); code != 0 {
 		t.Fatalf("install version 1.0.0 exited with code %d", code)
 	}
 
@@ -191,7 +191,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if previousGeneration == "" {
 		t.Fatalf("generation for demo#1.0.0 not found: %#v", generations)
 	}
-	if code := runCLI(context.Background(), []string{"env", "install", "termux#demo#2.0.0"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "fixture#demo#2.0.0"}); code != 0 {
 		t.Fatalf("install version 2.0.0 exited with code %d", code)
 	}
 	if code := runCLI(context.Background(), []string{"env", "remove", "demo#2.0.0"}); code != 0 {

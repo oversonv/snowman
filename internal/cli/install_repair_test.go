@@ -61,7 +61,7 @@ func TestEnvInstallMissingPackageDoesNotStartResolverProgress(t *testing.T) {
 	server := newTestRepository(t, map[string][]byte{"present": artifact})
 	defer server.Close()
 	paths := sandboxPaths(t)
-	settings := Settings{Channels: []Channel{{Name: "termux", URL: server.URL}}, Enabled: []string{}}
+	settings := Settings{Channels: []Channel{{Name: "fixture", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestEnvInstallMissingPackageDoesNotStartResolverProgress(t *testing.T) {
 	opts := app.ExecutionOptions{OnResolveStart: func() { resolveStarted = true }}
 	err := app.EnvInstallManyForProfileWithProgressWithOptions(
 		paths,
-		[]string{"termux#imvalidpackage672636hbs#latest"},
+		[]string{"fixture#imvalidpackage672636hbs#latest"},
 		"",
 		opts,
 		func() { legacyStarted = true },

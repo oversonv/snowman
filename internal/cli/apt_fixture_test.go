@@ -83,7 +83,7 @@ func signAPTTestRelease(t *testing.T, release []byte) []byte {
 	if aptTestKeyErr != nil {
 		t.Fatal(aptTestKeyErr)
 	}
-	for _, channel := range []string{"TERMUX", "MAIN", "FIRST", "SECOND", "MODIFIED", "OFFLINE", "ROOT", "X11", "UNSIGNED", "XZ"} {
+	for _, channel := range []string{"TERMUX", "MAIN", "FIXTURE", "FIRST", "SECOND", "MODIFIED", "OFFLINE", "ROOT", "X11", "UNSIGNED", "XZ"} {
 		t.Setenv("SNOWMAN_KEYRING_"+channel, aptTestKeyring)
 	}
 	aptTestSignMu.Lock()

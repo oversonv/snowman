@@ -84,17 +84,83 @@ func channelPairKey(channel domain.Channel) string {
 	return strings.TrimSpace(channel.Name) + "\x00" + strings.TrimSpace(channel.URL)
 }
 
+// channelForRefreshComparison returns a copy of channel with the same
+// field defaults/effects NormalizeSettings applies (trimming, keyring
+// env/~ expansion and cleaning, domain.DefaultChannel fills), so a
+// persisted entry can be compared to a raw DefaultSettings entry without
+// a spurious difference on every load. Name case is preserved: a
+// differently-cased default name counts as different and is canonicalized
+// when the entry is replaced.
+func channelForRefreshComparison(channel domain.Channel) domain.Channel {
+	channel.Name = strings.TrimSpace(channel.Name)
+	channel.URL = strings.TrimSpace(channel.URL)
+	channel.Distribution = strings.TrimSpace(channel.Distribution)
+	channel.Component = strings.TrimSpace(channel.Component)
+	channel.Architecture = strings.TrimSpace(channel.Architecture)
+	channel.Format = strings.TrimSpace(channel.Format)
+	channel.Keyring = os.ExpandEnv(strings.TrimSpace(channel.Keyring))
+	if strings.HasPrefix(channel.Keyring, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			channel.Keyring = filepath.Join(home, channel.Keyring[2:])
+		}
+	}
+	if channel.Keyring != "" && filepath.IsAbs(channel.Keyring) {
+		channel.Keyring = filepath.Clean(channel.Keyring)
+	}
+	return domain.DefaultChannel(channel)
+}
+
+// refreshDefaultChannels applies the default-channel refresh rule over
+// settingsformat.DefaultSettings().Channels: defaults are authoritative
+// by (case-insensitive, trimmed) name. For each default: absent → append;
+// present → replace that entry in place (same slice position) when any
+// field differs from the default; identical → no-op. Entries whose name
+// matches no default are never deleted or altered, and there is no
+// tombstone: a removed default channel is re-appended on next load
+// (accepted design, as with the former snowpkg-only append). Only the
+// first folded-name match is replaced; any further duplicates are left
+// for NormalizeSettings' existing dedupe (exact trimmed-name, first
+// wins) rather than inventing new dropping here. The returned bool
+// reports whether any append or overwrite-with-difference happened
+// (defaultsChanged), which callers use as a channels.json write trigger
+// on writable paths.
+func refreshDefaultChannels(channels []domain.Channel) ([]domain.Channel, bool) {
+	changed := false
+	for _, def := range settingsformat.DefaultSettings().Channels {
+		found := false
+		for i := range channels {
+			if strings.EqualFold(strings.TrimSpace(channels[i].Name), def.Name) {
+				found = true
+				if channelForRefreshComparison(channels[i]) != channelForRefreshComparison(def) {
+					channels[i] = def
+					changed = true
+				}
+				break
+			}
+		}
+		if !found {
+			channels = append(channels, def)
+			changed = true
+		}
+	}
+	return channels, changed
+}
+
 // channelsWithLegacyMerge resolves channels.json merged (in memory only)
 // with any legacy settings.toml channels, exactly as both the read-only
 // loader and EnsureConfiguration historically did inline: synthesized
 // defaults when channels.json is absent, legacy-first merge in that case
-// so defaults do not shadow an explicitly configured legacy channel, and
-// a channels-only NormalizeSettings. It returns whether channels.json
-// existed and whether the legacy file actually contributed a surviving
-// channel (a merged name+URL pair that was not already present before
-// the legacy merge — so an empty legacy channels list, a legacy channel
-// dropped as a duplicate, or defaults identical to the synthesized
-// defaults do not count). Writing it back remains the caller's decision.
+// (which decides order and which non-default channels survive), then the
+// default-refresh pass (refreshDefaultChannels), and a channels-only
+// NormalizeSettings. It returns whether channels.json existed, whether
+// the legacy file actually contributed a surviving channel (a merged
+// name+URL pair that was not already present before the legacy merge —
+// so an empty legacy channels list, a legacy channel dropped as a
+// duplicate, or defaults identical to the synthesized defaults do not
+// count; computed on the pre-refresh merged list so the refresh pass
+// neither fabricates nor erases a legacy contribution), and whether the
+// default-refresh pass changed anything (defaultsChanged). Writing it
+// back remains the caller's decision.
 func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, legacyExists bool) ([]domain.Channel, bool, bool, bool, error) {
 	channels, exists, err := ReadChannels(paths.Channels)
 	if err != nil {
@@ -110,35 +176,28 @@ func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, le
 		}
 	}
 	if legacyExists && !exists {
-		// Synthesized defaults must not shadow an explicitly
-		// configured legacy channel of the same name (e.g. termux).
+		// Legacy-first merge: an explicitly configured legacy channel
+		// decides position and survives the merge over the synthesized
+		// defaults copy (warnDroppedMergedChannels reports that dropped
+		// copy). The default-refresh pass below then runs afterwards and
+		// is authoritative for names matching a default channel: a
+		// same-name legacy entry keeps its position but its fields are
+		// replaced by the current default. This is deliberate — the
+		// relocation rule (a hardcoded default URL dies/moves, every
+		// stale same-name entry must heal) applies uniformly regardless
+		// of whether the entry came from channels.json or legacy
+		// settings.toml. Non-default legacy channels are untouched.
 		warnDroppedMergedChannels(legacy.Channels, channels)
 		channels = mergeChannels(legacy.Channels, channels)
 	} else if legacyExists {
 		warnDroppedMergedChannels(channels, legacy.Channels)
 		channels = mergeChannels(channels, legacy.Channels)
 	}
-	// SPKG migration: existing installs gain the default snowpkg
-	// channel once. Append-if-absent (case-insensitive name match),
-	// silent. There is no tombstone mechanism, so a user who removes
-	// the snowpkg channel would see it re-appended on next merge --
-	// accepted design (documented in the SPKG worklog). Fresh
-	// installs already carry it via DefaultSettings, so both paths
-	// converge without duplicates.
-	snowpkgAppended := false
-	if snowpkgChannel, ok := settingsformat.DefaultSnowpkgChannel(); ok {
-		hasSnowpkg := false
-		for _, channel := range channels {
-			if strings.EqualFold(strings.TrimSpace(channel.Name), "snowpkg") {
-				hasSnowpkg = true
-				break
-			}
-		}
-		if !hasSnowpkg {
-			channels = append(channels, snowpkgChannel)
-			snowpkgAppended = true
-		}
-	}
+	// Normalize the merged list first so `contributed` describes the
+	// legacy merge result (see doc comment) and the refresh comparison
+	// runs in normalized space. Refreshing can only replace an entry in
+	// place or append an absent default, so the second Normalize below
+	// cannot re-warn about duplicates the first pass already dropped.
 	channelSettings := domain.Settings{Channels: channels, Enabled: []string{}}
 	if err := settingsformat.NormalizeSettings(&channelSettings); err != nil {
 		return nil, exists, false, false, err
@@ -152,7 +211,17 @@ func channelsWithLegacyMerge(paths platform.AppPaths, legacy domain.Settings, le
 			}
 		}
 	}
-	return channelSettings.Channels, exists, contributed, snowpkgAppended, nil
+	// Default-channel refresh (generalizes the former snowpkg-only
+	// append-if-absent): defaults are authoritative by name — absent
+	// defaults are appended, present same-name entries are replaced in
+	// place when any field differs, non-default entries are untouched.
+	// See refreshDefaultChannels for the full rule.
+	refreshed, defaultsChanged := refreshDefaultChannels(channelSettings.Channels)
+	channelSettings.Channels = refreshed
+	if err := settingsformat.NormalizeSettings(&channelSettings); err != nil {
+		return nil, exists, false, false, err
+	}
+	return channelSettings.Channels, exists, contributed, defaultsChanged, nil
 }
 
 // enabledSpecKey identifies a stored enabled entry by normalized package
@@ -490,11 +559,11 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		return apperrors.New("io_error", err.Error())
 	}
 
-	channels, channelsExist, _, snowpkgAppended, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
+	channels, channelsExist, _, defaultsChanged, err := channelsWithLegacyMerge(paths, legacy, legacyExists)
 	if err != nil {
 		return err
 	}
-	if !channelsExist || legacyExists || snowpkgAppended {
+	if !channelsExist || legacyExists || defaultsChanged {
 		if err := WriteChannels(paths.Channels, channels); err != nil {
 			return apperrors.New("io_error", err.Error())
 		}

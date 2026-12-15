@@ -41,14 +41,23 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 		if len(settings.Channels) == 0 {
 			fmt.Println(uvDim("No package channels are configured."))
 		}
+		// Human output follows the info/search demo style: blue
+		// "<Name> channel:" heading, then blue "Label:" + single space +
+		// bright-white value field lines at column zero. No padding or
+		// blank lines between blocks. Format is shown only for spkg
+		// (apt stays implicit, as before); Keyring only when set.
+		colored := uvColorsEnabled()
+		printField := func(label, value string) {
+			fmt.Printf("%s %s\n", styleUsage(label+":", colorUsageHeading, colored), styleUsage(value, colorUsageBright, colored))
+		}
 		for _, entry := range settings.Channels {
-			formatSuffix := ""
+			fmt.Println(styleUsage(channelHeading(entry.Name), colorUsageHeading, colored))
+			printField("URL", entry.URL)
 			if entry.Format == "spkg" {
-				formatSuffix = "  format: spkg"
+				printField("Format", entry.Format)
 			}
-			fmt.Printf("%s  %s%s\n", uvAccent(entry.Name), entry.URL, formatSuffix)
 			if entry.Keyring != "" {
-				fmt.Printf("  %s %s\n", uvDim("Keyring"), entry.Keyring)
+				printField("Keyring", entry.Keyring)
 			}
 		}
 	case "channel fetch":

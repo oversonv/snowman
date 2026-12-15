@@ -292,17 +292,6 @@ func DefaultSettings() domain.Settings {
 	return domain.Settings{Channels: channels, Enabled: []string{}}
 }
 
-// DefaultSnowpkgChannel returns the default snowpkg channel from
-// DefaultSettings, if this platform has one.
-func DefaultSnowpkgChannel() (domain.Channel, bool) {
-	for _, channel := range DefaultSettings().Channels {
-		if channel.Format == "spkg" && strings.EqualFold(channel.Name, "snowpkg") {
-			return channel, true
-		}
-	}
-	return domain.Channel{}, false
-}
-
 // tomlWarnUnknownKeys reports unknown TOML keys and lets parsing continue
 // without them (INT-13). Settings and profile files are hand-edited and
 // copied between installs, so a file written by a newer snowman (new key)

@@ -18,10 +18,19 @@ func countSnowpkgChannels(channels []domain.Channel) int {
 	return n
 }
 
-func TestSnowpkgMigrationAppendsDefaultWhenAbsent(t *testing.T) {
-	if _, ok := settingsformat.DefaultSnowpkgChannel(); !ok {
-		t.Skip("platform has no snowpkg default channel")
+func defaultSnowpkgChannel(t *testing.T) domain.Channel {
+	t.Helper()
+	for _, ch := range settingsformat.DefaultSettings().Channels {
+		if strings.EqualFold(ch.Name, "snowpkg") {
+			return ch
+		}
 	}
+	t.Skip("platform has no snowpkg default channel")
+	return domain.Channel{}
+}
+
+func TestSnowpkgMigrationAppendsDefaultWhenAbsent(t *testing.T) {
+	_ = defaultSnowpkgChannel(t)
 	paths := matrixPaths(t, true)
 	if err := WriteChannels(paths.Channels, []domain.Channel{matrixChannel("main", "https://example.org/repo")}); err != nil {
 		t.Fatal(err)
@@ -54,10 +63,15 @@ func TestSnowpkgMigrationAppendsDefaultWhenAbsent(t *testing.T) {
 	}
 }
 
+// Default-refresh rule (relocation heal): a user entry whose name
+// matches a default channel ("SnowPkg" here) is OVERWRITTEN in place
+// with the current default when any field differs — the former
+// append-only behavior that preserved a custom snowpkg URL is
+// deliberately flipped. Non-default channels are untouched (covered by
+// TestDefaultChannelRefreshLeavesNonDefaultUntouched).
 func TestSnowpkgMigrationDoesNotDuplicateExistingChannel(t *testing.T) {
-	if _, ok := settingsformat.DefaultSnowpkgChannel(); !ok {
-		t.Skip("platform has no snowpkg default channel")
-	}
+	def := defaultSnowpkgChannel(t)
+	want := domain.DefaultChannel(def)
 	paths := matrixPaths(t, true)
 	existing := matrixChannel("SnowPkg", "https://example.org/my-snowpkg")
 	if err := WriteChannels(paths.Channels, []domain.Channel{matrixChannel("main", "https://example.org/repo"), existing}); err != nil {
@@ -71,11 +85,11 @@ func TestSnowpkgMigrationDoesNotDuplicateExistingChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if countSnowpkgChannels(channels) != 1 {
-		t.Fatalf("channels = %+v, want the pre-existing SnowPkg only", channels)
+		t.Fatalf("channels = %+v, want exactly one snowpkg after refresh", channels)
 	}
 	for _, ch := range channels {
-		if strings.EqualFold(ch.Name, "snowpkg") && ch.URL != existing.URL {
-			t.Fatalf("pre-existing SnowPkg channel was replaced: %+v", ch)
+		if strings.EqualFold(ch.Name, "snowpkg") && ch != want {
+			t.Fatalf("pre-existing SnowPkg channel = %+v, want refreshed default %+v", ch, want)
 		}
 	}
 }

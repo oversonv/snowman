@@ -179,11 +179,11 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
 	paths := sandboxPaths(t)
-	settings := Settings{Channels: []Channel{{Name: "termux", URL: server.URL}}, Enabled: []string{}}
+	settings := Settings{Channels: []Channel{{Name: "fixture", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"termux#python#3.14.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"fixture#python#3.14.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatalf("install old Python: %v", err)
 	}
 	oldSettings, err := config.LoadSettings(paths)
@@ -191,7 +191,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 		t.Fatal(err)
 	}
 	oldGeneration := oldSettings.GenerationID
-	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"termux#python#3.15.2"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"fixture#python#3.15.2"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatalf("install new Python: %v", err)
 	}
 	current, err := config.LoadSettings(paths)
@@ -222,7 +222,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 		t.Fatalf("previous profile generation no longer references the old environment: %v", err)
 	}
 	var update app.EnvUpdatePlan
-	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(paths, "termux#all#latest", "", app.ExecutionOptions{}, nil, func(plan app.EnvUpdatePlan) { update = plan }); err != nil {
+	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(paths, "fixture#all#latest", "", app.ExecutionOptions{}, nil, func(plan app.EnvUpdatePlan) { update = plan }); err != nil {
 		t.Fatalf("update all failed: %v", err)
 	}
 	if update.TargetCount != 1 || len(update.Changes) != 0 {
