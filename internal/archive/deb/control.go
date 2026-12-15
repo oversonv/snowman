@@ -1,7 +1,12 @@
 package deb
 
 import (
+	"archive/tar"
+	"bytes"
 	"fmt"
+	"io"
+	"path"
+	"sort"
 	"strings"
 )
 
@@ -65,4 +70,83 @@ func SplitControlParagraphs(raw string) []string {
 		paragraphs = append(paragraphs, strings.Join(current, "\n"))
 	}
 	return paragraphs
+}
+
+// ReadDebControlTar extracts the control file from a decompressed control.tar.
+// Maintainer scripts are intentionally not returned by this compatibility
+// helper; callers that need to report skipped hooks should use
+// ReadDebControlTarMetadata.
+func ReadDebControlTar(raw []byte) ([]byte, error) {
+	control, _, _, err := ReadDebControlTarMetadata(raw)
+	return control, err
+}
+
+// ReadDebControlTarMetadata extracts the Debian control file and returns the
+// names of maintainer scripts/triggers found beside it. Snowman records these
+// names for user visibility but never executes package-provided scripts:
+// installs are declarative (unpack + profile switch), like `nix profile install`.
+func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string, error) {
+	tr := tar.NewReader(bytes.NewReader(raw))
+	var control []byte
+	maintainerScripts := []string{}
+	scriptContents := map[string][]byte{}
+	seenScripts := map[string]bool{}
+	for {
+		header, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("invalid control.tar archive: %w", err)
+		}
+		name, normalizeErr := normalizeDebPayloadPath(header.Name)
+		if normalizeErr != nil {
+			return nil, nil, nil, fmt.Errorf("invalid control.tar path: %w", normalizeErr)
+		}
+		baseName := path.Base(name)
+		switch baseName {
+		case "preinst", "postinst", "prerm", "postrm", "config", "triggers":
+			// Debian control members are top-level files (usually prefixed by
+			// ./). Do not mistake a nested payload-like filename for a hook.
+			if name != baseName {
+				continue
+			}
+			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+				return nil, nil, nil, fmt.Errorf("Debian maintainer member %q is not a regular file", baseName)
+			}
+			if seenScripts[baseName] {
+				return nil, nil, nil, fmt.Errorf("control.tar contains duplicate maintainer member %q", baseName)
+			}
+			seenScripts[baseName] = true
+			maintainerScripts = append(maintainerScripts, baseName)
+			content, err := io.ReadAll(io.LimitReader(tr, maxDebControlSize+1))
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if int64(len(content)) > maxDebControlSize {
+				return nil, nil, nil, fmt.Errorf("Debian maintainer script %q exceeds size limit", baseName)
+			}
+			scriptContents[baseName] = content
+		case "control":
+			if control != nil {
+				return nil, nil, nil, fmt.Errorf("control.tar contains duplicate control files")
+			}
+			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+				return nil, nil, nil, fmt.Errorf("Debian control member is not a regular file")
+			}
+			content, err := io.ReadAll(io.LimitReader(tr, maxDebControlSize+1))
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if int64(len(content)) > maxDebControlSize {
+				return nil, nil, nil, fmt.Errorf("Debian control file exceeds size limit")
+			}
+			control = content
+		}
+	}
+	if control == nil {
+		return nil, nil, nil, fmt.Errorf("control.tar does not contain a control file")
+	}
+	sort.Strings(maintainerScripts)
+	return control, scriptContents, maintainerScripts, nil
 }
