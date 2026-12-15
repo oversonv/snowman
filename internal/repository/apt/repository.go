@@ -782,7 +782,7 @@ func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (
 // decoded from the cache JSON in the first place).
 func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now time.Time) (domain.RepositoryIndex, bool) {
 	channel = domain.DefaultChannel(channel)
-	if !domain.ValidToken(channel.Distribution) || !domain.ValidToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
+	if !validAPTToken(channel.Distribution) || !validAPTToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
 		return domain.RepositoryIndex{}, false
 	}
 	if len(cached.SignedRelease) == 0 || len(cached.SignedRelease) > 8<<20 || len(cached.IndexFiles) == 0 || len(cached.IndexFiles) > 4 {
@@ -821,6 +821,9 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 	if len(release.Architectures) > 0 && !containsString(release.Architectures, channel.Architecture) {
 		return domain.RepositoryIndex{}, false
 	}
+	if validateReleaseSuite(release, channel.Distribution) != nil {
+		return domain.RepositoryIndex{}, false
+	}
 	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}, Debian: true}
 	loadedNative := false
 	seenArch := map[string]bool{}
@@ -829,12 +832,11 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 			return domain.RepositoryIndex{}, false
 		}
 		seenArch[file.Architecture] = true
-		digest, listed := release.SHA256[file.Path]
+		algo, digest, listed := release.releaseDigestFor(file.Path)
 		if !listed || int64(len(file.Data)) != digest.Size || int64(len(file.Data)) > maxAPTIndexCompressed {
 			return domain.RepositoryIndex{}, false
 		}
-		sum := sha256.Sum256(file.Data)
-		if hex.EncodeToString(sum[:]) != digest.SHA256 {
+		if digestHex(algo, file.Data) != digestValue(algo, digest) {
 			return domain.RepositoryIndex{}, false
 		}
 		switch file.Kind {
@@ -941,15 +943,43 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 }
 
 // ResolveRepositoryFile safely resolves a repository-relative package file path against baseURL.
+// INT-09(5): percent-encoded Filename segments (e.g. %20, non-ASCII) are
+// accepted. Decoding happens segment-wise on the raw string before
+// joining (see decodeRelativePathSegments), so %2F never becomes a path
+// separator and encoded "." / ".." are rejected; the resolved URL is
+// re-encoded with url.PathEscape per segment. The previous check
+// (strings.Contains(ref.Path, "%")) operated on url.Parse's already-
+// decoded Path, so it both rejected literal '%' and silently let %2F
+// through as '/'.
 func ResolveRepositoryFile(baseURL, file string) (string, error) {
 	base, err := url.Parse(strings.TrimRight(baseURL, "/") + "/")
 	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
 		return "", apperrors.New("invalid_repository", "invalid repository base URL")
 	}
-	ref, err := url.Parse(strings.TrimSpace(file))
-	if err != nil || ref.IsAbs() || ref.Host != "" || ref.User != nil || ref.RawQuery != "" || ref.Fragment != "" || strings.Contains(ref.Path, "%") || !ValidRelativePath(ref.Path) {
+	trimmed := strings.TrimSpace(file)
+	// Reject absolute URLs, scheme-relative refs, and query/fragment
+	// smuggling on the raw string before segment decoding.
+	if err := func() error {
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+			return fmt.Errorf("unsafe")
+		}
+		parsed, parseErr := url.Parse(trimmed)
+		if parseErr != nil || parsed.IsAbs() || parsed.Host != "" || parsed.Scheme != "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+			return fmt.Errorf("unsafe")
+		}
+		return nil
+	}(); err != nil {
 		return "", apperrors.New("invalid_repository", "package filename must be a safe repository-relative path")
 	}
+	segments, segErr := decodeRelativePathSegments(trimmed)
+	if segErr != nil {
+		return "", apperrors.New("invalid_repository", "package filename must be a safe repository-relative path")
+	}
+	escaped := make([]string, len(segments))
+	for i, seg := range segments {
+		escaped[i] = url.PathEscape(seg)
+	}
+	ref := &url.URL{Path: strings.Join(segments, "/"), RawPath: strings.Join(escaped, "/")}
 	resolved := base.ResolveReference(ref)
 	if !strings.EqualFold(resolved.Host, base.Host) || resolved.Scheme != base.Scheme || !strings.HasPrefix(resolved.Path, base.Path) {
 		return "", apperrors.New("invalid_repository", "package URL must remain inside the repository origin and path")

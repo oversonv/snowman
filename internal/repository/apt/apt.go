@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -33,9 +34,12 @@ const (
 type Release struct {
 	Architectures []string
 	Components    []string
+	Suite         string
+	Codename      string
 	Date          time.Time
 	ValidUntil    time.Time
 	SHA256        map[string]IndexDigest
+	SHA512        map[string]IndexDigest
 	// AcquireByHash reports the signed Release's Acquire-By-Hash field:
 	// the repository publishes index (and pool) objects under
 	// by-hash/<algo>/<hash> paths. The by-hash fetch fallback in
@@ -46,10 +50,73 @@ type Release struct {
 	AcquireByHash bool
 }
 
-// IndexDigest holds a SHA256 digest and size from an APT Release file.
+// IndexDigest holds a digest and size from an APT Release file. Exactly
+// one of SHA256/SHA512 is set, matching the map it was parsed from.
 type IndexDigest struct {
 	SHA256 string
+	SHA512 string
 	Size   int64
+}
+
+// releaseDigestFor returns the strongest accepted digest listed for path:
+// SHA256 when present, otherwise SHA512 (INT-09). MD5/SHA1 are never
+// accepted, even as a fallback: both are collision-broken, so a Release
+// offering only MD5Sum/SHA1 must fail rather than weaken integrity below
+// the signed-metadata guarantee. SHA512 (128 hex) is strictly stronger
+// than SHA256, so accepting it when no SHA256 entry exists is pure
+// interop gain with no security loss; Debian and Termux servers always
+// publish SHA256, so this path only serves SHA512-only small mirrors.
+func (r Release) releaseDigestFor(path string) (algo string, digest IndexDigest, ok bool) {
+	if d, listed := r.SHA256[path]; listed {
+		return "SHA256", d, true
+	}
+	if d, listed := r.SHA512[path]; listed {
+		return "SHA512", d, true
+	}
+	return "", IndexDigest{}, false
+}
+
+func digestHex(algo string, raw []byte) string {
+	if algo == "SHA512" {
+		sum := sha512.Sum512(raw)
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func digestValue(algo string, d IndexDigest) string {
+	if algo == "SHA512" {
+		return d.SHA512
+	}
+	return d.SHA256
+}
+
+// validAPTToken is ValidToken plus rejection of "." and ".." (INT-09(6)):
+// domain.ValidToken allows all-dot tokens, and "dists/" + ".." + "/..."
+// resolves upward out of dists/ when the URL is normalised.
+func validAPTToken(value string) bool {
+	return domain.ValidToken(value) && value != "." && value != ".."
+}
+
+// validateReleaseSuite rejects a signed Release whose Suite and Codename
+// both fail to match the requested distribution (INT-09(2)). The fetch
+// URL is built from the requested distribution, so without this check a
+// mirror serving another suite's signed Release at that path (e.g. a
+// stale bind-mount of dists/sid onto dists/stable) would be accepted and
+// its Packages trusted. Either field may match: Debian repos publish
+// e.g. Suite: stable with Codename: bookworm and are legitimately
+// requested by either name; Termux publishes Suite=Codename=stable.
+// When both fields are absent the check is skipped for back-compat with
+// minimal mirrors that omit them.
+func validateReleaseSuite(release Release, distribution string) error {
+	if release.Suite == "" && release.Codename == "" {
+		return nil
+	}
+	if distribution == release.Suite || distribution == release.Codename {
+		return nil
+	}
+	return fmt.Errorf("APT Release Suite/Codename (%q/%q) does not match requested distribution %q", release.Suite, release.Codename, distribution)
 }
 
 // verifiedIndexMaterial carries the signed Release material and the exact
@@ -80,7 +147,7 @@ func LoadAPTIndex(ctx context.Context, channel domain.Channel) (domain.Repositor
 // to re-verify the result offline from the disk cache.
 func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.RepositoryIndex, *verifiedIndexMaterial, error) {
 	channel = domain.DefaultChannel(channel)
-	if channel.URL == "" || !domain.ValidToken(channel.Distribution) || !domain.ValidToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
+	if channel.URL == "" || !validAPTToken(channel.Distribution) || !validAPTToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
 		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "APT channel has an invalid URL, distribution, component, or architecture")
 	}
 	base, err := url.Parse(strings.TrimRight(channel.URL, "/") + "/")
@@ -113,6 +180,15 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 		}
 		signatureURL := releaseURL + ".gpg"
 		signatureRaw, err := FetchBytesLimited(ctx, signatureURL, 1<<20)
+		if err != nil && isApplicationError(err, "not_found") {
+			// INT-09(3): some mirrors publish only an armored detached
+			// signature (Release.asc) instead of Release.gpg. gpgv
+			// verifies armored detached signatures natively and the
+			// SEC-04 VALIDSIG check is identical, so this adds no new
+			// trust path: same channel keyring, same verification.
+			signatureURL = releaseURL + ".asc"
+			signatureRaw, err = FetchBytesLimited(ctx, signatureURL, 1<<20)
+		}
 		if err != nil {
 			return domain.RepositoryIndex{}, nil, apperrors.New("repository_signature", "cannot fetch detached Release signature: "+err.Error())
 		}
@@ -130,6 +206,9 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "invalid Release metadata: "+err.Error())
 	}
 	if err := ValidateReleaseFreshness(release, time.Now()); err != nil {
+		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", err.Error())
+	}
+	if err := validateReleaseSuite(release, channel.Distribution); err != nil {
 		return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", err.Error())
 	}
 	if !containsString(release.Components, channel.Component) && len(release.Components) > 0 {
@@ -570,10 +649,11 @@ func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix st
 	var lastErr error
 	for _, candidate := range candidates {
 		relative := prefix + candidate.suffix
-		digest, listed := release.SHA256[relative]
+		algo, digest, listed := release.releaseDigestFor(relative)
 		if !listed {
 			continue
 		}
+		wantDigest := digestValue(algo, digest)
 		indexURL := base.ResolveReference(&url.URL{Path: "dists/" + distribution + "/" + relative}).String()
 		raw, err := FetchBytesLimited(ctx, indexURL, maxAPTIndexCompressed)
 		if isApplicationError(err, "not_found") {
@@ -587,8 +667,8 @@ func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix st
 			// below exactly like a plain-path fetch.
 			dir := relative[:strings.LastIndex(relative, "/")]
 			for _, byHashRelative := range []string{
-				dir + "/by-hash/SHA256/" + digest.SHA256,
-				"by-hash/SHA256/" + digest.SHA256,
+				dir + "/by-hash/" + algo + "/" + wantDigest,
+				"by-hash/" + algo + "/" + wantDigest,
 			} {
 				byHashURL := base.ResolveReference(&url.URL{Path: "dists/" + distribution + "/" + byHashRelative}).String()
 				byHashRaw, byHashErr := FetchBytesLimited(ctx, byHashURL, maxAPTIndexCompressed)
@@ -612,8 +692,7 @@ func fetchAPTIndexAt(ctx context.Context, base *url.URL, distribution, prefix st
 		if int64(len(raw)) != digest.Size {
 			return cachedIndexFile{}, nil, apperrors.New("invalid_repository", "Packages index size does not match Release metadata: "+relative)
 		}
-		sum := sha256.Sum256(raw)
-		if hex.EncodeToString(sum[:]) != digest.SHA256 {
+		if digestHex(algo, raw) != wantDigest {
 			return cachedIndexFile{}, nil, apperrors.New("checksum_mismatch", "APT index "+relative)
 		}
 		decoded, err := decompressAPTIndex(ctx, raw, candidate.kind)
@@ -693,7 +772,10 @@ func ParseAPTRelease(raw string) (Release, error) {
 	result := Release{
 		Architectures: strings.Fields(fields["architectures"]),
 		Components:    strings.Fields(fields["components"]),
+		Suite:         strings.TrimSpace(fields["suite"]),
+		Codename:      strings.TrimSpace(fields["codename"]),
 		SHA256:        map[string]IndexDigest{},
+		SHA512:        map[string]IndexDigest{},
 	}
 	switch strings.ToLower(strings.TrimSpace(fields["acquire-by-hash"])) {
 	case "yes", "true":
@@ -722,35 +804,51 @@ func ParseAPTRelease(raw string) (Release, error) {
 		}
 	}
 	for _, component := range result.Components {
-		if !domain.ValidToken(component) {
+		if !validAPTToken(component) {
 			return Release{}, fmt.Errorf("invalid component in Release metadata: %q", component)
 		}
 	}
-	rawSHA := fields["sha256"]
-	if rawSHA != "" {
-		for _, line := range strings.Split(rawSHA, "\n") {
+	parseHashBlock := func(field string, hexLen int, dest map[string]IndexDigest, set func(*IndexDigest, string)) error {
+		raw := fields[field]
+		if raw == "" {
+			return nil
+		}
+		for _, line := range strings.Split(raw, "\n") {
 			parts := strings.Fields(line)
 			if len(parts) == 0 {
 				continue
 			}
 			if len(parts) != 3 {
-				return Release{}, fmt.Errorf("invalid SHA256 entry")
+				return fmt.Errorf("invalid %s entry", field)
 			}
 			size, parseErr := strconv.ParseInt(parts[1], 10, 64)
-			if parseErr != nil || size <= 0 || len(parts[0]) != 64 || !ValidRelativePath(parts[2]) {
-				return Release{}, fmt.Errorf("invalid SHA256 entry")
+			if parseErr != nil || size <= 0 || len(parts[0]) != hexLen || !ValidRelativePath(parts[2]) {
+				return fmt.Errorf("invalid %s entry", field)
 			}
 			if _, decodeErr := hex.DecodeString(parts[0]); decodeErr != nil {
-				return Release{}, fmt.Errorf("invalid SHA256 digest")
+				return fmt.Errorf("invalid %s digest", field)
 			}
-			if _, duplicate := result.SHA256[parts[2]]; duplicate {
-				return Release{}, fmt.Errorf("duplicate SHA256 path %q", parts[2])
+			if _, duplicate := dest[parts[2]]; duplicate {
+				return fmt.Errorf("duplicate %s path %q", field, parts[2])
 			}
-			result.SHA256[parts[2]] = IndexDigest{SHA256: strings.ToLower(parts[0]), Size: size}
+			entry := IndexDigest{Size: size}
+			set(&entry, strings.ToLower(parts[0]))
+			dest[parts[2]] = entry
 		}
+		return nil
 	}
-	if len(result.SHA256) == 0 {
-		return Release{}, fmt.Errorf("Release metadata has no SHA256 index hashes")
+	if err := parseHashBlock("sha256", 64, result.SHA256, func(e *IndexDigest, v string) { e.SHA256 = v }); err != nil {
+		return Release{}, err
+	}
+	// INT-09(1): SHA512 accepted as fallback only (see releaseDigestFor).
+	// MD5Sum/SHA1 blocks are deliberately not parsed: they are never sole
+	// integrity, and ignoring them here keeps weak-hash-only Releases on
+	// the hard-fail path below.
+	if err := parseHashBlock("sha512", 128, result.SHA512, func(e *IndexDigest, v string) { e.SHA512 = v }); err != nil {
+		return Release{}, err
+	}
+	if len(result.SHA256) == 0 && len(result.SHA512) == 0 {
+		return Release{}, fmt.Errorf("Release metadata has no SHA256 or SHA512 index hashes")
 	}
 	return result, nil
 }
@@ -782,8 +880,13 @@ func ParseAPTPackages(raw []byte) ([]domain.RepositoryVersion, error) {
 
 // ParseAPTPackagesWithSkipped is ParseAPTPackages plus the "package version"
 // labels of stanzas skipped for an invalid Package or Version field
-// (INT-11), so callers can warn about each skipped stanza. Other malformed
-// fields (Architecture, Filename, Size, SHA256) remain fatal.
+// (INT-11), so callers can warn about each skipped stanza. INT-09(4):
+// stanzas with invalid Architecture, Filename, Size, or SHA256 are likewise
+// skipped (APT ignores bad entries) instead of failing the whole index —
+// one malformed stanza must not DoS the channel. A skipped stanza is
+// simply not installable, exactly as with INT-11's Package/Version skips.
+// Structurally unparseable control fields (ParseControlFieldsStrict)
+// remain fatal.
 func ParseAPTPackagesWithSkipped(raw []byte) ([]domain.RepositoryVersion, []string, error) {
 	paragraphs := deb.SplitControlParagraphs(string(raw))
 	result := make([]domain.RepositoryVersion, 0, len(paragraphs))
@@ -808,21 +911,29 @@ func ParseAPTPackagesWithSkipped(raw []byte) ([]domain.RepositoryVersion, []stri
 			skipped = append(skipped, fmt.Sprintf("%q %q", name, ver))
 			continue
 		}
-		if architecture == "" || !domain.ValidDebianArchitecture(architecture) {
-			return nil, nil, fmt.Errorf("invalid Architecture field for %s", name)
+		skip := func() {
+			skipped = append(skipped, fmt.Sprintf("%q %q", name, ver))
 		}
-		if !ValidRelativePath(filename) {
-			return nil, nil, fmt.Errorf("invalid Filename field for %s", name)
+		if architecture == "" || !domain.ValidDebianArchitecture(architecture) {
+			skip()
+			continue
+		}
+		if !ValidPackagesFilename(filename) {
+			skip()
+			continue
 		}
 		size, sizeErr := strconv.ParseInt(strings.TrimSpace(fields["size"]), 10, 64)
 		if sizeErr != nil || size <= 0 {
-			return nil, nil, fmt.Errorf("missing or invalid Size field for %s", name)
+			skip()
+			continue
 		}
 		if len(sha) != 64 {
-			return nil, nil, fmt.Errorf("missing or invalid SHA256 field for %s", name)
+			skip()
+			continue
 		}
 		if _, err := hex.DecodeString(sha); err != nil {
-			return nil, nil, fmt.Errorf("invalid SHA256 field for %s", name)
+			skip()
+			continue
 		}
 		result = append(result, domain.RepositoryVersion{
 			File: filename, SHA256: sha, Size: size,
@@ -848,6 +959,46 @@ func combineDependencyFields(preDepends, depends string) string {
 		values = append(values, depends)
 	}
 	return strings.Join(values, ", ")
+}
+
+// decodeRelativePathSegments percent-decodes value segment-wise and
+// validates the decoded result (INT-09(5)). Decoding is per-segment
+// after splitting on '/', so an encoded separator (%2F) or backslash
+// (%5C) becomes a decoded-segment check failure rather than a new path
+// separator. Invalid escapes, empty segments, "." / ".." segments
+// (raw or encoded, e.g. %2e%2e), and control characters are rejected.
+// '+' is literal in a path segment (PathUnescape, not QueryUnescape),
+// and non-ASCII segments pass through unchanged.
+func decodeRelativePathSegments(value string) ([]string, error) {
+	if value == "" || strings.Contains(value, "\\") || strings.HasPrefix(value, "/") {
+		return nil, fmt.Errorf("unsafe relative path")
+	}
+	rawSegments := strings.Split(value, "/")
+	segments := make([]string, 0, len(rawSegments))
+	for _, raw := range rawSegments {
+		seg, err := url.PathUnescape(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid percent-encoding in path segment %q", raw)
+		}
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "/\\") {
+			return nil, fmt.Errorf("unsafe path segment %q", raw)
+		}
+		for _, r := range seg {
+			if r < 0x20 || r == 0x7f {
+				return nil, fmt.Errorf("control character in path segment %q", raw)
+			}
+		}
+		segments = append(segments, seg)
+	}
+	return segments, nil
+}
+
+// ValidPackagesFilename reports whether a Packages Filename field is a
+// safe repository-relative path, allowing percent-encoded segments
+// (e.g. %20 for a space) subject to decodeRelativePathSegments.
+func ValidPackagesFilename(value string) bool {
+	_, err := decodeRelativePathSegments(value)
+	return err == nil
 }
 
 // ValidRelativePath reports whether value is a safe repository-relative path.
