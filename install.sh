@@ -30,6 +30,8 @@ ANIM_STOP=""
 TMP_DIR=""
 SHIMMER_LABEL=""
 SHIMMER_WORD=""
+CURRENT_STEP=""
+CURRENT_WORD=""
 
 paint() { # TEXT COLORSPEC (demo order)
 	if [ "$COLOR" = true ]; then
@@ -88,6 +90,8 @@ trap 'exit 143' TERM
 hide_cursor
 
 step_begin() { # LABEL
+	CURRENT_STEP=$1
+	CURRENT_WORD=""
 	[ "$COLOR" = true ] || return 0
 	ANIM_STOP=$(mktemp "${TMPDIR:-/tmp}/snowman-anim.XXXXXX") || return 1
 	rm -f "$ANIM_STOP"
@@ -111,9 +115,13 @@ step_end() { # FINISHED_TEXT (already painted)
 	else
 		printf '%s\n' "$1"
 	fi
+	CURRENT_STEP=""
+	CURRENT_WORD=""
 }
 
 shimmer_begin() { # LABEL WORD
+	CURRENT_STEP=$1
+	CURRENT_WORD=$2
 	SHIMMER_LABEL=$1
 	SHIMMER_WORD=$2
 	[ "$COLOR" = true ] || return 0
@@ -143,13 +151,44 @@ shimmer_end() {
 	else
 		printf '%s%s\n' "$SHIMMER_LABEL" "$SHIMMER_WORD"
 	fi
+	CURRENT_STEP=""
+	CURRENT_WORD=""
+}
+
+# emit_failure prints the in-flight step's ✗ finish line (once, then
+# clears CURRENT_STEP/CURRENT_WORD so the EXIT-trap cleanup cannot
+# reprint it) followed by the error line. It does not exit; fail and
+# fail_hint wrap it so a hint can be printed after the error line but
+# before exit (ordering matters on a merged terminal).
+emit_failure() { # MESSAGE
+	ui_abort
+	if [ -n "$CURRENT_STEP" ]; then
+		if [ "$COLOR" = true ]; then
+			finish "$(paint '✗ ' "$UI_GRAY")$(paint "$CURRENT_STEP" "$UI_WHITE")$(paint "$CURRENT_WORD" "$UI_GRAY")"
+		else
+			printf '✗ %s%s\n' "$CURRENT_STEP" "$CURRENT_WORD"
+		fi
+		CURRENT_STEP=""
+		CURRENT_WORD=""
+	fi
+	# Light-gray "error:" prefix on terminals (same 154,165,177 gray
+	# as the Go CLI), plain otherwise.
+	printf '%s %s\n' "$(paint 'error:' "$UI_GRAY")" "$1" >&2
 }
 
 fail() {
-	ui_abort
-	# Light-gray "error:" prefix on terminals (same 154,165,177 gray
-	# as the Go CLI), plain otherwise.
-	printf '%s %s\n' "$(paint 'error:' "$UI_GRAY")" "$*" >&2
+	emit_failure "$*"
+	exit 1
+}
+
+hint() {
+	printf '%s\n' "$(paint "hint: $*" "$UI_GRAY")" >&2
+}
+
+fail_hint() { # MESSAGE HINT
+	_fail_hint=$2
+	emit_failure "$1"
+	hint "$_fail_hint"
 	exit 1
 }
 
@@ -217,7 +256,7 @@ download_once() {
 	if command -v curl >/dev/null 2>&1; then
 		# https-only, including across redirects (SEC-05), so a redirect
 		# can never downgrade the binary/checksum download to plaintext.
-		curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 600 --speed-time 30 --speed-limit 1024 "$1" -o "$2" || return 1
+		curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 600 --speed-time 30 --speed-limit 1024 "$1" -o "$2" 2>/dev/null || return 1
 	else
 		# busybox/GNU wget has no portable -t/-T equivalent (BusyBox
 		# support varies by build), so do not rely on wget flags: the
@@ -284,7 +323,7 @@ VERSION=${SNOWMAN_VERSION:-}
 if [ -z "$VERSION" ]; then
 	VERSION=$(resolve_latest_version || true)
 fi
-[ -n "$VERSION" ] || fail "could not resolve latest snowman release (install curl, or set SNOWMAN_VERSION=vX.Y.Z)"
+[ -n "$VERSION" ] || fail_hint "Could not check for updates. (no version could be resolved from github.com)" "check your internet connection, then try again, or set SNOWMAN_VERSION=vX.Y.Z to skip the check"
 case "$VERSION" in
 	v*) ;;
 	*) VERSION=v$VERSION ;;
@@ -312,8 +351,8 @@ step_begin "Downloading Snowman"
 # SHA256SUMS is three lines (~300B), so fetching it in parallel via
 # POSIX background jobs would save milliseconds while complicating
 # error handling (wait status per job) for no real gain.
-download "https://github.com/$REPOSITORY/releases/download/$VERSION/$TARGET" "$TMP_DIR/$TARGET" || fail "download failed: $TARGET $VERSION"
-download "https://github.com/$REPOSITORY/releases/download/$VERSION/SHA256SUMS" "$TMP_DIR/SHA256SUMS" || fail "checksum download failed"
+download "https://github.com/$REPOSITORY/releases/download/$VERSION/$TARGET" "$TMP_DIR/$TARGET" || fail_hint "Could not download the update. ($TARGET $VERSION)" "check your internet connection, then try again"
+download "https://github.com/$REPOSITORY/releases/download/$VERSION/SHA256SUMS" "$TMP_DIR/SHA256SUMS" || fail_hint "Could not download SHA256SUMS. ($VERSION)" "check your internet connection, then try again"
 step_end "$(paint 'Downloading Snowman' "$UI_WHITE")"
 
 shimmer_begin "Installing " "Snowman"
@@ -330,7 +369,7 @@ shimmer_begin "Installing " "Snowman"
 		if (name == target) { hash = $1; count++ }
 	}
 	END { if ((count + 0) != 1) exit 1; printf "%s  %s\n", hash, target }
-' SHA256SUMS > sum.txt && sha256sum -c sum.txt > /dev/null) || fail "checksum verification failed"
+' SHA256SUMS > sum.txt && sha256sum -c sum.txt > /dev/null) || fail_hint "The downloaded file failed its integrity check. ($TARGET $VERSION)" "the download may have been corrupted; try again"
 chmod 755 "$TMP_DIR/$TARGET"
 mv -f "$TMP_DIR/$TARGET" "$INSTALL_DIR/snowman" || fail "cannot install binary to $INSTALL_DIR"
 shimmer_end

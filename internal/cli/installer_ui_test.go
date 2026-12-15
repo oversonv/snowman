@@ -51,11 +51,81 @@ func TestInstallerUINonColorSpinnerErrorPropagates(t *testing.T) {
 	if err == nil || err.Error() != "boom" {
 		t.Fatalf("spinner error = %v, want boom", err)
 	}
-	if !strings.Contains(buf.String(), "Checking your linux\n") {
-		t.Fatalf("label not printed on error path:\n%s", buf.String())
+	if !strings.Contains(buf.String(), "✗ Checking your linux\n") {
+		t.Fatalf("error label not printed on error path:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), "\033[") {
+		t.Fatalf("plain error output contains escapes:\n%s", buf.String())
 	}
 	if strings.Contains(buf.String(), "Catalogs Snowman are built") {
 		t.Fatalf("success text printed on error path:\n%s", buf.String())
+	}
+}
+
+func TestInstallerUINonColorShimmerError(t *testing.T) {
+	ui, buf := testUI(false)
+	err := ui.Shimmer("Installing ", "Snowman", func() error { return errors.New("boom") })
+	if err == nil || err.Error() != "boom" {
+		t.Fatalf("shimmer error = %v, want boom", err)
+	}
+	if buf.String() != "✗ Installing Snowman\n" {
+		t.Fatalf("plain shimmer error = %q, want exact ✗ line", buf.String())
+	}
+	if strings.Contains(buf.String(), "\033[") {
+		t.Fatalf("plain shimmer error contains escapes:\n%s", buf.String())
+	}
+}
+
+// lastFinishLine returns the text after the last \r\033[K draw/finish.
+func lastFinishLine(out string) string {
+	idx := strings.LastIndex(out, "\r\033[K")
+	if idx < 0 {
+		return out
+	}
+	return out[idx+len("\r\033[K"):]
+}
+
+func TestInstallerUIColorSpinnerError(t *testing.T) {
+	ui, buf := testUI(true)
+	err := ui.Spinner("Checking your linux", "Catalogs Snowman are built", func() error { return errors.New("boom") })
+	if err == nil {
+		t.Fatal("want error")
+	}
+	out := buf.String()
+	last := lastFinishLine(out)
+	if !strings.Contains(last, "38;2;154;165;177m✗ ") {
+		t.Fatalf("finish line missing gray ✗ marker: %q", last)
+	}
+	if !strings.Contains(last, "38;2;255;255;255mChecking your linux") {
+		t.Fatalf("finish line missing white label: %q", last)
+	}
+	if strings.Contains(last, "Catalogs Snowman are built") {
+		t.Fatalf("success text on error finish: %q", last)
+	}
+	if n := strings.Count(out, "\r\033[K"); n >= 20 {
+		t.Fatalf("error path drew %d frames, want < 20 (floor skipped)", n)
+	}
+}
+
+func TestInstallerUIColorShimmerError(t *testing.T) {
+	ui, buf := testUI(true)
+	err := ui.Shimmer("Installing ", "Snowman", func() error { return errors.New("boom") })
+	if err == nil {
+		t.Fatal("want error")
+	}
+	out := buf.String()
+	last := lastFinishLine(out)
+	if !strings.Contains(last, "38;2;154;165;177m✗ ") {
+		t.Fatalf("finish missing gray ✗: %q", last)
+	}
+	if !strings.Contains(last, "38;2;255;255;255mInstalling ") {
+		t.Fatalf("finish missing white label: %q", last)
+	}
+	if !strings.Contains(last, "38;2;154;165;177mSnowman") {
+		t.Fatalf("finish missing gray word: %q", last)
+	}
+	if strings.Contains(last, "38;2;138;178;204mSnowman") {
+		t.Fatalf("blue success word on error finish: %q", last)
 	}
 }
 

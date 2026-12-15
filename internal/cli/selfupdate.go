@@ -23,6 +23,12 @@ import (
 
 const snowmanRepo = "oversonv/snowman"
 
+// selfUpdateAPIBaseURL is the GitHub API base for the latest-release
+// lookup. SG2 resolution: a package-level var is the minimal test seam
+// (httptest servers) for fetchLatestReleaseTag, which previously hardcoded
+// the URL; the production default is byte-identical to the old literal.
+var selfUpdateAPIBaseURL = "https://api.github.com"
+
 // releaseTagPattern matches tags published by release.yml (vX.Y.Z with an
 // optional -prerelease/+build suffix). It excludes '/', '?', '%', etc., so a
 // tag_name from the network can never alter the download path.
@@ -30,7 +36,7 @@ var releaseTagPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?
 
 func validateReleaseTag(tag string) error {
 	if !releaseTagPattern.MatchString(tag) {
-		return appError("io_error", "latest release has unexpected tag format: "+tag)
+		return appError("invalid_json", "The latest release tag was not in the expected format")
 	}
 	return nil
 }
@@ -41,13 +47,13 @@ func validateReleaseTag(tag string) error {
 // used; scheme must stay https (no downgrade) and userinfo is rejected.
 func githubRedirectPolicy(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
-		return fmt.Errorf("stopped after 10 redirects")
+		return fmt.Errorf("%w: stopped after 10 redirects", errRedirectRejected)
 	}
 	if req.URL.Scheme != "https" {
-		return fmt.Errorf("self-update redirect to non-https URL was rejected")
+		return fmt.Errorf("%w: self-update redirect to non-https URL was rejected", errRedirectRejected)
 	}
 	if req.URL.User != nil {
-		return fmt.Errorf("self-update redirect with userinfo was rejected")
+		return fmt.Errorf("%w: self-update redirect with userinfo was rejected", errRedirectRejected)
 	}
 	switch strings.ToLower(req.URL.Hostname()) {
 	// release-assets.githubusercontent.com: GitHub's current
@@ -56,7 +62,7 @@ func githubRedirectPolicy(req *http.Request, via []*http.Request) error {
 	case "github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
 		return nil
 	default:
-		return fmt.Errorf("self-update redirect to untrusted host %q was rejected", req.URL.Host)
+		return fmt.Errorf("%w: self-update redirect to untrusted host %q was rejected", errRedirectRejected, req.URL.Host)
 	}
 }
 
@@ -101,33 +107,34 @@ func selfUpdateAssetName() (string, error) {
 	case platform.GOOS == "linux" && platform.GOARCH == "arm64":
 		return "snowman-linux-arm64", nil
 	default:
-		return "", appError("unsupported_platform", fmt.Sprintf("no snowman release asset for %s/%s", platform.GOOS, platform.GOARCH))
+		return "", appError("unsupported_platform", fmt.Sprintf("%s/%s isn't published. Supported: linux/amd64, linux/arm64, android/arm64", platform.GOOS, platform.GOARCH))
 	}
 }
 
 func fetchLatestReleaseTag(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+snowmanRepo+"/releases/latest", nil)
+	latestURL := strings.TrimSuffix(selfUpdateAPIBaseURL, "/") + "/repos/" + snowmanRepo + "/releases/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
 	if err != nil {
-		return "", appError("io_error", err.Error())
+		return "", appError("io_error", requestBuildErrorDetail(latestURL))
 	}
 	req.Header.Set("User-Agent", "snowman-self-update")
 	client := selfUpdateClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", appError("io_error", "latest release request failed: "+safeHTTPErrorText(err))
+		return "", classifiedTransportError(err, requestHost(latestURL), phaseTransport)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", appError("io_error", fmt.Sprintf("latest release request failed with status %s", resp.Status))
+		return "", httpStatusErrorFromHost(resp.StatusCode, "api.github.com")
 	}
 	var payload struct {
 		TagName string `json:"tag_name"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
-		return "", appError("io_error", "cannot parse latest release response: "+err.Error())
+		return "", appError("invalid_json", "Could not read the latest-release info from api.github.com")
 	}
 	if strings.TrimSpace(payload.TagName) == "" {
-		return "", appError("io_error", "latest release response has no tag_name")
+		return "", appError("invalid_json", "Could not read the latest-release info from api.github.com")
 	}
 	if err := validateReleaseTag(payload.TagName); err != nil {
 		return "", err
@@ -135,27 +142,28 @@ func fetchLatestReleaseTag(ctx context.Context) (string, error) {
 	return payload.TagName, nil
 }
 
-func downloadBytes(ctx context.Context, url string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func downloadBytes(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, appError("io_error", err.Error())
+		return nil, appError("io_error", requestBuildErrorDetail(rawURL))
 	}
 	req.Header.Set("User-Agent", "snowman-self-update")
 	client := selfUpdateClient(5 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, appError("io_error", "download failed: "+safeHTTPErrorText(err))
+		return nil, classifiedTransportError(err, requestHost(rawURL), phaseTransport)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, appError("io_error", fmt.Sprintf("download failed with status %s", resp.Status))
+		return nil, httpStatusError(resp.StatusCode, rawURL)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, appError("io_error", err.Error())
+		return nil, classifiedTransportError(err, requestHost(rawURL), phaseBodyRead)
 	}
 	if int64(len(data)) > limit {
-		return nil, appError("io_error", "download exceeds size limit")
+		detail := hostClause("Download of %s exceeded the size limit", "Download exceeded the size limit", assetBasename(rawURL))
+		return nil, appError("io_error", detail)
 	}
 	return data, nil
 }
@@ -167,7 +175,24 @@ func expectedChecksum(sums []byte, asset string) (string, error) {
 			return strings.ToLower(fields[0]), nil
 		}
 	}
-	return "", appError("io_error", "SHA256SUMS has no entry for "+asset)
+	return "", appError("checksum_mismatch", "SHA256SUMS has no entry for "+asset)
+}
+
+// verifyBinaryChecksum is the install-step integrity gate (SG5 seam: the
+// mismatch branch was previously inline in runSelfUpdateUI's closure with
+// no testable surface). A missing SHA256SUMS entry surfaces from
+// expectedChecksum as checksum_mismatch; a digest mismatch names only the
+// asset.
+func verifyBinaryChecksum(sums, binary []byte, asset string) error {
+	want, err := expectedChecksum(sums, asset)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(binary)
+	if hex.EncodeToString(sum[:]) != want {
+		return appError("checksum_mismatch", "Checksum mismatch for "+asset)
+	}
+	return nil
 }
 
 func runSelfUpdate(ctx context.Context, checkOnly bool, dryRun bool) (selfUpdateReport, error) {
@@ -185,7 +210,15 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 	report := selfUpdateReport{Current: metadata.Version, CheckedOnly: checkOnly || dryRun}
 	var tag string
 	check := func() error {
-		var err error
+		// Platform check BEFORE any network fetch (D6): an offline
+		// unsupported box must report unsupported_platform, not a DNS
+		// error. (SG4: platform.GOOS/GOARCH are consts, so this order is
+		// verified by code-read + selfUpdateAssetName's own test.)
+		asset, err := selfUpdateAssetName()
+		if err != nil {
+			return err
+		}
+		report.Asset = asset
 		tag, err = fetchLatestReleaseTag(ctx)
 		if err != nil {
 			return err
@@ -195,11 +228,6 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		}
 		report.Latest = strings.TrimPrefix(tag, "v")
 		report.UpdateAvail = isUpdateAvailable(report.Latest, metadata.Version)
-		asset, err := selfUpdateAssetName()
-		if err != nil {
-			return err
-		}
-		report.Asset = asset
 		return nil
 	}
 	if ui != nil {
@@ -233,14 +261,10 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 		return err
 	}
 	install := func() error {
-		want, err := expectedChecksum(sums, asset)
-		if err != nil {
+		if err := verifyBinaryChecksum(sums, binary, asset); err != nil {
 			return err
 		}
-		sum := sha256.Sum256(binary)
-		if hex.EncodeToString(sum[:]) != want {
-			return appError("io_error", "snowman checksum mismatch")
-		}
+		var err error
 		installedPath, err = writeUpdatedBinary(binary)
 		return err
 	}

@@ -364,6 +364,35 @@ func reportError(ctx context.Context, err error) int {
 		}
 		return 2
 	}
+	// Post-usage hints for non-usage codes (D4): same whole-line-gray
+	// rendering and stderr destination as the error/usage lines; exit
+	// code stays 1. Shared codes (not_found, http_error,
+	// checksum_mismatch, invalid_json) are deliberately operation-neutral
+	// so apt paths emitting them get correct advice too.
+	var hint string
+	switch appErr.Code {
+	case "network_error":
+		hint = "hint: check your internet connection, then try again"
+	case "timeout":
+		hint = "hint: your connection may be slow; try again in a few minutes"
+	case "not_found":
+		hint = "hint: check the name and version, or try again later"
+	case "http_error":
+		hint = "hint: wait a few minutes, then try again"
+	case "redirect_rejected":
+		hint = "hint: do not retry on this network; try again on a trusted connection"
+	case "checksum_mismatch":
+		hint = "hint: the download may have been corrupted; try again"
+	case "invalid_json":
+		hint = "hint: try again in a few minutes"
+	}
+	if hint != "" {
+		if terminalColorsEnabled(os.Stderr) {
+			fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageGray, hint, resetColor)
+		} else {
+			fmt.Fprintln(os.Stderr, hint)
+		}
+	}
 	return 1
 }
 

@@ -249,3 +249,38 @@ func TestRegistryInvariants(t *testing.T) {
 		t.Fatal("UserMessage fallback code internal_error missing from errorMessages")
 	}
 }
+
+// TestNewCodesRegistered (A1): the two errorux codes exist and are not
+// usage codes (exit 1 path).
+func TestNewCodesRegistered(t *testing.T) {
+	for _, code := range []string{"network_error", "redirect_rejected"} {
+		if !IsKnownCode(code) {
+			t.Fatalf("IsKnownCode(%q) = false, want true", code)
+		}
+		if IsUsageCode(code) {
+			t.Fatalf("IsUsageCode(%q) = true, want false", code)
+		}
+	}
+}
+
+// TestHeadlineMessages (A2/A3): exact headlines for new/reworded codes and
+// byte-identical headlines for unchanged codes.
+func TestHeadlineMessages(t *testing.T) {
+	cases := map[string]string{
+		"network_error":        "Could not reach GitHub.",
+		"redirect_rejected":    "The update was stopped for safety.",
+		"timeout":              "The request timed out.",
+		"not_found":            "The requested resource was not found.",
+		"http_error":           "The server returned an error.",
+		"checksum_mismatch":    "The downloaded file failed its integrity check.",
+		"unsupported_platform": "No Snowman build for this system.",
+		"invalid_json":         "Failed to parse JSON response.",
+		"io_error":             "Failed to read or write files or directories.",
+		"request_error":        "Network error occurred while connecting to repository.",
+	}
+	for code, want := range cases {
+		if got := (&AppError{Code: code}).UserMessage(); got != want {
+			t.Fatalf("headline for %q = %q, want %q", code, got, want)
+		}
+	}
+}

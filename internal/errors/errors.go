@@ -56,7 +56,9 @@ const (
 	CodePackageNotFound            = "package_not_found"
 	CodePackageNotFrozen           = "package_not_frozen"
 	CodeVersionNotFound            = "version_not_found"
-	CodeTimeout                    = "timeout" // Retained for compatibility; no current call site emits it.
+	CodeTimeout                    = "timeout"
+	CodeNetworkError               = "network_error"
+	CodeRedirectRejected           = "redirect_rejected"
 	CodeRequestError               = "request_error"
 	CodeNotFound                   = "not_found"
 	CodeHTTPError                  = "http_error"
@@ -106,10 +108,12 @@ var errorMessages = map[string]string{
 	CodePackageNotFound:            "Package was not found in repository.",
 	CodePackageNotFrozen:           "Package is not frozen.",
 	CodeVersionNotFound:            "Requested version was not found in repository.",
-	CodeTimeout:                    "The site has timed out.",
+	CodeTimeout:                    "The request timed out.",
+	CodeNetworkError:               "Could not reach GitHub.",
+	CodeRedirectRejected:           "The update was stopped for safety.",
 	CodeRequestError:               "Network error occurred while connecting to repository.",
-	CodeNotFound:                   "Requested resource was not found in repository.",
-	CodeHTTPError:                  "HTTP error occurred while fetching repository data.",
+	CodeNotFound:                   "The requested resource was not found.",
+	CodeHTTPError:                  "The server returned an error.",
 	CodeInvalidJSON:                "Failed to parse JSON response.",
 	CodeIOError:                    "Failed to read or write files or directories.",
 	CodeInvalidConfig:              "Snowman configuration or profile is invalid.",
@@ -117,9 +121,9 @@ var errorMessages = map[string]string{
 	CodeInvalidRepository:          "Repository index is invalid.",
 	CodeRepositorySignature:        "Repository signature verification failed.",
 	CodeUnsupportedArchitecture:    "Repository does not support the target architecture.",
-	CodeUnsupportedPlatform:        "Unsupported platform.",
+	CodeUnsupportedPlatform:        "No Snowman build for this system.",
 	CodeInvalidPackage:             "Package archive is invalid.",
-	CodeChecksumMismatch:           "Package integrity verification failed.",
+	CodeChecksumMismatch:           "The downloaded file failed its integrity check.",
 	CodeBinaryConflict:             "A binary with this name is already owned by another file or package.",
 	CodePackageFrozen:              "Package is frozen and cannot change versions.",
 	CodeDowngradeRequiresSetUpdate: "Downgrade is only allowed through 'profiles update'.",
