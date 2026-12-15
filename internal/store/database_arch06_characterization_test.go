@@ -1,14 +1,14 @@
 package store
 
-// ARCH-06 characterization tests.
+// ARCH-06 characterization / B1-lite winner tests.
 //
-// These pin CURRENT (base 1070531) behavior of the triplicated profile
-// state — TOML Enabled (R1), store.json ProfileClosures/ProfileFrozen
-// (R2), generation manifests (R3) — so a future single-owner redesign
-// (see .audit/fixers/ARCH-06.md, designs A/B) can prove or explicitly
-// break each pin. They assert today's semantics, not the desired
-// end-state. Do not weaken a pin without recording the semantic change
-// in the ARCH-06 worklog.
+// Originally pinned the triplicated profile state at base 1070531
+// (TOML Enabled R1, store.json ProfileClosures/ProfileFrozen R2,
+// generation manifests R3). Updated for the orchestrator D1 decision
+// (B1-lite, worklog §10): R1+R2 are authoritative for current state,
+// R3 divergence no longer bricks, but a missing R2 closure against a
+// non-empty manifest still bricks. Do not weaken a pin without
+// recording the semantic change in the ARCH-06 worklog.
 
 import (
 	"encoding/json"
@@ -92,43 +92,96 @@ func TestArch06CharacterizationNoGenerationIDSkipsManifestCheck(t *testing.T) {
 	}
 }
 
-// Pin: TOML Enabled drift vs the sealed generation is a hard
-// invalid_database ("roots do not match"), even when R2 alone would
-// be internally consistent with the drifted TOML.
-func TestArch06CharacterizationEnabledDriftVsGenerationRejected(t *testing.T) {
-	paths, db, settings, _ := closureLightSetup(t)
-	settings.GenerationID = writeArch06Generation(t, paths, []string{"demo#1.0.0"},
-		db.ProfileClosures[settings.ProfileName], nil, settings.ProfileName)
-	settings.Enabled = []string{"other#1.0.0"} // hand-edited TOML
-	arch06Err(t, EnsureProfileClosure(paths, &db, settings),
-		"profile roots do not match the active generation")
+// B1-lite winner pin (replaces the pre-B1 hard-error pin): TOML/R2
+// drift vs the sealed generation no longer bricks — R1 Enabled + R2
+// are authoritative for current state and load proceeds. The manifest
+// file is never mutated by load (strict or Light), and the internal
+// R2 checks (roots ⊆ closure etc.) still apply to R1+R2.
+func TestArch06B1EnabledDriftVsGenerationR2Wins(t *testing.T) {
+	paths, db, settings, pkg := closureLightSetup(t)
+	id := writeArch06Generation(t, paths, []string{"ghost#9.9.9"},
+		map[string]string{}, map[string]string{}, settings.ProfileName)
+	settings.GenerationID = id
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureProfileClosure(paths, &db, settings); err != nil {
+		t.Fatalf("B1: divergent manifest must not brick strict load: %v", err)
+	}
+	if err := EnsureProfileClosureLight(paths, &db, settings); err != nil {
+		t.Fatalf("B1: divergent manifest must not brick light load: %v", err)
+	}
+	after, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("load must not mutate the sealed manifest:\nbefore=%s\nafter=%s", before, after)
+	}
+	packages := PackagesForProfile(db, settings.ProfileName)
+	if packages["demo"].Dir != pkg.Dir {
+		t.Fatalf("R2 must win for current state, got %+v", packages)
+	}
 }
 
-// Pin: R2 closure drift vs the sealed generation is rejected naming
-// the closure, not silently resolved in either direction.
-func TestArch06CharacterizationClosureDriftVsGenerationRejected(t *testing.T) {
-	paths, db, settings, _ := closureLightSetup(t)
+// B1-lite winner pin: R2 closure drift vs the sealed generation
+// loads with R2 winning (the manifest's bogus closure is not
+// consulted for current state).
+func TestArch06B1ClosureDriftVsGenerationR2Wins(t *testing.T) {
+	paths, db, settings, pkg := closureLightSetup(t)
 	settings.GenerationID = writeArch06Generation(t, paths, settings.Enabled,
-		db.ProfileClosures[settings.ProfileName], nil, settings.ProfileName)
-	db.ProfileClosures[settings.ProfileName] = map[string]string{} // R2 lost the entry
-	arch06Err(t, EnsureProfileClosure(paths, &db, settings),
-		"profile closure does not match the active generation")
+		map[string]string{"demo": "bogus-old-artifact"}, nil, settings.ProfileName)
+	if err := EnsureProfileClosure(paths, &db, settings); err != nil {
+		t.Fatalf("B1: closure divergence must not brick load: %v", err)
+	}
+	if got := db.ProfileClosures[settings.ProfileName]["demo"]; got != pkg.Dir {
+		t.Fatalf("R2 closure must be unchanged by load, got %q want %q", got, pkg.Dir)
+	}
 }
 
-// Pin: R2 frozen drift vs the sealed generation is rejected naming
-// the freeze state.
-func TestArch06CharacterizationFrozenDriftVsGenerationRejected(t *testing.T) {
+// B1-lite winner pin: R2 frozen drift vs the sealed generation
+// loads with R2 frozen state winning.
+func TestArch06B1FrozenDriftVsGenerationR2Wins(t *testing.T) {
 	paths, db, settings, _ := closureLightSetup(t)
 	settings.GenerationID = writeArch06Generation(t, paths, settings.Enabled,
-		db.ProfileClosures[settings.ProfileName], map[string]string{}, settings.ProfileName)
+		db.ProfileClosures[settings.ProfileName], map[string]string{"demo": "9.9.9"}, settings.ProfileName)
 	db.ProfileFrozen[settings.ProfileName] = map[string]string{"demo": "1.0.0"}
+	if err := EnsureProfileClosure(paths, &db, settings); err != nil {
+		t.Fatalf("B1: frozen divergence must not brick load: %v", err)
+	}
+	if !IsPackageFrozen(db, settings.ProfileName, "demo", "1.0.0") {
+		t.Fatalf("R2 frozen state must win, got %v", db.ProfileFrozen[settings.ProfileName])
+	}
+}
+
+// B1-lite boundary pin (consult trigger): tolerating divergence must
+// not silently load an empty profile — when R2's closure entry is
+// absent but the pointed-at manifest records a non-empty profile,
+// load still bricks invalid_database. (Empty Enabled here rules out
+// the pre-existing missing-closure check, isolating the new guard.)
+func TestArch06B1MissingStoreClosureWithNonemptyManifestStillBricks(t *testing.T) {
+	paths, db, settings, pkg := closureLightSetup(t)
+	_ = pkg
+	settings.GenerationID = writeArch06Generation(t, paths, []string{"demo#1.0.0"},
+		map[string]string{"demo": pkg.Dir}, nil, settings.ProfileName)
+	settings.Enabled = []string{}
+	delete(db.ProfileClosures, settings.ProfileName)
 	arch06Err(t, EnsureProfileClosure(paths, &db, settings),
-		"profile freeze state does not match the active generation")
+		"profile package closure is missing")
+	arch06Err(t, EnsureProfileClosureLight(paths, &db, settings),
+		"profile package closure is missing")
 }
 
 // Pin (LEG-03 interaction): a sealed pre-1.0.1 generation carrying
-// name==version Enabled cross-checks against canonical name#version
-// TOML — comparison canonicalizes, sealed bytes are never rewritten.
+// name==version Enabled loads alongside canonical name#version TOML
+// (under B1-lite the manifest is not compared at all on this path;
+// ValidateProfileGeneration still canonicalizes for rollback), and
+// sealed bytes are never rewritten.
 func TestArch06CharacterizationLegacyEqualsSealedGenerationStillMatches(t *testing.T) {
 	paths, db, settings, _ := closureLightSetup(t)
 	id := writeArch06Generation(t, paths, []string{"demo==1.0.0"},

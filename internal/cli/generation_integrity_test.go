@@ -11,11 +11,15 @@ import (
 	"github.com/oversonv/snowman/internal/store"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
+// ARCH-06 B1-lite (orchestrator D1): R1 Enabled + R2 closures are
+// authoritative for CURRENT state; a generation manifest that no
+// longer matches them is a subordinate snapshot and its divergence
+// no longer bricks load. (Pre-B1 this test asserted rejection; see
+// .audit/fixers/ARCH-06.md §10 for the documented-winner change.)
+func TestEnsureProfileClosureGenerationIntentDriftR2Wins(t *testing.T) {
 	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
 	if err := os.MkdirAll(paths.Store, 0o755); err != nil {
 		t.Fatal(err)
@@ -52,14 +56,30 @@ func TestEnsureProfileClosureRejectsGenerationIntentDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings.GenerationID = generation.ID
+	// Drift R1+R2 together away from the sealed generation: drop demo
+	// from both. Under B1-lite this load must succeed with R2 winning.
 	db.ProfileClosures[settings.ProfileName] = map[string]string{"tool": tool.Dir}
 	settings.Enabled = []string{"tool#1.0.0"}
-	if err := store.EnsureProfileClosure(paths, &db, settings); err == nil {
-		t.Fatal("profile spec and closure drifted from the active immutable generation without rejection")
-	} else {
-		if !strings.Contains(err.Error(), "active generation") {
-			t.Fatalf("drift rejected for an unrelated reason: %v", err)
-		}
+	before, err := os.ReadFile(generationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
+		t.Fatalf("B1-lite: drifted intent must load with R2 winning: %v", err)
+	}
+	packages := store.PackagesForProfile(db, settings.ProfileName)
+	if len(packages) != 1 || packages["tool"].Dir != tool.Dir {
+		t.Fatalf("R2 must win for current state, got %+v", packages)
+	}
+	if _, present := packages["demo"]; present {
+		t.Fatalf("demo must not be resurrected from the stale manifest: %+v", packages)
+	}
+	after, err := os.ReadFile(generationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("load must not mutate the sealed manifest:\nbefore=%s\nafter=%s", before, after)
 	}
 }
 
