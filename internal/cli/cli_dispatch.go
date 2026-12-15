@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
-	"github.com/oversonv/snowman/internal/repository/apt"
 	"os"
 	"runtime"
 	"sort"
@@ -53,7 +52,7 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 		if arg == "" || strings.EqualFold(arg, "all") {
 			targets = append(targets, settings.Channels...)
 		} else {
-			channel, ok := apt.RepositoryChannel(settings, arg)
+			channel, ok := app.ChannelByName(settings, arg)
 			if !ok {
 				return reportError(ctx, appError("channel_not_found", arg))
 			}
@@ -69,7 +68,7 @@ func dispatchChannelCommand(ctx context.Context, command string, args []string, 
 			if !jsonOutput {
 				progress = startOperationProgress("Checking channel")
 			}
-			status, err := apt.FetchChannelStatus(ctx, channel)
+			status, err := app.FetchChannelStatus(ctx, channel)
 			if progress != nil {
 				if err == nil {
 					progress.complete()
