@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -141,7 +142,19 @@ func profileLauncherChanges(paths platform.AppPaths, db domain.Database, setting
 				return nil, apperrors.Wrap("invalid_config", "unsafe profile launcher path", err)
 			}
 			executable := filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean))
-			change, err := transaction.CaptureFileChange(path, launcherContent(executable, libraries), 0o755, false)
+			content := launcherContent(executable, libraries)
+			// PERF-07: skip launchers whose existing content and mode
+			// already match the desired ones (the repair path in
+			// EnsureProfileLaunchers applied this check only at write
+			// time; the journal path must not rewrite/re-journal them).
+			// Byte comparison covers the INT-02 Android preload block,
+			// which is part of the generated content. On any stat/read
+			// irregularity fall through to CaptureFileChange, which
+			// surfaces the proper error for non-regular files.
+			if launcherCurrent(path, content) {
+				continue
+			}
+			change, err := transaction.CaptureFileChange(path, content, 0o755, false)
 			if err != nil {
 				return nil, apperrors.Wrap("io_error", "prepare profile command launcher", err)
 			}
@@ -149,6 +162,19 @@ func profileLauncherChanges(paths platform.AppPaths, db domain.Database, setting
 		}
 	}
 	return changes, nil
+}
+
+// launcherCurrent reports whether path is a regular file with mode 0o755
+// and exactly content. It mirrors the equality check in the repair path
+// (EnsureProfileLaunchers), extended to the exact desired mode so a
+// content-equal file with wrong permissions is still rewritten.
+func launcherCurrent(path string, content []byte) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+		return false
+	}
+	current, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(current, content)
 }
 
 func EnsureProfileLaunchers(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {

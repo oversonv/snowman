@@ -119,9 +119,44 @@ func SyncRegularFile(path string) error {
 	return f.Close()
 }
 
+// SyncDirectories fsyncs each distinct directory in dirs once, in sorted
+// order. Syncing the same directory repeatedly between writes adds nothing:
+// one sync after the batch makes every preceding entry change durable.
+func SyncDirectories(dirs []string) error {
+	seen := make(map[string]bool, len(dirs))
+	unique := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		dir = filepath.Clean(dir)
+		if !seen[dir] {
+			seen[dir] = true
+			unique = append(unique, dir)
+		}
+	}
+	sort.Strings(unique)
+	for _, dir := range unique {
+		if err := SyncDirectory(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // AtomicWriteFile writes data to a temporary file in path's parent directory,
 // fsyncs it, renames it into place, and fsyncs the parent directory.
 func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	return atomicWriteFile(path, data, mode, true)
+}
+
+// AtomicWriteFileDeferredDirSync is AtomicWriteFile without the parent
+// directory sync. The caller must sync the parent (e.g. via SyncDirectories)
+// before treating the rename as durable; the file data itself is still
+// fsynced before the rename. Used by transaction apply to coalesce the
+// directory syncs of a batch of writes into one sync per directory.
+func AtomicWriteFileDeferredDirSync(path string, data []byte, mode os.FileMode) error {
+	return atomicWriteFile(path, data, mode, false)
+}
+
+func atomicWriteFile(path string, data []byte, mode os.FileMode, syncDir bool) error {
 	parent := filepath.Dir(path)
 	if err := EnsureDirectory(parent, 0o755); err != nil {
 		return err
@@ -150,6 +185,9 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
+	if !syncDir {
+		return nil
+	}
 	return SyncDirectory(parent)
 }
 
@@ -164,6 +202,17 @@ func AtomicWriteJSON(path string, value any) error {
 
 // AtomicSymlink atomically creates or replaces a symbolic link at link pointing to target.
 func AtomicSymlink(target, link string) error {
+	return atomicSymlink(target, link, true)
+}
+
+// AtomicSymlinkDeferredDirSync is AtomicSymlink without the parent directory
+// sync. The caller must sync the parent before treating the rename as
+// durable. Used by transaction apply (see AtomicWriteFileDeferredDirSync).
+func AtomicSymlinkDeferredDirSync(target, link string) error {
+	return atomicSymlink(target, link, false)
+}
+
+func atomicSymlink(target, link string, syncDir bool) error {
 	if err := EnsureDirectory(filepath.Dir(link), 0o755); err != nil {
 		return err
 	}
@@ -185,6 +234,9 @@ func AtomicSymlink(target, link string) error {
 	if err := os.Rename(tmpPath, link); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
+	}
+	if !syncDir {
+		return nil
 	}
 	return SyncDirectory(filepath.Dir(link))
 }

@@ -498,6 +498,26 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		}
 		return cause
 	}
+	// PERF-07: directory syncs are coalesced per phase. The load-bearing
+	// ordering points are unchanged: staged files were synced by SyncTree
+	// and the prepared journal (file + parent dir) was synced above,
+	// before any mutation. Recovery from a prepared journal is
+	// existence-based (moves/links/files are rolled back to the journaled
+	// backups regardless of whether an unsynced rename survived), so
+	// syncing a directory once after its batch of renames/writes — instead
+	// of after every single one — loses no durability: the batch sync
+	// covers every preceding entry change in that directory. All dirty
+	// directories are synced before the committed journal is written.
+	var dirtyDirs []string
+	markDir := func(dir string) { dirtyDirs = append(dirtyDirs, dir) }
+	syncDirtyDirs := func() error {
+		if len(dirtyDirs) == 0 {
+			return nil
+		}
+		err := platform.SyncDirectories(dirtyDirs)
+		dirtyDirs = nil
+		return err
+	}
 	for index, move := range journal.Moves {
 		if err := platform.EnsureDirectory(filepath.Dir(move.Destination), 0o755); err != nil {
 			return fail(err)
@@ -505,15 +525,14 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		if err := os.Rename(move.Source, move.Destination); err != nil {
 			return fail(err)
 		}
-		if err := platform.SyncDirectory(filepath.Dir(move.Source)); err != nil {
-			return fail(err)
-		}
-		if err := platform.SyncDirectory(filepath.Dir(move.Destination)); err != nil {
-			return fail(err)
-		}
+		markDir(filepath.Dir(move.Source))
+		markDir(filepath.Dir(move.Destination))
 		if err := checkpoint(fmt.Sprintf("move:%d", index)); err != nil {
 			return err
 		}
+	}
+	if err := syncDirtyDirs(); err != nil {
+		return fail(err)
 	}
 	if err := store.SaveDatabase(paths.Database, db); err != nil {
 		return fail(err)
@@ -522,34 +541,39 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 		return err
 	}
 	if journal.SettingsChanged {
-		if err := platform.AtomicWriteFile(paths.Settings, journal.SettingsContent, 0o644); err != nil {
+		if err := platform.AtomicWriteFileDeferredDirSync(paths.Settings, journal.SettingsContent, 0o644); err != nil {
 			return fail(err)
 		}
+		markDir(filepath.Dir(paths.Settings))
 		if err := checkpoint("settings"); err != nil {
 			return err
 		}
 	}
 	if journal.ProfileChanged {
 		path, _ := profilefiles.ProfilePath(paths.Profiles, journal.ProfileName)
-		if err := platform.AtomicWriteFile(path, journal.ProfileContent, 0o644); err != nil {
+		if err := platform.AtomicWriteFileDeferredDirSync(path, journal.ProfileContent, 0o644); err != nil {
 			return fail(err)
 		}
+		markDir(filepath.Dir(path))
 		if err := checkpoint("profile"); err != nil {
 			return err
 		}
 	}
 	if journal.CurrentProfileChanged {
-		if err := platform.AtomicWriteFile(paths.CurrentProfile, journal.CurrentProfileContent, 0o600); err != nil {
+		if err := platform.AtomicWriteFileDeferredDirSync(paths.CurrentProfile, journal.CurrentProfileContent, 0o600); err != nil {
 			return fail(err)
 		}
+		markDir(filepath.Dir(paths.CurrentProfile))
 		if err := checkpoint("current_profile"); err != nil {
 			return err
 		}
 	}
 	for index, change := range journal.Files {
-		if err := applyFileChange(change); err != nil {
+		dir, err := applyFileChangeDeferred(change)
+		if err != nil {
 			return fail(err)
 		}
+		markDir(dir)
 		if err := checkpoint(fmt.Sprintf("file:%d", index)); err != nil {
 			return err
 		}
@@ -560,15 +584,19 @@ func ApplyObserved(paths platform.AppPaths, journal Journal, db domain.Database,
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return fail(err)
 			}
-			if err := platform.SyncDirectory(paths.Bin); err != nil {
-				return fail(err)
-			}
-		} else if err := platform.AtomicSymlink(link.NewTarget, path); err != nil {
+		} else if err := platform.AtomicSymlinkDeferredDirSync(link.NewTarget, path); err != nil {
 			return fail(err)
 		}
+		markDir(paths.Bin)
 		if err := checkpoint(fmt.Sprintf("link:%d", index)); err != nil {
 			return err
 		}
+	}
+	// Every mutation is in place and every file's data was fsynced before
+	// its rename; sync each dirty directory once now, before the committed
+	// state becomes durable in the journal.
+	if err := syncDirtyDirs(); err != nil {
+		return fail(err)
 	}
 	journal.State = "committed"
 	if err := platform.AtomicWriteJSON(paths.Transaction, journal); err != nil {
@@ -922,14 +950,21 @@ func managedCommandTarget(paths platform.AppPaths, command, target string) bool 
 	return pathErr == nil && returnTarget == target
 }
 
-func applyFileChange(change FileChange) error {
+// applyFileChangeDeferred applies change without syncing its parent
+// directory (PERF-07) and returns that parent directory for the caller's
+// coalesced sync. File data is still fsynced before the rename.
+func applyFileChangeDeferred(change FileChange) (string, error) {
+	dir := filepath.Dir(change.Path)
 	if change.Delete {
 		if err := os.Remove(change.Path); err != nil && !os.IsNotExist(err) {
-			return err
+			return "", err
 		}
-		return platform.SyncDirectory(filepath.Dir(change.Path))
+		return dir, nil
 	}
-	return platform.AtomicWriteFile(change.Path, change.Content, os.FileMode(change.Mode))
+	if err := platform.AtomicWriteFileDeferredDirSync(change.Path, change.Content, os.FileMode(change.Mode)); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 func ReadLink(path string) (string, error) {
