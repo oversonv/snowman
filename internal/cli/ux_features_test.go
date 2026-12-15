@@ -4,7 +4,6 @@ import (
 	"context"
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
-	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	versionpkg "github.com/oversonv/snowman/internal/version"
 	"net/http"
@@ -116,8 +115,7 @@ func TestDryRunInstallMakesNoChanges(t *testing.T) {
 	defer server.Close()
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -144,8 +142,7 @@ func TestDryRunInstallMakesNoChanges(t *testing.T) {
 
 func TestStoreGCAndDoctorCLI(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +177,7 @@ func TestDryRunDoesNotDownloadDeb(t *testing.T) {
 	defer server.Close()
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -236,8 +232,7 @@ func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
 	defer server.Close()
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}

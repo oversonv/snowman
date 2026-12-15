@@ -16,7 +16,7 @@ import (
 )
 
 func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if _, err := config.LoadSettings(paths); err != nil {
 		t.Fatalf("initialize profile configuration: %v", err)
 	}
@@ -126,8 +126,7 @@ func setupProfilesShowHome(t *testing.T) AppPaths {
 	t.Helper()
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if _, err := config.LoadSettings(paths); err != nil {
 		t.Fatalf("initialize profile configuration: %v", err)
 	}
@@ -284,6 +283,7 @@ func TestProfilesPruneGCRejectedElsewhere(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("PREFIX", t.TempDir())
 	for _, argv := range [][]string{
 		{"--gc", "env", "list"},
 		{"--gc", "profiles", "list"},

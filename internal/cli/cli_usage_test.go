@@ -6,7 +6,30 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/oversonv/snowman/internal/platform"
 )
+
+// sandboxPathsForHome points HOME at home and PREFIX at a fresh temp dir
+// before deriving AppPaths. Both are required: on Android PathsForHome
+// takes Bin from PREFIX (platform/paths.go), not from HOME, so sandboxing
+// HOME alone publishes test commands into the real $PREFIX/bin. On linux
+// PREFIX is unused for Bin (HOME/.local/bin), so this is a no-op there
+// apart from the temp keyring/dpkg-status paths it feeds. Tests that need
+// host dpkg visibility set SNOWMAN_DPKG_STATUS explicitly (see
+// apt_integration_test.go), which takes precedence over PREFIX.
+func sandboxPathsForHome(t *testing.T, home string) AppPaths {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("PREFIX", t.TempDir())
+	return platform.PathsForHome(home)
+}
+
+// sandboxPaths is sandboxPathsForHome with a fresh temp HOME.
+func sandboxPaths(t *testing.T) AppPaths {
+	t.Helper()
+	return sandboxPathsForHome(t, t.TempDir())
+}
 
 func captureOutputFile(t *testing.T, target **os.File, fn func() int) (int, string) {
 	t.Helper()

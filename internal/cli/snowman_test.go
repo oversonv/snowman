@@ -131,7 +131,7 @@ func TestSettingsPreferNewerConflictingEnabledVersion(t *testing.T) {
 }
 
 func TestProfileLoadWarnsForConflictingAndDuplicateEnabledVersions(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	for _, profile := range []string{"conflict", "duplicate"} {
 		if err := config.InstallProfile(paths, profile); err != nil {
 			t.Fatalf("install profile %s: %v", profile, err)
@@ -199,7 +199,7 @@ func TestProfileLoadWarnsForConflictingAndDuplicateEnabledVersions(t *testing.T)
 
 func TestRuntimePathsStayUnderHomeNix(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "user-home")
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	for _, path := range []string{paths.Store, paths.Settings, paths.Database, paths.Transaction} {
 		rel, err := filepath.Rel(filepath.Join(home, "snow"), path)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
@@ -212,7 +212,7 @@ func TestRuntimePathsStayUnderHomeNix(t *testing.T) {
 }
 
 func TestLegacyChannelsMigrationBootstrapsProfile(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if err := os.MkdirAll(paths.Set, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestDependencyAlternativeFailureDoesNotLeakPartialPlan(t *testing.T) {
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -288,7 +288,7 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -583,7 +583,7 @@ func TestDependencyResolutionPreservesCause(t *testing.T) {
 	server := newTestRepository(t, map[string][]byte{"root": root})
 	defer server.Close()
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}}
-	err := app.ResolvePackage(platform.PathsForHome(t.TempDir()), settings, store.EmptyDatabase(), app.NewPackagePlan(), "main", "root", "1.0.0", false)
+	err := app.ResolvePackage(sandboxPaths(t), settings, store.EmptyDatabase(), app.NewPackagePlan(), "main", "root", "1.0.0", false)
 	if !isApplicationError(err, "dependency_not_found") || !strings.Contains(err.Error(), "root requires missing") {
 		t.Fatalf("current dependency failure context changed: %v", err)
 	}
@@ -594,7 +594,7 @@ func TestDependencyResolutionPreservesCause(t *testing.T) {
 }
 
 func TestTransactionRollbackBeforeInstallMovePreservesExistingDirectory(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	stageRoot := filepath.Join(paths.Staging, "txn-test")
 	source := filepath.Join(stageRoot, "new", "pkg")
 	destination := filepath.Join(paths.Store, "pkg")
@@ -624,7 +624,7 @@ func TestTransactionRollbackBeforeInstallMovePreservesExistingDirectory(t *testi
 }
 
 func TestLegacyDatabaseMigrationPreservesVersions(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if err := os.MkdirAll(paths.Set, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -744,7 +744,7 @@ func TestRepositorySelectionUsesDebianVersionOrdering(t *testing.T) {
 }
 
 func TestLegacyChannelsMigrationDoesNotOverwriteCorruptFile(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if err := os.MkdirAll(paths.Set, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +765,7 @@ func TestLegacyChannelsMigrationDoesNotOverwriteCorruptFile(t *testing.T) {
 }
 
 func TestTransactionJournalRejectsPathsOutsideHomeStore(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	journal := transaction.Journal{
 		State:     "prepared",
 		StageRoot: filepath.Join(paths.Staging, "txn-test"),
@@ -779,7 +779,7 @@ func TestTransactionJournalRejectsPathsOutsideHomeStore(t *testing.T) {
 }
 
 func TestTransactionRollbackRestoresRemovedPackage(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	stageRoot := filepath.Join(paths.Staging, "txn-removed")
 	source := filepath.Join(paths.Store, "hash-demo-1.0.0")
 	backup := filepath.Join(stageRoot, "old", "hash-demo-1.0.0")
@@ -815,7 +815,7 @@ func TestPackagePlatformAndArchitectureAreChecked(t *testing.T) {
 
 func TestLoadSettingsMigratesLegacyPlaceholder(t *testing.T) {
 	home := t.TempDir()
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := os.MkdirAll(paths.Set, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -855,8 +855,7 @@ func TestLoadSettingsMigratesLegacyPlaceholder(t *testing.T) {
 
 func TestCLIValidatesInstallSpecBeforeLoadingSettings(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := os.MkdirAll(paths.Set, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -871,7 +870,7 @@ func TestCLIValidatesInstallSpecBeforeLoadingSettings(t *testing.T) {
 }
 
 func TestProfileLegacyEnabledSyntaxIsNormalized(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if err := config.InstallProfile(paths, "legacy"); err != nil {
 		t.Fatal(err)
 	}
@@ -895,7 +894,7 @@ func TestEnvInstallMissingPackageDoesNotStartResolverProgress(t *testing.T) {
 	artifact := makeTestPackage(t, "present", "1.0.0", nil, []byte("#!/bin/sh\necho present\n"))
 	server := newTestRepository(t, map[string][]byte{"present": artifact})
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "termux", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -923,7 +922,7 @@ func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 	artifact := makeTestPackage(t, "neofetch", "1.2.3", nil, []byte("#!/bin/sh\necho neofetch\n"))
 	server := newTestRepository(t, map[string][]byte{"neofetch": artifact})
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -974,8 +973,7 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
-	t.Setenv("HOME", filepath.Dir(paths.Root))
+	paths := sandboxPaths(t)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1002,7 +1000,7 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 }
 
 func TestChannelMultiInstallAndRemoveAreAtomic(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	initial := Settings{Channels: []Channel{{Name: "base", URL: "https://example.org/base"}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, initial); err != nil {
 		t.Fatal(err)
@@ -1077,7 +1075,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "termux", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -1137,7 +1135,7 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1226,8 +1224,7 @@ func TestProfilesUpdateRepairsConflictingCurrentProfileRoots(t *testing.T) {
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
-	t.Setenv("HOME", filepath.Dir(paths.Root))
+	paths := sandboxPaths(t)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1266,8 +1263,7 @@ func TestEnvInstallRepairsMissingStoreArtifact(t *testing.T) {
 	defer server.Close()
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1295,7 +1291,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	server := newTestRepository(t, map[string][]byte{"neofetch": artifact})
 	defer server.Close()
 
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -1426,7 +1422,7 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	artifact := makeTestPackage(t, "shared", "1.0.0", nil, []byte("#!/bin/sh\necho shared\n"))
 	server := newTestRepository(t, map[string][]byte{"shared": artifact})
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1480,7 +1476,7 @@ func TestDependencyPackagesDoNotPublishCommandsUnlessEnabled(t *testing.T) {
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -1521,7 +1517,7 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	}
 	server := newTestRepository(t, artifacts)
 	defer server.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -1560,7 +1556,7 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 }
 
 func TestTransactionRollbackRestoresSettings(t *testing.T) {
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	if err := os.MkdirAll(paths.Staging, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1613,7 +1609,7 @@ func TestSetUpdateRepairsFromPreviouslySelectedRepository(t *testing.T) {
 	defer first.Close()
 	second := newTestRepository(t, map[string][]byte{"tool": secondArtifact})
 	defer second.Close()
-	paths := platform.PathsForHome(t.TempDir())
+	paths := sandboxPaths(t)
 	settings := Settings{
 		Channels: []Channel{{Name: "first", URL: first.URL}, {Name: "second", URL: second.URL}},
 		Enabled:  []string{},

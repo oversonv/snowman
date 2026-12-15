@@ -17,14 +17,12 @@ import (
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
-	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
 func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
 
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +30,7 @@ func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer server.Close()
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +85,13 @@ func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 func TestChannelNotFoundIsSeparatedFromRepositoryLookup(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer server.Close()
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +145,7 @@ func TestReadOnlyCommandsDoNotCreateHomeOrState(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := filepath.Join(t.TempDir(), "not-created")
 	t.Setenv("HOME", home)
+	t.Setenv("PREFIX", t.TempDir())
 	commands := [][]string{
 		{"--json", "env", "list"},
 		{"--json", "channel", "list"},
@@ -168,8 +166,7 @@ func TestReadOnlyCommandsDoNotCreateHomeOrState(t *testing.T) {
 func TestProfileFlagSelectsReadOnlyTarget(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := config.InstallProfile(paths, "work"); err != nil {
 		t.Fatal(err)
 	}
@@ -189,8 +186,7 @@ func TestProfileFlagSelectsReadOnlyTarget(t *testing.T) {
 func TestReadOnlyDatabaseInspectionDoesNotMigrateLegacyJSON(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	paths := platform.PathsForHome(home)
+	paths := sandboxPathsForHome(t, home)
 	if err := os.MkdirAll(filepath.Dir(paths.Database), 0o755); err != nil {
 		t.Fatal(err)
 	}
