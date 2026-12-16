@@ -1,0 +1,21 @@
+# LEGACY FORMAT — migration fixture, not current configuration.
+#
+# This file shows the deprecated top-level `settings.toml` shape
+# (bare `channels`/`enabled`). Current Snowman does not use it for new
+# installs: repositories live in `set/channels.json` and each profile's
+# enabled packages live in `profiles/<name>.toml` under `[profile]`.
+# Defaults are built in (Termux on Android, Debian on Linux), and
+# `snowman channel install` manages channels — see README "Quick start".
+#
+# Kept only so the legacy parser/migration path stays covered by
+# TestLegacySettingsExampleParses. Copying this file to `set/settings.toml`
+# does not configure the current layout: a writable command migrates
+# its channels/enabled into channels.json/profiles and archives the
+# original as `settings.toml.migrated`. Do not use for new setups.
+#
+# Termux main APT repository.
+channels = [
+  { name = "termux", url = "https://packages-cf.termux.dev/apt/termux-main", distribution = "stable", component = "main" },
+]
+
+enabled = []

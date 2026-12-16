@@ -176,20 +176,36 @@ func TestSettingsKnownKeyWrongTypeStillFatal(t *testing.T) {
 	}
 }
 
-func TestSettingsExampleParses(t *testing.T) {
-	raw, err := os.ReadFile("../../settings.example.toml")
+func TestLegacySettingsExampleParses(t *testing.T) {
+	raw, err := os.ReadFile("testdata/settings.legacy.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	settings, err := ParseSettingsTOML(string(raw))
 	if err != nil {
-		t.Fatalf("settings.example.toml is not accepted by the runtime parser: %v", err)
+		t.Fatalf("legacy settings fixture is not accepted by the runtime parser: %v", err)
 	}
 	if err := NormalizeSettings(&settings); err != nil {
 		t.Fatal(err)
 	}
 	if len(settings.Channels) != 1 || settings.Channels[0].Name != "termux" {
 		t.Fatalf("unexpected example channels: %#v", settings.Channels)
+	}
+}
+
+// The root settings.example.toml documents the CURRENT configuration
+// layout: a commented set/channels.json block plus a real [profile]
+// TOML body that must parse as a profile file.
+func TestCurrentSettingsExampleProfileParses(t *testing.T) {
+	raw, err := os.ReadFile("../../settings.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseProfileTOML(string(raw)); err != nil {
+		t.Fatalf("settings.example.toml is not accepted as a profile file: %v", err)
+	}
+	if !strings.Contains(string(raw), `"name": "spkg"`) || !strings.Contains(string(raw), "set/channels.json") {
+		t.Fatal("settings.example.toml must document the current channels.json layout with the spkg channel")
 	}
 }
 

@@ -1,21 +1,52 @@
-# LEGACY FORMAT — migration fixture, not current configuration.
+# Snowman configuration example — CURRENT format.
 #
-# This file shows the deprecated top-level `settings.toml` shape
-# (bare `channels`/`enabled`). Current Snowman does not use it for new
-# installs: repositories live in `set/channels.json` and each profile's
-# enabled packages live in `profiles/<name>.toml` under `[profile]`.
-# Defaults are built in (Termux on Android, Debian on Linux), and
-# `snowman channel install` manages channels — see README "Quick start".
+# Snowman keeps configuration in two files. Both are created
+# automatically with built-in defaults (Android/Termux: `termux` and
+# `spkg` channels; Linux: `debian` and `spkg`), so a fresh install
+# needs no editing. `snowman channel list` shows the effective
+# channels; `snowman env install <repo>#<pkg>#<version>` installs.
 #
-# Kept only so the legacy parser/migration path stays covered by
-# TestSettingsExampleParses. Copying this file to `set/settings.toml`
-# does not configure the current layout: a writable command migrates
-# its channels/enabled into channels.json/profiles and archives the
-# original as `settings.toml.migrated`. Do not use for new setups.
+# ---------------------------------------------------------------------------
+# 1) set/channels.json — repositories (JSON).
 #
-# Termux main APT repository.
-channels = [
-  { name = "termux", url = "https://packages-cf.termux.dev/apt/termux-main", distribution = "stable", component = "main" },
-]
+#    Save the block below as `set/channels.json`. The keyring paths are
+#    the Termux defaults (derived from $PREFIX); on Linux the spkg
+#    keyring is ~/.local/share/snowman/snowpkg.gpg and the Debian
+#    keyring is /usr/share/keyrings/debian-archive-keyring.gpg.
+#
+# {
+#   "channels": [
+#     {
+#       "name": "termux",
+#       "url": "https://packages-cf.termux.dev/apt/termux-main",
+#       "distribution": "stable",
+#       "component": "main",
+#       "keyring": "/data/data/com.termux/files/usr/share/termux-keyring"
+#     },
+#     {
+#       "name": "spkg",
+#       "url": "https://oversonv.github.io/snowpkg",
+#       "format": "spkg",
+#       "keyring": "/data/data/com.termux/files/usr/share/snowman/snowpkg.gpg"
+#     }
+#   ]
+# }
+#
+#    Fields: `name` and `url` are required; `distribution`, `component`,
+#    `architecture`, `keyring` and `format` are optional. `format` is
+#    "spkg" for signed JSON-index channels and absent/empty for apt.
+#    Manage channels at runtime with `snowman channel install/remove`.
+#
+# ---------------------------------------------------------------------------
+# 2) profiles/<name>.toml — enabled packages of one profile (TOML).
+#
+#    The active profile is selected with `snowman profiles use <name>`;
+#    `profiles/default.toml` is the fallback profile. This file is such
+#    an example — copy it to `profiles/default.toml`.
+#
+#    The `enabled` list holds stored specs of the form "<name>#<version>"
+#    (for example "neofetch#7.1.0.1"); entries are written automatically
+#    by `snowman env install` and pruned by `snowman env remove`.
 
+[profile]
 enabled = []
