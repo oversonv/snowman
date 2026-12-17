@@ -13,27 +13,48 @@ import (
 )
 
 func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat string, jsonOutput bool) int {
+	return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, keyring, channelName, channelFormat, jsonOutput, false, false)
+}
+
+func dispatchChannelCommandWithFlags(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat string, jsonOutput bool, dryRun bool, force bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
 	}
 	switch command {
 	case "channel install":
-		if err := config.ChannelInstallManyWithOptions(paths, args, keyring, channelName, channelFormat); err != nil {
+		added, overwritten, err := config.ChannelInstallManyWithForceDryRun(paths, args, keyring, channelName, channelFormat, force, dryRun)
+		if err != nil {
 			return reportError(ctx, err)
 		}
-		for _, repoURL := range args {
-			name := strings.TrimSpace(channelName)
-			if name == "" {
-				name = config.DeriveChannelName(repoURL)
+		if dryRun {
+			// Local validation only (no network/keyring fetch is
+			// previewed); say so honestly.
+			for _, channel := range added {
+				renderActionSuccess("[dry-run] Would add channel", channel.Name, channel.URL)
 			}
-			renderActionSuccess("Added channel", name, repoURL)
+			for _, channel := range overwritten {
+				renderActionSuccess("[dry-run] Would overwrite channel", channel.Name, channel.URL)
+			}
+			fmt.Println(uvDim("[dry-run] No changes were made. Channel URL/keyring reachability was not checked."))
+			break
+		}
+		for _, channel := range append(append([]Channel{}, added...), overwritten...) {
+			renderActionSuccess("Added channel", channel.Name, channel.URL)
 		}
 	case "channel remove":
-		if err := config.ChannelRemoveMany(paths, args); err != nil {
+		removed, err := config.ChannelRemoveManyWithOptions(paths, args, force, dryRun)
+		if err != nil {
 			return reportError(ctx, err)
 		}
-		for _, name := range args {
+		if dryRun {
+			for _, name := range removed {
+				renderActionSuccess("[dry-run] Would remove channel", name, "")
+			}
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
+		for _, name := range removed {
 			renderActionSuccess("Removed channel", name, "")
 		}
 	case "channel list":
@@ -117,16 +138,51 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			return reportError(ctx, err)
 		}
 	case "profiles install":
+		if execOpts.DryRun {
+			filename, filenameErr := config.ProfileFilename(arg)
+			if filenameErr != nil {
+				return reportError(ctx, filenameErr)
+			}
+			profilePath, pathErr := config.ProfilePath(paths, filename)
+			if pathErr != nil {
+				return reportError(ctx, pathErr)
+			}
+			if _, statErr := os.Lstat(profilePath); statErr == nil {
+				return reportError(ctx, appError("profile_exists", arg))
+			} else if !os.IsNotExist(statErr) {
+				return reportError(ctx, appError("io_error", statErr.Error()))
+			}
+			renderActionSuccess("[dry-run] Would create profile", arg, "")
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
 		if err := app.InstallProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Created profile", arg, "")
 	case "profiles remove":
+		if execOpts.DryRun {
+			generations, _, genErr := config.ListProfileGenerations(paths, arg)
+			if genErr != nil {
+				return reportError(ctx, genErr)
+			}
+			renderActionSuccess("[dry-run] Would remove profile", arg, fmt.Sprintf("%d generations", len(generations)))
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
 		if err := app.RemoveProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
 		renderActionSuccess("Removed profile", arg, "")
 	case "profiles default":
+		if execOpts.DryRun {
+			if _, loadErr := config.LoadNamedSettingsWithOptions(paths, arg, true); loadErr != nil {
+				return reportError(ctx, loadErr)
+			}
+			renderActionSuccess("[dry-run] Would set default profile", arg, "")
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
 		if err := config.SetDefaultProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
@@ -197,6 +253,24 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		if len(args) > 1 {
 			genID = args[1]
 		}
+		if execOpts.DryRun {
+			generations, currentID, genErr := config.ListProfileGenerations(paths, arg)
+			if genErr != nil {
+				return reportError(ctx, genErr)
+			}
+			target, resolveErr := config.ResolveGenerationSelector(generations, currentID, genID, config.GenerationSelectorPrevious)
+			if resolveErr != nil {
+				return reportError(ctx, resolveErr)
+			}
+			for _, artifactID := range target.Closure {
+				if _, ok := db.Artifacts[artifactID]; !ok {
+					return reportError(ctx, appError("invalid_database", "generation references a missing Store artifact: "+artifactID))
+				}
+			}
+			renderActionSuccess("[dry-run] Would restore profile", arg, "to generation "+target.ID)
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
 		var changes []PackageTransactionItem
 		var progress *operationProgress
 		operationStarted := time.Now()
@@ -231,6 +305,14 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			renderActionSuccess("Restored profile", arg, targetLabel)
 		}
 	case "profiles use", "profiles switch":
+		if execOpts.DryRun {
+			if _, loadErr := config.LoadNamedSettingsWithOptions(paths, arg, true); loadErr != nil {
+				return reportError(ctx, loadErr)
+			}
+			renderActionSuccess("[dry-run] Would load profile", arg, "")
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
 		if err := app.UseProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
@@ -397,7 +479,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			}
 			return 0
 		}
-		return dispatchChannelCommand(ctx, command, args, settings, paths, options.keyring, options.channelName, options.channelFormat, options.jsonOutput)
+		return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, options.keyring, options.channelName, options.channelFormat, options.jsonOutput, options.dryRun, options.force)
 	case "profiles":
 		if command == "profiles list" && options.jsonOutput {
 			profiles, defaultProf, currentProf, err := config.ListProfilesWithOptions(paths, readOnly)

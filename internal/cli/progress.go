@@ -24,11 +24,15 @@ type operationProgress struct {
 	started     time.Time
 	interactive bool
 	colored     bool
-	snow        *snowField
-	log         []string
-	live        []string
-	paused      bool
-	closed      bool
+	// quiet (flags lane F3): --quiet progress object — no draws, no
+	// cursor/ESC sequences, no logged narration; only the keep lines
+	// passed to completeWithOutput (the final result) are printed.
+	quiet  bool
+	snow   *snowField
+	log    []string
+	live   []string
+	paused bool
+	closed bool
 
 	phase          string
 	resolveDetail  string
@@ -149,6 +153,22 @@ func startOperationProgress(label string) *operationProgress {
 }
 
 func startLiveScreen(label, title string) *operationProgress {
+	if outputQuiet {
+		// Flags lane F3: a quiet progress object (even on a pipe) so
+		// callers' non-TTY fallback narration ("Resolving...") is
+		// suppressed too; draws are no-ops and only final-result
+		// keep lines print. See closeWithLines.
+		p := &operationProgress{
+			label:     label,
+			started:   time.Now(),
+			quiet:     true,
+			downloads: map[string]*downloadEntryState{},
+			stop:      make(chan struct{}),
+			done:      make(chan struct{}),
+		}
+		go p.loop()
+		return p
+	}
 	info, err := os.Stdout.Stat()
 	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
 		return nil
@@ -181,6 +201,10 @@ func startLiveScreen(label, title string) *operationProgress {
 
 func (p *operationProgress) loop() {
 	defer close(p.done)
+	if p.quiet {
+		<-p.stop
+		return
+	}
 	ticker := time.NewTicker(progressTickInterval)
 	defer ticker.Stop()
 	p.mu.Lock()
@@ -383,6 +407,9 @@ func progressFrameOutput(line string) string {
 }
 
 func (p *operationProgress) drawLocked() {
+	if p.quiet {
+		return
+	}
 	snowLabel := "Snowflake Build"
 	if p.colored {
 		snowLabel = "\033[2m" + snowLabel + resetColor
@@ -399,6 +426,9 @@ func (p *operationProgress) drawLocked() {
 // lines, so resizes still redraw. Reports whether a frame was written.
 // Caller must hold p.mu.
 func (p *operationProgress) drawLinesLocked(lines []string) bool {
+	if p.quiet {
+		return false
+	}
 	width := p.progressLineWidthLocked()
 	truncated := make([]string, len(lines))
 	for i := range lines {
@@ -573,7 +603,7 @@ func (p *operationProgress) updateInstall(done, total int) {
 }
 
 func (p *operationProgress) pause() {
-	if p == nil {
+	if p == nil || p.quiet {
 		return
 	}
 	p.mu.Lock()
@@ -612,6 +642,9 @@ func (p *operationProgress) abort() {
 		return
 	}
 	p.closed = true
+	if p.quiet {
+		return
+	}
 	var b strings.Builder
 	b.WriteString(p.clearDrawnLocked())
 	b.WriteString("\n")
@@ -647,6 +680,17 @@ func (p *operationProgress) closeWithLines(keep ...string) {
 		return
 	}
 	p.closed = true
+	if p.quiet {
+		// Flags lane F3: print only the final-result keep lines, plain
+		// (no clear-draw/cursor sequences, no logged narration such as
+		// the title or the "Resolved/Prepared" summaries).
+		for _, line := range keep {
+			if line != "" {
+				fmt.Fprintln(p.stdout(), line)
+			}
+		}
+		return
+	}
 	if p.phase == "preparing" && !p.downloadLogged && len(p.downloadOrder) > 0 {
 		p.log = append(p.log, formatSummaryLine("Prepared", len(p.downloadOrder), time.Since(p.downloadStart)))
 		p.downloadLogged = true

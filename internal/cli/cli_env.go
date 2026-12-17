@@ -312,6 +312,32 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 	case "env freeze", "env unfreeze":
 		name, version, _ := versionpkg.ParseFreezeSpec(arg)
 		frozen := action == "freeze"
+		if options.dryRun {
+			// Flags lane F3 preview: same validation as the real
+			// path, no registry write.
+			targetProfile, targetErr := environmentSettings(paths, profile, settings, true)
+			if targetErr != nil {
+				return reportError(cliCtx, targetErr)
+			}
+			resolvedVersion, wouldChange, previewErr := app.PreviewFreezeForProfileLoaded(paths, arg, frozen, targetProfile, settings, db)
+			if previewErr != nil {
+				return reportError(cliCtx, previewErr)
+			}
+			if version == "" {
+				version = resolvedVersion
+			}
+			verb := "unfreeze"
+			if frozen {
+				verb = "freeze"
+			}
+			if wouldChange {
+				fmt.Printf("%s %s\n", uvDim("[dry-run] Would "+verb), uvPackageRef(name, version))
+			} else {
+				fmt.Printf("%s %s\n", uvDim("Already frozen:"), uvPackageRef(name, version))
+			}
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
 		targetProfile, targetErr := environmentSettings(paths, profile, settings, false)
 		if targetErr != nil {
 			return reportError(cliCtx, targetErr)
@@ -444,7 +470,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			return reportError(cliCtx, err)
 		}
 		var progress *operationProgress
-		if !options.installed {
+		if !options.installed && !options.jsonOutput {
 			progress = startOperationProgress("Searching")
 		}
 		results, err := app.SearchRepositoryPackagesWithOptions(cliCtx, targetProfile, db, strings.Join(args, " "), options.installed, cacheOpts)
@@ -478,7 +504,9 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			return reportError(cliCtx, appError("channel_not_found", repoName))
 		}
 		var progress *operationProgress
-		progress = startOperationProgress("Fetching")
+		if !options.jsonOutput {
+			progress = startOperationProgress("Fetching")
+		}
 		info, err := app.InspectRepositoryPackageWithOptions(cliCtx, targetProfile, db, arg, cacheOpts)
 		if progress != nil {
 			if err != nil {

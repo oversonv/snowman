@@ -14,7 +14,7 @@ import (
 )
 
 func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen bool) error {
-	_, err := setFreezeForProfile(paths, spec, frozen, func() (domain.Settings, domain.Database, error) {
+	_, _, err := setFreezeForProfile(paths, spec, frozen, false, func() (domain.Settings, domain.Database, error) {
 		settings, err := config.LoadEnvironmentSettings(paths, profile)
 		if err != nil {
 			return domain.Settings{}, domain.Database{}, err
@@ -35,24 +35,37 @@ func SetFreezeForProfile(paths platform.AppPaths, spec, profile string, frozen b
 // settings; all must be loaded in writable mode as the loading variant
 // does. The already-frozen no-op path also returns the version.
 func SetFreezeForProfileLoaded(paths platform.AppPaths, spec string, frozen bool, settings, active domain.Settings, db domain.Database) (string, error) {
-	return setFreezeForProfile(paths, spec, frozen, func() (domain.Settings, domain.Database, error) {
+	version, _, err := setFreezeForProfile(paths, spec, frozen, false, func() (domain.Settings, domain.Database, error) {
+		return settings, db, nil
+	}, func() (domain.Settings, error) {
+		return active, nil
+	})
+	return version, err
+}
+
+// PreviewFreezeForProfileLoaded is SetFreezeForProfileLoaded without the
+// commit (flags lane F3, --dry-run): it runs the same validation and
+// returns the resolved version plus whether the registry would change
+// (false when already frozen), writing nothing.
+func PreviewFreezeForProfileLoaded(paths platform.AppPaths, spec string, frozen bool, settings, active domain.Settings, db domain.Database) (string, bool, error) {
+	return setFreezeForProfile(paths, spec, frozen, true, func() (domain.Settings, domain.Database, error) {
 		return settings, db, nil
 	}, func() (domain.Settings, error) {
 		return active, nil
 	})
 }
 
-func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, loadState func() (domain.Settings, domain.Database, error), loadActive func() (domain.Settings, error)) (string, error) {
+func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, dryRun bool, loadState func() (domain.Settings, domain.Database, error), loadActive func() (domain.Settings, error)) (string, bool, error) {
 	name, version, err := gversion.ParseFreezeSpec(spec)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	settings, db, err := loadState()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
-		return "", err
+		return "", false, err
 	}
 	key := gversion.NormalizePackageName(name)
 	// Freeze is a store property: the package must be physically in
@@ -61,7 +74,7 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, load
 	// profile closure or Enabled set.
 	p, ok := findStoreWidePackage(db, key, version)
 	if !ok {
-		return "", apperrors.New("package_not_installed", spec)
+		return "", false, apperrors.New("package_not_installed", spec)
 	}
 	version = p.Version
 	// PERF-10 (local reuse only): no db mutation intervenes before
@@ -88,16 +101,16 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, load
 		// Already fully frozen (globally, and per-profile when the
 		// package lives in the target profile): no-op success.
 		if globalPinned && (!inProfileAtVersion || profilePinned) {
-			return version, nil
+			return version, false, nil
 		}
 	} else {
 		if !globalPinned && !profilePinned && !anyProfilePinned {
-			return "", apperrors.New("package_not_frozen", spec)
+			return "", false, apperrors.New("package_not_frozen", spec)
 		}
 	}
 	active, err := loadActive()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	plan := NewPackagePlan()
 	plan.ParallelDownload = true
@@ -137,10 +150,15 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, load
 			plan.FrozenProfiles[profile] = replacement
 		}
 	}
-	if err := commitPackagePlan(paths, db, plan, settings, settings, active, active, false); err != nil {
-		return "", err
+	if dryRun {
+		// Flags lane F3 preview: validation above already ran; the
+		// registry would change (the no-op case returned earlier).
+		return version, true, nil
 	}
-	return version, nil
+	if err := commitPackagePlan(paths, db, plan, settings, settings, active, active, false); err != nil {
+		return "", false, err
+	}
+	return version, true, nil
 }
 
 type PackageUpdatePlan struct {

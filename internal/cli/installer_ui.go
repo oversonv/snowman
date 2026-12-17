@@ -40,6 +40,9 @@ const minSpinnerFrames = 20
 type installerUI struct {
 	out   io.Writer
 	color bool
+	// quiet (flags lane F3): --quiet forces the plain one-line finish
+	// path even on a color terminal — no spinner/shimmer animation.
+	quiet bool
 	pause time.Duration
 }
 
@@ -56,7 +59,8 @@ func newInstallerUI(out io.Writer) *installerUI {
 	_, noColor := os.LookupEnv("NO_COLOR")
 	return &installerUI{
 		out:   out,
-		color: stdoutIsTTY(out) && !noColor,
+		color: stdoutIsTTY(out) && !noColor && !outputNoColor,
+		quiet: outputQuiet,
 		pause: installerUIPause,
 	}
 }
@@ -80,13 +84,13 @@ func (ui *installerUI) finish(line string) {
 // Begin hides the cursor (demo main); End restores it. Callers must
 // pair them, including on error paths.
 func (ui *installerUI) Begin() {
-	if ui.color {
+	if ui.color && !ui.quiet {
 		fmt.Fprint(ui.out, "\033[?25l")
 	}
 }
 
 func (ui *installerUI) End() {
-	if ui.color {
+	if ui.color && !ui.quiet {
 		fmt.Fprint(ui.out, "\033[?25h")
 	}
 }
@@ -118,7 +122,7 @@ func (ui *installerUI) SpinnerCtx(ctx context.Context, label, done string, work 
 		ctx = context.Background()
 	}
 	ctxDone := ctx.Done()
-	if !ui.color {
+	if !ui.color || ui.quiet {
 		if ctxDone == nil {
 			err := work()
 			if err != nil {
@@ -234,7 +238,7 @@ func (ui *installerUI) ShimmerCtx(ctx context.Context, label, word string, work 
 	if len([]rune(word)) == 0 {
 		return ui.SpinnerCtx(ctx, label+word, "", work)
 	}
-	if !ui.color {
+	if !ui.color || ui.quiet {
 		if ctxDone == nil {
 			err := work()
 			if err != nil {

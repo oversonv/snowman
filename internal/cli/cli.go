@@ -263,7 +263,20 @@ func rejectCheckOnMetaPath(ctx context.Context, options cliOptions) (int, bool) 
 }
 
 func runCLI(ctx context.Context, argv []string) (exitCode int) {
+	// Flags lane F3: publish --quiet/--no-color to the render layer
+	// before any output (including parse-error reporting). The raw
+	// scan covers the parse-error path; the parsed values below are
+	// authoritative on the success path.
+	outputQuiet = false
+	outputNoColor = false
+	for _, token := range argv {
+		if token == "--no-color" {
+			outputNoColor = true
+		}
+	}
 	options, err := parseArguments(argv)
+	outputQuiet = options.quiet
+	outputNoColor = options.noColor
 	if err != nil {
 		return reportError(ctx, err)
 	}

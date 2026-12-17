@@ -67,12 +67,24 @@ func terminalColumns() int {
 	return 80
 }
 
+// Flags lane F3 (spec 02 §A): run-scoped output settings set by runCLI
+// from the parsed --quiet/-q and --no-color flags. Package-level (rather
+// than threaded through every render helper) to match the existing
+// uv* render-function pattern; runCLI resets them on every invocation.
+// Tests that bypass runCLI must reset via t.Cleanup.
+var (
+	outputNoColor bool
+	outputQuiet   bool
+)
+
+func quietEnabled() bool { return outputQuiet }
+
 func uvColorsEnabled() bool {
 	return terminalColorsEnabled(os.Stdout)
 }
 
 func terminalColorsEnabled(file *os.File) bool {
-	if file == nil || os.Getenv("NO_COLOR") != "" {
+	if file == nil || outputNoColor || os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	info, err := file.Stat()
@@ -159,6 +171,11 @@ func renderResolved(count int, elapsed time.Duration) {
 }
 
 func renderResolvedTo(writer io.Writer, count int, elapsed time.Duration) {
+	if outputQuiet {
+		// Flags lane F3: the "Resolved N packages" line is progress
+		// narration, not the final result; suppressed under --quiet.
+		return
+	}
 	if count == 0 {
 		fmt.Fprintln(writer, uvDim("No packages to resolve."))
 		return
