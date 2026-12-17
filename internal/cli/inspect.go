@@ -5,9 +5,19 @@ import (
 	"strings"
 )
 
+// knownFlagTokens is the single source for the shell-completion flag
+// list and for unknown-flag did-you-mean suggestions (closestKnownFlag
+// in output.go). Keep both consumers in sync by editing only this list.
+var knownFlagTokens = []string{
+	"-h", "--help", "-n", "--dry-run", "-y", "--yes", "-q", "--quiet",
+	"--refresh", "--installed", "--json", "--version", "--debug",
+	"--profile", "--keyring", "--name", "--format", "--gc", "--check",
+	"--no-deps", "--reinstall", "--force", "--no-color",
+}
+
 func renderShellCompletion(shell string) (string, error) {
 	cmds := strings.Join(cliTopLevelCompletionWords(), " ")
-	flags := "-h --help -n --dry-run -y --yes --refresh --installed --json --version --debug --profile --keyring --name --format"
+	flags := strings.Join(knownFlagTokens, " ")
 	groupActions := map[string]string{
 		"env":        strings.Join(cliCompletionActions("env"), " "),
 		"channel":    strings.Join(cliCompletionActions("channel"), " "),

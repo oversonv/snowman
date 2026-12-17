@@ -48,6 +48,14 @@ type ExecutionOptions struct {
 	OnDownloadProgress func(name string, done, total int64)
 	OnInstallStart     func(total int)
 	OnInstallProgress  func(done, total int)
+	// Flags lane F1 (spec 02 §A): set by the CLI after parse/gating;
+	// consumed by the later resolver (NoDeps/Reinstall/Force) and
+	// output (Quiet/NoColor) lanes.
+	NoDeps    bool
+	Reinstall bool
+	Force     bool
+	Quiet     bool
+	NoColor   bool
 }
 
 func (o ExecutionOptions) context() context.Context {

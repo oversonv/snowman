@@ -51,7 +51,7 @@ func formatUsage(colored bool) string {
 	b.WriteByte(' ')
 	b.WriteString(styleUsage("[options]", colorUsageCyan, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("[-h] [-n] [-y] [--refresh] [--json] [--version] [--debug] [--profile NAME]", colorUsageCyan, colored))
+	b.WriteString(styleUsage("[-h] [-n] [-y] [-q] [--refresh] [--json] [--no-deps] [--reinstall] [--force] [--no-color] [--version] [--debug] [--profile NAME]", colorUsageCyan, colored))
 	b.WriteByte(' ')
 	b.WriteString(styleUsage("<command> [argument]", colorUsageGray, colored))
 	b.WriteString("\n\n")
@@ -81,25 +81,13 @@ func formatUsage(colored bool) string {
 
 	b.WriteString(styleUsage("Options:", colorUsageHeading, colored))
 	b.WriteByte('\n')
-	b.WriteString(formatUsageLine("--profile", "NAME", "target an environment profile (supported env commands)", 16, colored))
+	profileEntry := flagHelpEntries["--profile"]
+	b.WriteString(formatUsageLine(profileEntry.name, profileEntry.args, profileEntry.desc, 16, colored))
 	b.WriteByte('\n')
-	flags := []usageEntry{
-		{name: "-h, --help", desc: "show this message and exit"},
-		{name: "-n, --dry-run", desc: "preview supported package changes without writing state"},
-		{name: "-y, --yes", desc: "skip supported interactive confirmation prompts"},
-		{name: "--refresh", desc: "bypass cached repository indexes for supported queries"},
-		{name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
-		{name: "--name name", desc: "set custom channel name (channel install)"},
-		{name: "--format apt|spkg", desc: "set channel format (channel install; default apt)"},
-		{name: "--installed", desc: "filter search results to installed packages"},
-		{name: "--gc", desc: "run store garbage collection after profiles prune"},
-		{name: "--json", desc: "emit JSON for supported queries"},
-		{name: "--version", desc: "show version and exit"},
-		{name: "--debug", desc: "write diagnostic details to ~/snow/logs/debug.log"},
-	}
 	b.WriteString(styleUsage("Flags:", colorUsageHeading, colored))
 	b.WriteByte('\n')
-	for _, entry := range flags {
+	for _, token := range globalFlagOrder {
+		entry := flagHelpEntries[token]
 		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 16, colored))
 	}
 	b.WriteString("\n")
@@ -107,8 +95,50 @@ func formatUsage(colored bool) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+// flagHelpEntries maps each flag token to the help entry shared by the
+// global Flags block and per-command help (single source of truth for
+// flag descriptions; the gated-per-command set lives in the contract).
+var flagHelpEntries = map[string]usageEntry{
+	"--help":      {name: "-h, --help", desc: "show this message and exit"},
+	"--dry-run":   {name: "-n, --dry-run", desc: "preview supported package changes without writing state"},
+	"--yes":       {name: "-y, --yes", desc: "skip supported interactive confirmation prompts"},
+	"--refresh":   {name: "--refresh", desc: "bypass cached repository indexes for supported queries"},
+	"--keyring":   {name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
+	"--name":      {name: "--name name", desc: "set custom channel name (channel install)"},
+	"--format":    {name: "--format apt|spkg", desc: "set channel format (channel install; default apt)"},
+	"--installed": {name: "--installed", desc: "filter search results to installed packages"},
+	"--gc":        {name: "--gc", desc: "run store garbage collection after profiles prune"},
+	"--json":      {name: "--json", desc: "emit JSON for supported queries"},
+	"--no-deps":   {name: "--no-deps", desc: "skip the dependency closure (install/remove exactly the named packages)"},
+	"--reinstall": {name: "--reinstall", desc: "reinstall even if the same version is already installed"},
+	"--force":     {name: "--force", desc: "allow downgrade and overwrite past conflict guards"},
+	"--quiet":     {name: "-q, --quiet", desc: "suppress progress output; errors and final result only"},
+	"--no-color":  {name: "--no-color", desc: "disable ANSI colors for this run"},
+	"--version":   {name: "--version", desc: "show version and exit"},
+	"--debug":     {name: "--debug", desc: "write diagnostic details to ~/snow/logs/debug.log"},
+	"--profile":   {name: "--profile", args: "NAME", desc: "target an environment profile (supported env commands)"},
+	"--check":     {name: "--check", desc: "report available updates without installing (system self-update)"},
+}
+
+// globalFlagOrder is the display order of the global Flags: block.
+// --profile lives under Options:, --check only in command help.
+var globalFlagOrder = []string{
+	"--help", "--dry-run", "--yes", "--refresh", "--keyring", "--name",
+	"--format", "--installed", "--gc", "--json", "--no-deps", "--reinstall",
+	"--force", "--quiet", "--no-color", "--version", "--debug",
+}
+
 func renderUsage(file *os.File) {
 	fmt.Fprintln(file, formatUsage(terminalColorsEnabled(file)))
+}
+
+// groupDescriptions is shared by group usage and per-command help.
+var groupDescriptions = map[string]string{
+	"env":      "Manage environment packages",
+	"channel":  "Manage channel sources",
+	"profiles": "Manage environment profiles",
+	"store":    "Inspect and maintain the local package store",
+	"system":   "System diagnostics and cleanup",
 }
 
 func formatGroupUsage(topic string, colored bool) string {
@@ -122,13 +152,7 @@ func formatGroupUsage(topic string, colored bool) string {
 	if group != "env" && group != "channel" && group != "profiles" && group != "store" && group != "system" {
 		return formatUsage(colored)
 	}
-	groupDesc := map[string]string{
-		"env":      "Manage environment packages",
-		"channel":  "Manage channel sources",
-		"profiles": "Manage environment profiles",
-		"store":    "Inspect and maintain the local package store",
-		"system":   "System diagnostics and cleanup",
-	}[group]
+	groupDesc := groupDescriptions[group]
 	var b strings.Builder
 	if groupDesc != "" {
 		b.WriteString(styleUsage(groupDesc+".", colorUsageBright, colored))
@@ -149,6 +173,100 @@ func formatGroupUsage(topic string, colored bool) string {
 	if group == "system" {
 		b.WriteString(formatUsageLine("doctor", "", "", 0, colored))
 		b.WriteString(formatUsageLine("clean", "", "", 0, colored))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// commandFlagTokens lists the flags accepted by the given command in
+// display order. Every entry is derived from a contract boolean so
+// per-command help (spec 02 §D) cannot drift from the gating block in
+// cli.go. -h/--help and --debug are accepted everywhere; --no-color is
+// never gated (NoColor is true for every definition).
+func commandFlagTokens(definition cliCommandDefinition) []string {
+	tokens := []string{"--help"}
+	if definition.DryRun {
+		tokens = append(tokens, "--dry-run")
+	}
+	if definition.Yes {
+		tokens = append(tokens, "--yes")
+	}
+	if definition.Refresh {
+		tokens = append(tokens, "--refresh")
+	}
+	if definition.JSON {
+		tokens = append(tokens, "--json")
+	}
+	if definition.Profile {
+		tokens = append(tokens, "--profile")
+	}
+	if definition.Installed {
+		tokens = append(tokens, "--installed")
+	}
+	if definition.GC {
+		tokens = append(tokens, "--gc")
+	}
+	if definition.Keyring {
+		tokens = append(tokens, "--keyring")
+	}
+	if definition.ChannelName {
+		tokens = append(tokens, "--name")
+	}
+	if definition.Format {
+		tokens = append(tokens, "--format")
+	}
+	if definition.NoDeps {
+		tokens = append(tokens, "--no-deps")
+	}
+	if definition.Reinstall {
+		tokens = append(tokens, "--reinstall")
+	}
+	if definition.Force {
+		tokens = append(tokens, "--force")
+	}
+	if definition.Quiet {
+		tokens = append(tokens, "--quiet")
+	}
+	if definition.NoColor {
+		tokens = append(tokens, "--no-color")
+	}
+	tokens = append(tokens, "--debug")
+	if definition.Check {
+		tokens = append(tokens, "--check")
+	}
+	return tokens
+}
+
+// formatCommandHelp renders per-command help: a Usage line built from
+// the contract Name/Args, a Flags block listing only that command's
+// accepted flags (descriptions shared with the global help through
+// flagHelpEntries), and an Example line when the contract provides one.
+func formatCommandHelp(definition cliCommandDefinition, colored bool) string {
+	var b strings.Builder
+	if desc, ok := groupDescriptions[definition.Group]; ok {
+		b.WriteString(styleUsage(desc+".", colorUsageBright, colored))
+		b.WriteString("\n\n")
+	}
+	b.WriteString(styleUsage("Usage:", colorUsageHeading, colored))
+	b.WriteByte(' ')
+	b.WriteString(styleUsage("snowman", colorUsageBright, colored))
+	b.WriteByte(' ')
+	usage := definition.Name
+	if definition.Args != "" {
+		usage += " " + definition.Args
+	}
+	b.WriteString(styleUsage(usage, colorUsageCyan, colored))
+	b.WriteString("\n\n")
+	b.WriteString(styleUsage("Flags:", colorUsageHeading, colored))
+	b.WriteByte('\n')
+	for _, token := range commandFlagTokens(definition) {
+		entry := flagHelpEntries[token]
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 16, colored))
+	}
+	if definition.Example != "" {
+		b.WriteString("\n")
+		b.WriteString(styleUsage("Example:", colorUsageHeading, colored))
+		b.WriteString("\n")
+		b.WriteString(formatUsageLine(definition.Example, "", "", 0, colored))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
