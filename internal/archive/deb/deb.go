@@ -77,6 +77,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 		switch {
 		case member.Name == "debian-binary":
 			if binaryVersionFound {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return fmt.Errorf("Debian archive contains duplicate debian-binary members")
 			}
 			binaryVersionFound = true
@@ -85,12 +86,14 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			}
 		case strings.HasPrefix(member.Name, "control.tar"):
 			if controlFound {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return fmt.Errorf("Debian archive contains duplicate control.tar members")
 			}
 			controlFound = true
 			controlArchive, controlName = member.Data, member.Name
 		case strings.HasPrefix(member.Name, "data.tar"):
 			if dataFound {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return fmt.Errorf("Debian archive contains duplicate data.tar members")
 			}
 			dataFound = true
@@ -98,6 +101,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 		}
 	}
 	if !binaryVersionFound || !controlFound || !dataFound || len(controlArchive) == 0 || len(dataArchive) == 0 {
+		//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 		return fmt.Errorf("Debian archive must contain one debian-binary, one control.tar and one data.tar member")
 	}
 
@@ -215,12 +219,14 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 				}
 				metas[stored] = payloadMeta{mode: mode, isDir: true}
 				order = append(order, stored)
+			//lint:ignore SA1019 pre-POSIX tar entries use TypeRegA ('\0'); real data.tar archives must keep being accepted
 			case tar.TypeReg, tar.TypeRegA:
 				if header.Size < 0 || header.Size > maxDebPayloadSize {
 					return nil, nil, nil, 0, fmt.Errorf("invalid data.tar member size for %q", name)
 				}
 				total += header.Size
 				if total > maxDebPayloadSize {
+					//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 					return nil, nil, nil, 0, fmt.Errorf("Debian payload exceeds size limit")
 				}
 				hasher := sha256.New()
@@ -305,6 +311,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			terminal := hardlinks[linkName]
 			for {
 				if visited[terminal] {
+					//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 					return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file (hardlink cycle)", terminal)
 				}
 				visited[terminal] = true
@@ -316,12 +323,14 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 			}
 			target, ok := metas[terminal]
 			if !ok || target.isDir || target.isLink {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return nil, nil, nil, 0, fmt.Errorf("Debian hardlink target %q is missing or is not a regular file", terminal)
 			}
 			// Each hardlink is materialized as a full copy, so charge
 			// the terminal size against the payload budget once per
 			// link in the chain, here, before any zip output is written.
 			if target.size > maxDebPayloadSize-total {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return nil, nil, nil, 0, fmt.Errorf("Debian payload exceeds size limit")
 			}
 			total += target.size
@@ -511,6 +520,7 @@ func ToZipToWriter(ctx context.Context, raw []byte, out io.Writer) error {
 	}
 	if len(missingTargets) > 0 {
 		sort.Strings(missingTargets)
+		//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 		return fmt.Errorf("Debian hardlink target %q not found in payload", missingTargets[0])
 	}
 	linkNames := make([]string, 0, len(hardlinks))

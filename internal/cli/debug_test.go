@@ -78,6 +78,7 @@ func TestLogDebugEventFormatAndDisabledNoop(t *testing.T) {
 	if debuglog.Enabled(context.Background()) {
 		t.Fatal("background ctx unexpectedly has a debug logger")
 	}
+	//lint:ignore SA1012 deliberately exercises debuglog.FromContext's documented nil-context guard (must not panic)
 	logDebugEvent(nil, "x")
 
 	capture := &captureDebugLogger{}

@@ -45,6 +45,7 @@ func makeTarFixture(t *testing.T, entries []debFixtureEntry, compressed string) 
 		if err := tw.WriteHeader(header); err != nil {
 			t.Fatal(err)
 		}
+		//lint:ignore SA1019 this fixture intentionally writes TypeRegA entries to verify pre-POSIX ('\0') archives are accepted
 		if typeFlag == tar.TypeReg || typeFlag == tar.TypeRegA {
 			if _, err := tw.Write(entry.Data); err != nil {
 				t.Fatal(err)

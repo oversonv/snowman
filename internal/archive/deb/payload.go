@@ -21,6 +21,7 @@ func normalizeDebPayloadPath(raw string) (string, error) {
 		return "", nil
 	}
 	if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 		return "", fmt.Errorf("Debian payload path escapes package root: %q", raw)
 	}
 	return clean, nil
@@ -57,9 +58,7 @@ func isAndroidAppUsrRoot(raw string) bool {
 
 func mapDebPayloadPath(raw string) (string, error) {
 	value, termuxPath := trimAndroidAppPrefix(raw)
-	if strings.HasPrefix(value, "usr/") {
-		value = strings.TrimPrefix(value, "usr/")
-	}
+	value = strings.TrimPrefix(value, "usr/")
 	if value == "" || value == "." || value == ".." || strings.HasPrefix(value, "../") {
 		return "", fmt.Errorf("invalid Debian payload path %q", raw)
 	}
@@ -96,9 +95,7 @@ func mapDebPayloadDirectoryPath(raw string) (string, bool) {
 		return "payload/usr", true
 	}
 	value, _ := trimAndroidAppPrefix(raw)
-	if strings.HasPrefix(value, "usr/") {
-		value = strings.TrimPrefix(value, "usr/")
-	}
+	value = strings.TrimPrefix(value, "usr/")
 
 	switch value {
 	case "bin", "sbin", "games":

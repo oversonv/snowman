@@ -102,7 +102,9 @@ func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string,
 			if name != baseName {
 				continue
 			}
+			//lint:ignore SA1019 pre-POSIX tar entries use TypeRegA ('\0'); real control.tar archives must keep being accepted
 			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return nil, nil, nil, fmt.Errorf("Debian maintainer member %q is not a regular file", baseName)
 			}
 			if seenScripts[baseName] {
@@ -115,6 +117,7 @@ func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string,
 				return nil, nil, nil, err
 			}
 			if int64(len(content)) > maxDebControlSize {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return nil, nil, nil, fmt.Errorf("Debian maintainer script %q exceeds size limit", baseName)
 			}
 			scriptContents[baseName] = content
@@ -122,7 +125,9 @@ func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string,
 			if control != nil {
 				return nil, nil, nil, fmt.Errorf("control.tar contains duplicate control files")
 			}
+			//lint:ignore SA1019 pre-POSIX tar entries use TypeRegA ('\0'); real control.tar archives must keep being accepted
 			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return nil, nil, nil, fmt.Errorf("Debian control member is not a regular file")
 			}
 			content, err := io.ReadAll(io.LimitReader(tr, maxDebControlSize+1))
@@ -130,6 +135,7 @@ func ReadDebControlTarMetadata(raw []byte) ([]byte, map[string][]byte, []string,
 				return nil, nil, nil, err
 			}
 			if int64(len(content)) > maxDebControlSize {
+				//lint:ignore ST1005 "Debian" is a proper noun; Go's error-string convention explicitly allows capitalized proper nouns
 				return nil, nil, nil, fmt.Errorf("Debian control file exceeds size limit")
 			}
 			control = content

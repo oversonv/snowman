@@ -95,34 +95,50 @@ jobs:
   # QUAL-05: vulnerability scan. Pinned tool version via `go run pkg@version`
   # (module-proxy checksum verification) instead of a third-party action, so
   # no new action supply-chain surface is introduced. govulncheck v1.2.0
-  # requires Go >= 1.25.0 for the tool itself, hence the isolated 1.25.x
-  # toolchain in this job only: shipped/tested code stays on go 1.20.x, and
-  # the module's `go 1.20` directive is untouched. The 1.25.x patch float is
-  # intentional for a vuln gate (it picks up stdlib fixes promptly).
+  # requires Go >= 1.25.0 for the tool itself, hence the isolated toolchain
+  # in this job only: shipped/tested code stays on go 1.20.x, and the
+  # module's `go 1.20` directive is untouched. The toolchain is pinned to an
+  # explicit patch (go1.27.5, current stable) instead of the previous 1.25.x
+  # float: run 49640959467 exited 3 with 14 stdlib vulnerabilities reachable
+  # from our code (GO-2026-6603..GO-2026-7052; found in
+  # net/http/crypto/tls/crypto/x509/net/textproto@go1.25.14). Per the Go vuln
+  # DB every one is fixed only on the 1.26/1.27 release lines (max fixed-in
+  # go1.26.12 / go1.27.5); the EOL 1.25 line never received those backports,
+  # so no 1.25.x patch could ever clear them. An explicit pin keeps the gate
+  # deterministic (no manifest float to flake) -- bump it deliberately when
+  # new stdlib advisories land (go.dev/dl).
   vuln:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25.x'
+          go-version: '1.27.5'
       - name: Run govulncheck (pinned)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.2.0 ./...
   # QUAL-05: lint (staticcheck) — INFORMATIONAL ONLY for now
-  # (continue-on-error). Promote to a hard gate once the tracked findings
-  # below are fixed; until then this job surfaces them without reddening CI.
-  # Backlog mapping (33 findings at clean HEAD when adopted):
-  #   ST1005 x14: capitalized error strings are deliberate (full user-facing
-  #     messages; several pinned by tests) — revisit style when hard-gating.
-  #   SA1019 x6: tar.TypeRegA is intentional — pre-POSIX tar entries ('\0')
-  #     must keep being accepted; do not swap away blindly.
-  #   U1000 x7: dead code, tracked under LEG-05/LEG-09/LEG-15-adjacent items.
-  #   S1017/S1008/S1011/SA4006: simplifiable style — fix opportunistically
-  #     in LEG/quality waves.
-  # Toolchain: staticcheck v0.8.2's go.mod requires Go >= 1.26.0, so this job
-  # cannot reuse the vuln job's 1.25.x; it gets its own isolated 1.26.x.
+  # (continue-on-error). Status after the CI-BUILD fixer wave: of the 31
+  # findings at fee1c13, all are addressed except the four U1000 below,
+  # which live in files owned by the parallel race lane (internal/cli/
+  # selfupdate.go, internal/cli/progress.go, internal/app/*) -- deliberately
+  # untouched here, so this job stays advisory until that lane lands its
+  # dead-code cleanup. The other findings were handled as follows:
+  #   ST1005 x14: kept as written (user-facing messages, several pinned by
+  #     tests) with per-line //lint:ignore -- "Debian" is a proper noun, and
+  #     Go's error-string convention (quoted in staticcheck's own docs)
+  #     explicitly allows capitalized proper nouns.
+  #   SA1019 x6: kept as written with per-line //lint:ignore -- pre-POSIX
+  #     tar entries ('\0', tar.TypeRegA) must keep being accepted; swapping
+  #     to TypeReg would reject real-world archives.
+  #   SA1012 x1: kept with //lint:ignore -- the test deliberately passes a
+  #     nil ctx to exercise debuglog.FromContext's documented nil guard.
+  #   S1017 x3, S1008, S1011, SA4006: fixed for real (simplifications and
+  #     a dead test assignment).
+  # Toolchain: staticcheck v0.8.2's go.mod requires Go >= 1.26.0, so this
+  # job gets its own isolated 1.26.x (a patch range, unlike the flaky
+  # `latest` spec this run tripped on).
   # Shipped/tested code stays on go 1.20.x; `go 1.20` directive untouched.
-  # No exclusions config: findings stay visible until the tracked work lands.
+  # No exclusions config; all suppressions are per-line with reasons.
   lint:
     name: Lint (informational)
     runs-on: ubuntu-latest
@@ -162,9 +178,14 @@ jobs:
   # QUAL-07: newest-Go leg. The jobs above pin 1.20.x, which authoritatively
   # guards the go.mod floor but makes 1.21+ deprecation/behaviour breakage
   # invisible until a deliberate floor bump. This leg compiles and tests on
-  # the latest stable Go so that breakage surfaces here instead. 'latest'
-  # floats intentionally (that is the point of the leg); the script step
-  # guards the floor on this newer toolchain, where neither the compiler
+  # the latest stable Go so that breakage surfaces here instead. The stable
+  # version is pinned to an explicit patch (go1.27.5) rather than the
+  # `latest` spec: in run 49640959467 setup-go failed to resolve `latest`
+  # ("Not found in manifest ... Unable to find Go version 'latest' for
+  # platform linux and architecture x64") while range specs resolved fine.
+  # The leg still tracks newest-Go -- bump the pin when a new stable Go
+  # ships; it is just deterministic now. The script step guards the floor
+  # on this newer toolchain, where neither the compiler
   # nor vet's stdversion analyzer (which skips modules below go1.21)
   # rejects post-1.20 stdlib symbols. Existing 1.20.x jobs are unchanged.
   testlatest:
@@ -174,7 +195,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: 'latest'
+          go-version: '1.27.5'
       - name: Go 1.20 floor check (QUAL-07)
         run: sh scripts/check-go120-floor.sh
       - run: go vet ./...

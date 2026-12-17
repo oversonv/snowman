@@ -310,7 +310,6 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoint = filepath.Join(paths.Store, currentProfileDatabase(t, paths, db).Packages["neofetch"].Dir, "payload", "bin", "neofetch")
 	if err := store.VerifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["neofetch"]); err != nil {
 		t.Fatalf("set update did not restore valid package permissions: %v", err)
 	}

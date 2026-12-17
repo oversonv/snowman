@@ -128,6 +128,7 @@ loop:
 				convErr = werr
 				break loop
 			}
+		//lint:ignore SA1019 pre-POSIX tar entries use TypeRegA ('\0'); real spkg archives must keep being accepted
 		case tar.TypeReg, tar.TypeRegA:
 			if name == "format-version" {
 				if seenFormatVersion {

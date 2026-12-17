@@ -408,9 +408,7 @@ func extractClearsignedPayload(raw []byte) ([]byte, error) {
 			break
 		}
 		line := lines[i]
-		if strings.HasPrefix(line, "- ") {
-			line = line[2:]
-		}
+		line = strings.TrimPrefix(line, "- ")
 		payload = append(payload, trimTrailingWS(line))
 	}
 	if !foundSignature {

@@ -71,9 +71,7 @@ func parsePEP440(value string) pepVersion {
 		v.Dev = &dev
 	}
 	if m[10] != "" {
-		for _, part := range pep440LocalSplitPattern.Split(strings.ToLower(m[10]), -1) {
-			v.Local = append(v.Local, part)
-		}
+		v.Local = append(v.Local, pep440LocalSplitPattern.Split(strings.ToLower(m[10]), -1)...)
 	}
 	return v
 }

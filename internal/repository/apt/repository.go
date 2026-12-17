@@ -659,10 +659,7 @@ func isRetryableFetchError(err error) bool {
 		return false
 	}
 	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-	return false
+	return errors.As(err, &netErr)
 }
 
 func fetchOnce(ctx context.Context, client *http.Client, rawURL string, maxBytes int64, onProgress func(done, total int64)) ([]byte, error) {
