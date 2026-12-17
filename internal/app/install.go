@@ -175,6 +175,19 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		if resolved, ok := plan.Resolved[gversion.NormalizePackageName(rootName)]; ok && gversion.Equal(resolved.Version, rootVersion) {
 			continue
 		}
+		// Untouched enabled roots whose stored spec still matches the
+		// installed artifact are seeded from the installed state (see
+		// seedInstalledRootClosure) instead of being re-resolved through
+		// the repository index: the rolling Termux index keeps only the
+		// newest versions, so an unrelated install must neither fail with
+		// version_not_found for a root that fell out of the index nor
+		// silently upgrade one. Roots that are not seed-eligible (spec
+		// differs from the installed version, artifact unverified, an
+		// explicit pin/reinstall targets them, or the installed closure
+		// cannot be walked) keep the index-resolution path below.
+		if seedInstalledRootClosure(paths, plan, profileDB, rootName, rootVersion, verified) {
+			continue
+		}
 		preferredRepo := ""
 		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(rootName)]; exists {
 			preferredRepo = installed.Source
@@ -250,6 +263,125 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		newActive = newSettings
 	}
 	return commitPackagePlan(paths, db, plan, settings, newSettings, active, newActive, false)
+}
+
+// seedInstalledRootClosure seeds plan.Resolved with the installed
+// package for an untouched enabled root plus its transitive installed
+// closure, without any repository-index lookup, and reports whether
+// seeding succeeded. It succeeds only when ALL of the following hold:
+//
+//   - profileDB has the root and its version equals the stored spec
+//     version (a bumped spec keeps the index-resolution path, which
+//     surfaces the intended Update);
+//   - the root is not an explicit command-line root/pin at a different
+//     version and is not marked for replacement (--reinstall);
+//   - every package in the transitive installed closure verifies
+//     against the store (via the invocation-wide verified cache, so
+//     artifacts the strict closure pass already hashed are not
+//     re-read), with dependency alternatives satisfied by an installed
+//     package, a satisfying system package, or a satisfying explicit
+//     pin already resolved into the plan.
+//
+// On any failure nothing is merged into the plan and the caller falls
+// through to the previous index-resolution behavior, preserving its
+// errors (version_not_found, downgrade/freeze guards, repair of
+// unverified artifacts) for roots that are not seed-eligible.
+func seedInstalledRootClosure(paths platform.AppPaths, plan *PackagePlan, profileDB domain.Database, rootName, rootVersion string, verified map[string]error) bool {
+	if plan == nil || plan.Resolved == nil {
+		return false
+	}
+	key := gversion.NormalizePackageName(rootName)
+	if plan.ExplicitRoots[key] || plan.Replace[key] {
+		return false
+	}
+	root, exists := profileDB.Packages[key]
+	if !exists || !gversion.Equal(root.Version, rootVersion) {
+		return false
+	}
+	if pin, pinned := plan.ExplicitPins[key]; pinned && !gversion.Equal(pin.Version, root.Version) {
+		return false
+	}
+
+	collected := map[string]domain.InstalledPackage{}
+	visiting := map[string]bool{}
+	var include func(pkg domain.InstalledPackage) bool
+	include = func(pkg domain.InstalledPackage) bool {
+		pkgKey := gversion.NormalizePackageName(pkg.Name)
+		if visiting[pkgKey] {
+			return false
+		}
+		if existing, ok := collected[pkgKey]; ok {
+			return gversion.Equal(existing.Version, pkg.Version) && existing.Dir == pkg.Dir
+		}
+		if resolved, ok := plan.Resolved[pkgKey]; ok {
+			return gversion.Equal(resolved.Version, pkg.Version) && resolved.Dir == pkg.Dir
+		}
+		if artifact, ok := plan.Artifacts[pkgKey]; ok {
+			return gversion.Equal(artifact.Manifest.Version, pkg.Version)
+		}
+		if plan.Replace[pkgKey] {
+			return false
+		}
+		if pin, pinned := plan.ExplicitPins[pkgKey]; pinned && !gversion.Equal(pin.Version, pkg.Version) {
+			return false
+		}
+		if store.VerifyStoredPackageWithCache(paths, pkg, verified) != nil {
+			return false
+		}
+		visiting[pkgKey] = true
+		defer delete(visiting, pkgKey)
+		collected[pkgKey] = pkg
+		for _, dependency := range pkg.Dependencies {
+			alternatives, err := store.ParseDependencyGroup(dependency)
+			if err != nil {
+				return false
+			}
+			satisfied := false
+			for _, alternative := range alternatives {
+				depName, constraint := alternative[0], alternative[1]
+				depKey := gversion.NormalizePackageName(depName)
+				if pin, pinned := plan.ExplicitPins[depKey]; pinned {
+					if matches, checkErr := gversion.Satisfies(pin.Version, constraint); checkErr == nil && matches {
+						satisfied = true
+						break
+					}
+					continue
+				}
+				if systemVersion, ok := SystemPackageVersion(depName); ok {
+					if matches, checkErr := gversion.Satisfies(systemVersion, constraint); checkErr == nil && matches {
+						satisfied = true
+						break
+					}
+				}
+				if candidate, ok := profileDB.Packages[depKey]; ok {
+					if matches, checkErr := gversion.Satisfies(candidate.Version, constraint); checkErr == nil && matches && include(candidate) {
+						satisfied = true
+						break
+					}
+				}
+				if resolved, ok := plan.Resolved[depKey]; ok {
+					if matches, checkErr := gversion.Satisfies(resolved.Version, constraint); checkErr == nil && matches {
+						satisfied = true
+						break
+					}
+				}
+			}
+			if !satisfied {
+				return false
+			}
+		}
+		return true
+	}
+
+	if !include(root) {
+		return false
+	}
+	for pkgKey, pkg := range collected {
+		if _, ok := plan.Resolved[pkgKey]; !ok {
+			plan.Resolved[pkgKey] = pkg
+		}
+	}
+	return true
 }
 
 func sameRequestedVersion(a, b string) bool {
