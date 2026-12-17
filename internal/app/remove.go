@@ -89,6 +89,22 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 			return apperrors.New("package_required", gversion.FormatPackageVersion(installed.Name, installed.Version)+" is required by another installed package")
 		}
 	}
+	if opts.NoDeps {
+		// Lane F2 (spec 02 §A): env remove --no-deps keeps now-unused
+		// dependencies. The normal closure above already proved the
+		// targets are not required by anything retained; retaining
+		// every previously available package except the targets keeps
+		// their orphaned dependencies in the profile closure (and
+		// their store artifacts, since only targets are queued for
+		// removal below).
+		retained := make(map[string]domain.InstalledPackage, len(available))
+		for key, pkg := range available {
+			if _, removed := targets[key]; !removed {
+				retained[key] = pkg
+			}
+		}
+		closure = retained
+	}
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
 	plan.Resolved = closure

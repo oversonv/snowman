@@ -144,6 +144,13 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		if err != nil {
 			return err
 		}
+		// Lane F2 (spec 02 §B.1): record every command-line pin BEFORE
+		// any root resolves, so dependency resolution prefers a
+		// satisfying pin regardless of argument order. The pin set
+		// also marks the explicit roots --reinstall applies to.
+		pinKey := gversion.NormalizePackageName(request.Name)
+		plan.ExplicitPins[pinKey] = explicitPin{Repo: request.ResolvedRepo, Name: request.Name, Version: request.SelectedVersion}
+		plan.ExplicitRoots[pinKey] = true
 	}
 	if onStart != nil {
 		onStart()
@@ -178,6 +185,20 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		}
 		if err := ResolvePackage(paths, settings, profileDB, plan, rootRepo, rootName, selectedVersion, false); err != nil {
 			return err
+		}
+	}
+	if opts.NoDeps {
+		// --no-deps skipped dependency closure for every resolve above,
+		// including the pre-existing enabled roots re-resolved here for
+		// the profile closure. Retain whatever was already in the
+		// profile closure so installing one package with --no-deps
+		// does not silently drop previously installed dependencies of
+		// other roots (or of the named package itself); nothing new is
+		// pulled in.
+		for key, pkg := range profileDB.Packages {
+			if _, ok := plan.Resolved[key]; !ok {
+				plan.Resolved[key] = pkg
+			}
 		}
 	}
 	changes := packagePlanChanges(paths, profileDB.Packages, plan)

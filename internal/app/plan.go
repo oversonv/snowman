@@ -81,10 +81,29 @@ type pendingPackageDownload struct {
 	Repo       string
 }
 
+// explicitPin is a package+version named explicitly on the install
+// command line (spec 02 §B.1). Version is the concrete version selected
+// from the index (a "latest" request is already resolved by the time the
+// pin is recorded), Repo is the channel it resolved in.
+type explicitPin struct {
+	Repo    string
+	Name    string
+	Version string
+}
+
 type PackagePlan struct {
 	Artifacts map[string]domain.PackageArtifact
 	Resolved  map[string]domain.InstalledPackage
-	Frozen    map[string]string
+	// ExplicitPins (spec 02 §B.1, lane F2) carries the command-line
+	// pins keyed by normalized package name. Dependency resolution
+	// prefers a satisfying pin over installed/index versions and
+	// reports dependency_conflict for a violating pin.
+	ExplicitPins map[string]explicitPin
+	// ExplicitRoots marks the normalized names named on the install
+	// command line; --reinstall applies only to those, never to
+	// unrelated previously enabled roots re-resolved for the closure.
+	ExplicitRoots map[string]bool
+	Frozen        map[string]string
 	// FrozenGlobal, when non-nil, replaces the global freeze registry
 	// (Database.FrozenPackages) at commit. FrozenProfiles, when
 	// non-nil, replaces the named profiles' per-profile frozen maps at
@@ -124,6 +143,8 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *PackagePlan {
 	return &PackagePlan{
 		Artifacts:        map[string]domain.PackageArtifact{},
 		Resolved:         map[string]domain.InstalledPackage{},
+		ExplicitPins:     map[string]explicitPin{},
+		ExplicitRoots:    map[string]bool{},
 		Resolving:        map[string]bool{},
 		Replace:          map[string]bool{},
 		Indexes:          map[string]domain.RepositoryIndex{},
@@ -357,6 +378,13 @@ func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settin
 
 func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, repo, name, version string, allowDowngrade bool) error {
 	key := gversion.NormalizePackageName(name)
+	// Lane F2 (spec 02 §A): --force bypasses only the downgrade guard
+	// (and, in CheckPackageConflicts, the installed-conflict guard).
+	// Every other guard site keeps its semantics under --force; see the
+	// guard table in .audit/fixers/FLAGS-F2.md.
+	effectiveAllowDowngrade := allowDowngrade || plan.Opts.Force
+	// --reinstall applies only to packages named on the command line.
+	reinstallForced := plan.Opts.Reinstall && plan.ExplicitRoots[key]
 	if existing, ok := plan.Artifacts[key]; ok {
 		cmp, compareErr := gversion.Compare(existing.Manifest.Version, version)
 		if compareErr != nil || cmp != 0 {
@@ -404,7 +432,14 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	if installedExists {
 		if gversion.Equal(installed.Version, version) {
 			if verifyStoredPackageCached(paths, plan, installed) == nil {
-				useInstalled = true
+				if reinstallForced {
+					// --reinstall: fall through to a fresh download and
+					// mark the stored artifact for replacement instead
+					// of reusing the installed copy as-is.
+					plan.putReplace(key)
+				} else {
+					useInstalled = true
+				}
 			} else {
 				plan.putReplace(key)
 			}
@@ -416,7 +451,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 		if compareErr != nil {
 			return apperrors.New("invalid_version", compareErr.Error())
 		}
-		if cmp < 0 && !allowDowngrade {
+		if cmp < 0 && !effectiveAllowDowngrade {
 			return apperrors.New("downgrade_requires_set_update", installed.Name+" "+installed.Version+" -> "+version)
 		}
 	}
@@ -429,7 +464,14 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	if useInstalled {
 		dependencies = append(dependencies, installed.Dependencies...)
 	} else {
-		for _, candidate := range plan.artifactCandidates(db, key) {
+		// --reinstall must re-download even when an identical verified
+		// artifact is already in the store, so the cached-artifact
+		// shortcut is skipped for forced reinstalls.
+		candidates := plan.artifactCandidates(db, key)
+		if reinstallForced {
+			candidates = nil
+		}
+		for _, candidate := range candidates {
 			if !gversion.Equal(candidate.Version, version) || !strings.EqualFold(candidate.Hash, entry.SHA256) {
 				continue
 			}
@@ -488,15 +530,33 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 		}
 	}
 
-	for _, dependency := range dependencies {
-		if dependencyErr := resolveDependencyGroup(paths, settings, db, plan, dependency, repo, allowDowngrade); dependencyErr != nil {
-			delete(plan.Resolving, key)
-			if artifact != nil {
-				// This freshly downloaded artifact never enters the plan
-				// on failure, so its temp file is owned here.
-				removeArtifactRawPath(*artifact)
+	// Lane F2 (spec 02 §A): --no-deps skips the dependency closure
+	// entirely for every package resolved in this plan. The manifest
+	// dependencies stay recorded on the resolved package (metadata);
+	// callers that build a whole-profile closure retain previously
+	// installed packages themselves (see install.go/update.go).
+	if !plan.Opts.NoDeps {
+		for _, dependency := range dependencies {
+			if dependencyErr := resolveDependencyGroup(paths, settings, db, plan, dependency, repo, effectiveAllowDowngrade); dependencyErr != nil {
+				delete(plan.Resolving, key)
+				if artifact != nil {
+					// This freshly downloaded artifact never enters the plan
+					// on failure, so its temp file is owned here.
+					removeArtifactRawPath(*artifact)
+				}
+				// A dependency_conflict from below (e.g. a violating
+				// command-line pin, spec B.1) must not be masked as
+				// dependency_not_found: preserve its code and fold its
+				// detail into this boundary so both sides are named.
+				if appErr, ok := apperrors.As(dependencyErr); ok && appErr.Code == "dependency_conflict" {
+					detail := name + " requires " + dependency
+					if appErr.Detail != "" {
+						detail += ": " + appErr.Detail
+					}
+					return apperrors.Wrap("dependency_conflict", detail, dependencyErr)
+				}
+				return apperrors.Wrap("dependency_not_found", name+" requires "+dependency, dependencyErr)
 			}
-			return apperrors.Wrap("dependency_not_found", name+" requires "+dependency, dependencyErr)
 		}
 	}
 	delete(plan.Resolving, key)
@@ -549,6 +609,13 @@ func CheckPackageConflicts(name, conflictsField string, plan *PackagePlan, db do
 				if satisfied, err := gversion.Satisfies(resolved.Version, constraint); err == nil && satisfied {
 					return apperrors.New("dependency_conflict", name+" conflicts with "+gversion.FormatPackageVersion(resolved.Name, resolved.Version))
 				}
+			}
+			// Lane F2: --force bypasses only this installed-conflict
+			// guard (the conflicting package is left installed; the
+			// user owns the inconsistency). A conflict against a
+			// package already resolved in this same plan stays guarded.
+			if plan != nil && plan.Opts.Force {
+				continue
 			}
 			if installed, ok := db.Packages[cKey]; ok {
 				if satisfied, err := gversion.Satisfies(installed.Version, constraint); err == nil && satisfied {
@@ -685,6 +752,38 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 	for _, alternative := range alternatives {
 		name, constraint := alternative[0], alternative[1]
 		key := gversion.NormalizePackageName(name)
+		// Lane F2 (spec 02 §B.1): an explicit command-line pin for this
+		// name outranks already-installed and index candidates. A
+		// satisfying pin is resolved exactly (never a second version);
+		// a violating pin is a dependency_conflict naming the
+		// requirement and the pin, and this alternative is not
+		// satisfied by silently picking another version. --force does
+		// not bypass this guard (see guard table in FLAGS-F2 worklog);
+		// --no-deps never reaches here because the closure is skipped.
+		if pin, hasPin := plan.ExplicitPins[key]; hasPin {
+			if satisfied, checkErr := gversion.Satisfies(pin.Version, constraint); checkErr != nil || !satisfied {
+				lastErr = apperrors.New("dependency_conflict", dependency+" conflicts with explicitly requested "+gversion.FormatPackageVersion(pin.Name, pin.Version))
+				continue
+			}
+			if planned, exists := plan.Artifacts[key]; exists && gversion.Equal(planned.Manifest.Version, pin.Version) {
+				return nil
+			}
+			if resolved, exists := plan.Resolved[key]; exists && gversion.Equal(resolved.Version, pin.Version) {
+				return nil
+			}
+			pinRepo := pin.Repo
+			if pinRepo == "" {
+				pinRepo = preferredRepo
+			}
+			plan.undoMark()
+			if resolveErr := ResolvePackage(paths, settings, db, plan, pinRepo, pin.Name, pin.Version, allowDowngrade); resolveErr != nil {
+				plan.undoRollback()
+				lastErr = resolveErr
+				continue
+			}
+			plan.undoSuccess()
+			return nil
+		}
 		if planned, exists := plan.Artifacts[key]; exists {
 			if satisfied, checkErr := gversion.Satisfies(planned.Manifest.Version, constraint); checkErr == nil && satisfied {
 				return nil
@@ -719,6 +818,13 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 
 	for _, alternative := range alternatives {
 		name, constraint := alternative[0], alternative[1]
+		// A pinned alternative was fully decided in the first loop
+		// (resolved exactly, or failed with the recorded conflict /
+		// pin error in lastErr); never fall through to picking a
+		// different index version for it.
+		if _, hasPin := plan.ExplicitPins[gversion.NormalizePackageName(name)]; hasPin {
+			continue
+		}
 		repo, _, resolvedVersion, selectedEntry, selectErr := repositoryLoader.SelectVersionCached(plan.Opts.context(), settings, name, constraint, preferredRepo, plan.Opts.cacheOptions(), plan.Indexes)
 		if selectErr != nil {
 			lastErr = selectErr
@@ -1035,8 +1141,14 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		moves = append(moves, transaction.Move{Kind: "remove", Source: filepath.Join(paths.Store, dir), Destination: filepath.Join(stageRoot, "old", dir)})
 	}
 	profileDB := domain.Database{Packages: store.PackagesForProfile(newDB, newSettings.ProfileName)}
-	if err := validateInstalledDependencies(profileDB); err != nil {
-		return err
+	// Lane F2: --no-deps deliberately commits packages whose manifest
+	// dependencies are not (yet) in the profile closure; validation of
+	// installed dependencies is part of the closure semantics the user
+	// asked to skip. --force does NOT bypass this validation.
+	if !plan.Opts.NoDeps {
+		if err := validateInstalledDependencies(profileDB); err != nil {
+			return err
+		}
 	}
 	fileChanges := []transaction.FileChange{}
 	if plan.ActivateGeneration != "" {

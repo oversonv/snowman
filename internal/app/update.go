@@ -669,6 +669,19 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 			return err
 		}
 	}
+	if opts.NoDeps {
+		// Lane F2 (spec 02 §A): profiles update --no-deps resolves the
+		// named (enabled) packages only, with no dependency pull-in.
+		// Dependency closure was skipped during resolution, so retain
+		// the previously installed closure entries instead of dropping
+		// them from the profile; commit validation is skipped for
+		// --no-deps plans (see commitPackagePlan).
+		for key, pkg := range profileDB.Packages {
+			if _, ok := plan.Resolved[key]; !ok {
+				plan.Resolved[key] = pkg
+			}
+		}
+	}
 	newActive := active
 	if makeCurrent || active.ProfilePath == settings.ProfilePath {
 		newActive = newSettings
