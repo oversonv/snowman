@@ -402,6 +402,63 @@ func TestUnknownFlagDidYouMean(t *testing.T) {
 	}
 }
 
+// TestCheckRejectedOnMetaPaths pins police M-1 (spec §B.2): the
+// early-return meta handlers (--help/-h/--version/help/version/
+// completion) and the bare no-command path run before the per-command
+// gate, so they must reject --check with the same unsupported_option
+// code and phrasing; nothing may print on stdout.
+func TestCheckRejectedOnMetaPaths(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	cases := []struct {
+		name string
+		argv []string
+	}{
+		{"check with --help", []string{"--check", "--help"}},
+		{"check with -h", []string{"--check", "-h"}},
+		{"check with --version", []string{"--check", "--version"}},
+		{"check with help command", []string{"--check", "help"}},
+		{"check with version command", []string{"--check", "version"}},
+		{"check with completion", []string{"--check", "completion", "bash"}},
+		{"bare check", []string{"--check"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runCaptureBoth(t, tc.argv)
+			if code != 2 {
+				t.Fatalf("%v exit = %d, want 2; stderr=%s", tc.argv, code, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("%v stdout = %q, want empty (no help/version/completion output)", tc.argv, stdout)
+			}
+			if want := "error: Requested option is not supported for this command."; !strings.Contains(stderr, want) {
+				t.Errorf("%v stderr missing headline %q: %s", tc.argv, want, stderr)
+			}
+			if want := "--check is unavailable for this operation"; !strings.Contains(stderr, want) {
+				t.Errorf("%v stderr missing detail %q: %s", tc.argv, want, stderr)
+			}
+			if !strings.Contains(stderr, "hint: run 'snowman help' for usage") {
+				t.Errorf("%v stderr missing usage hint: %s", tc.argv, stderr)
+			}
+		})
+	}
+
+	// The normal-command gate is unchanged: same code, same phrasing.
+	code, _, stderr := runCaptureBoth(t, []string{"--check", "env", "list"})
+	if code != 2 || !strings.Contains(stderr, "--check is unavailable for this operation") {
+		t.Fatalf("--check env list = (%d, %q), want unchanged gate", code, stderr)
+	}
+	// system self-update accepts --check: the run passes the gate and
+	// fails later on arity instead (no network involved; the end-to-end
+	// dispatch path is covered by TestJSONSelfUpdateErrorPurity).
+	code, _, stderr = runCaptureBoth(t, []string{"--check", "system", "self-update", "extra", "args"})
+	if code != 2 || !strings.Contains(stderr, "Too many CLI arguments") {
+		t.Fatalf("--check system self-update = (%d, %q), want gate pass then arity error", code, stderr)
+	}
+	if strings.Contains(stderr, "--check is unavailable") {
+		t.Fatalf("--check on system self-update hit the gate: %s", stderr)
+	}
+}
+
 // TestCompletionFlagListGainsNewFlags pins inspect.go's shared list:
 // the five new flags plus --gc and --check (spec §D).
 func TestCompletionFlagListGainsNewFlags(t *testing.T) {

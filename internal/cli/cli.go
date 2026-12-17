@@ -249,6 +249,19 @@ func parseArguments(argv []string) (cliOptions, error) {
 	return options, nil
 }
 
+// rejectCheckOnMetaPath implements spec 02 §B.2 for the early-return
+// meta paths (--help, --version, help, version, completion) and the
+// bare no-command path, which all run before the per-command gate
+// (definition.Check in the gating block below). It reuses that gate's
+// code and phrasing so --check is rejected identically on every path
+// except system self-update.
+func rejectCheckOnMetaPath(ctx context.Context, options cliOptions) (int, bool) {
+	if !options.checkOnly {
+		return 0, false
+	}
+	return reportError(ctx, appError("unsupported_option", "--check is unavailable for this operation")), true
+}
+
 func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	options, err := parseArguments(argv)
 	if err != nil {
@@ -258,6 +271,9 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return reportError(ctx, appError("invalid_args", "--help and --version cannot be combined"))
 	}
 	if options.helpRequested {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "--help cannot be combined with operation flags"))
 		}
@@ -282,6 +298,9 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if options.versionRequested {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
 		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "--version cannot be combined with command or operation flags"))
 		}
@@ -300,10 +319,18 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	}
 	positional, profile := options.positional, options.profile
 	if len(positional) == 0 {
+		// Bare invocation (e.g. snowman --check): reject rather than
+		// silently printing usage, for consistency with B.2.
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
 		renderUsage(os.Stderr)
 		return 2
 	}
 	if len(positional) >= 1 && positional[0] == "help" {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "help cannot be combined with operation flags"))
 		}
@@ -324,6 +351,9 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "completion" {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
 		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
@@ -341,6 +371,9 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "version" {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
 		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "version cannot be combined with operation flags"))
 		}
