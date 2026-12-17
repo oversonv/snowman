@@ -48,11 +48,40 @@ type cliCommandDefinition struct {
 	ChannelName bool
 	Format      bool
 	GC          bool
+	// Flags lane F1 (spec 02 §A): gated per command like DryRun/Yes.
+	NoDeps    bool
+	Reinstall bool
+	Force     bool
+	Quiet     bool
+	// NoColor is accepted by every command and is never gated (like
+	// --debug); it is set to true for all definitions in init().
+	NoColor bool
+	// Check is accepted only by system self-update (spec 02 §B.2).
+	Check bool
+	// Example is an optional one-line example rendered by command help.
+	Example string
+}
+
+// quietCommands: all mutating commands plus the read-only queries listed in
+// spec 02 §A. env shellenv (prints an eval script), env catalogs, and
+// system doctor deliberately stay quiet:false.
+var quietCommandNames = map[string]bool{
+	"env install": true, "env remove": true, "env update": true,
+	"env freeze": true, "env unfreeze": true,
+	"env list": true, "env search": true, "env info": true, "env show": true,
+	"env files": true, "env owns": true, "env why": true, "env rdepends": true,
+	"env frozen":      true,
+	"channel install": true, "channel remove": true, "channel list": true, "channel fetch": true,
+	"profiles list": true, "profiles install": true, "profiles default": true,
+	"profiles remove": true, "profiles use": true, "profiles switch": true,
+	"profiles generations": true, "profiles show": true, "profiles rollback": true,
+	"profiles prune": true, "profiles update": true,
+	"store gc": true, "system clean": true, "system self-update": true,
 }
 
 var cliCommandDefinitions = []cliCommandDefinition{
-	{Name: "env install", Group: "env", Action: "install", Args: "<repo>#<package>#<version>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true},
-	{Name: "env remove", Group: "env", Action: "remove", Args: "<package>#<version|latest>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Profile: true},
+	{Name: "env install", Group: "env", Action: "install", Args: "<repo>#<package>#<version>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true, NoDeps: true, Reinstall: true, Force: true, Example: "snowman env install termux#neofetch#latest"},
+	{Name: "env remove", Group: "env", Action: "remove", Args: "<package>#<version|latest>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Profile: true, NoDeps: true, Example: "snowman env remove neofetch#latest"},
 	{Name: "env list", Group: "env", Action: "list", MinArgs: 0, MaxArgs: 0, JSON: true, Profile: true},
 	{Name: "env search", Group: "env", Action: "search", Args: "[--installed] [query...]", MinArgs: 0, MaxArgs: -1, JSON: true, Installed: true, Refresh: true, Profile: true},
 	{Name: "env shellenv", Group: "env", Action: "shellenv", Args: "<bash|zsh|fish>", MinArgs: 1, MaxArgs: 1, Profile: true},
@@ -62,33 +91,33 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "env owns", Group: "env", Action: "owns", Args: "<command|path>", MinArgs: 1, MaxArgs: 1, JSON: true, Profile: true},
 	{Name: "env why", Group: "env", Action: "why", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, JSON: true, Profile: true},
 	{Name: "env rdepends", Group: "env", Action: "rdepends", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, JSON: true, Profile: true},
-	{Name: "env freeze", Group: "env", Action: "freeze", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, Profile: true},
-	{Name: "env unfreeze", Group: "env", Action: "unfreeze", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, Profile: true},
+	{Name: "env freeze", Group: "env", Action: "freeze", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true, Profile: true},
+	{Name: "env unfreeze", Group: "env", Action: "unfreeze", Args: "<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true, Profile: true},
 	{Name: "env frozen", Group: "env", Action: "frozen", MinArgs: 0, MaxArgs: 0, JSON: true, Profile: true},
 	{Name: "env catalogs", Group: "env", Action: "catalogs", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "env update", Group: "env", Action: "update", Args: "<repo>#<package|all>#latest", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true},
 
-	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] [--format apt|spkg] <url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true, Keyring: true, ChannelName: true, Format: true},
-	{Name: "channel remove", Group: "channel", Action: "remove", Args: "<name>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true},
+	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] [--format apt|spkg] <url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true, Keyring: true, ChannelName: true, Format: true, Force: true, Example: "snowman channel install https://packages.example.org/apt/stable"},
+	{Name: "channel remove", Group: "channel", Action: "remove", Args: "<name>...", MinArgs: 1, MaxArgs: -1, Mutating: true, Yes: true, Force: true, Example: "snowman channel remove example"},
 	{Name: "channel list", Group: "channel", Action: "list", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "channel fetch", Group: "channel", Action: "fetch", Args: "[name|all]", MinArgs: 0, MaxArgs: 1, JSON: true, Refresh: true},
 
 	{Name: "profiles list", Group: "profiles", Action: "list", MinArgs: 0, MaxArgs: 0, JSON: true},
-	{Name: "profiles install", Group: "profiles", Action: "install", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true},
+	{Name: "profiles install", Group: "profiles", Action: "install", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true, Example: "snowman profiles install work"},
 	{Name: "profiles default", Group: "profiles", Action: "default", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true},
-	{Name: "profiles remove", Group: "profiles", Action: "remove", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true},
+	{Name: "profiles remove", Group: "profiles", Action: "remove", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true, Example: "snowman profiles remove work"},
 	{Name: "profiles use", Group: "profiles", Action: "use", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true},
 	{Name: "profiles switch", Group: "profiles", Action: "switch", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Yes: true},
 	{Name: "profiles generations", Group: "profiles", Action: "generations", Args: "<name>", MinArgs: 1, MaxArgs: 1, JSON: true},
 	{Name: "profiles show", Group: "profiles", Action: "show", Args: "<name> [generation-number|id]", MinArgs: 1, MaxArgs: 2, JSON: true},
 	{Name: "profiles rollback", Group: "profiles", Action: "rollback", Args: "<name> [generation-number|id]", MinArgs: 1, MaxArgs: 2, Mutating: true, Yes: true},
 	{Name: "profiles prune", Group: "profiles", Action: "prune", Args: "<name> [keep-count>=1] [--gc]", MinArgs: 1, MaxArgs: 2, Mutating: true, DryRun: true, Yes: true, GC: true},
-	{Name: "profiles update", Group: "profiles", Action: "update", Args: "[name]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true},
+	{Name: "profiles update", Group: "profiles", Action: "update", Args: "[name]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Refresh: true, NoDeps: true},
 
 	{Name: "store gc", Group: "store", Action: "gc", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true},
 	{Name: "system doctor", Group: "system", Action: "doctor", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "system clean", Group: "system", Action: "clean", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true},
-	{Name: "system self-update", Group: "system", Action: "self-update", Args: "[--check]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, JSON: true},
+	{Name: "system self-update", Group: "system", Action: "self-update", Args: "[--check]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, JSON: true, Check: true},
 }
 
 var (
@@ -107,6 +136,16 @@ func init() {
 		}
 		for _, word := range alias.Words {
 			topLevelEnvShortcuts[word] = alias.Action
+		}
+	}
+	// Flags lane F1 (spec 02 §A): --no-color is accepted by every
+	// command and never gated; --quiet follows the spec §A matrix
+	// (all mutating commands plus the listed read-only queries).
+	for i := range cliCommandDefinitions {
+		definition := &cliCommandDefinitions[i]
+		definition.NoColor = true
+		if quietCommandNames[definition.Name] {
+			definition.Quiet = true
 		}
 	}
 	for _, definition := range cliCommandDefinitions {

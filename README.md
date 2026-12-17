@@ -67,8 +67,8 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 | Command | Description |
 |---|---|
-| `install <repo>#<pkg>#<ver\|latest>` | Install a package |
-| `remove <pkg>#<ver\|latest>` | Remove a package (physically, when unreferenced) |
+| `install <repo>#<pkg>#<ver\|latest>` | Install a package (`--no-deps`, `--reinstall`, `--force`) |
+| `remove <pkg>#<ver\|latest>` | Remove a package (physically, when unreferenced; `--no-deps` keeps dependencies) |
 | `list` | List every package physically in the store |
 | `search [--installed] [query...]` | Search channels |
 | `info`, `show <repo>#<pkg>#<ver>` | Show package info |
@@ -84,8 +84,8 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 | Command | Description |
 |---|---|
-| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Add a channel |
-| `remove <name>...` | Remove channels |
+| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Add a channel (`--force` overwrites an existing same-name channel) |
+| `remove <name>...` | Remove channels (`--force`) |
 | `list` | List channels |
 | `fetch [name\|all]` | Check channel availability |
 
@@ -102,7 +102,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `show <name> [generation]` | Show a profile or generation |
 | `rollback <name> [generation]` | Restore a generation |
 | `prune <name> <keep> [--gc]` | Drop old generations (optionally garbage-collect) |
-| `update [name]` | Reconcile a profile with its pinned versions |
+| `update [name]` | Reconcile a profile with its pinned versions (`--no-deps` skips dependency pull-in) |
 
 `system` / `store` / top level:
 
@@ -115,7 +115,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `help [group]`, `version` | Help and version |
 | `completion <bash\|zsh\|fish>` | Shell completions |
 
-Common flags: `--json` (machine-readable output), `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`.
+Common flags: `--json` (machine-readable output), `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`, `-q/--quiet` (suppress progress; errors and final result only), `--no-color` (disable ANSI colors for the run). Command-scoped flags: `--no-deps`, `--reinstall`, `--force` (see `snowman help <group> <command>` for the accepted set per command).
 
 ### Profiles & store
 
@@ -193,8 +193,8 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 | Команда | Описание |
 |---|---|
-| `install <repo>#<pkg>#<ver\|latest>` | Установить пакет |
-| `remove <pkg>#<ver\|latest>` | Удалить пакет (физически, если не используется) |
+| `install <repo>#<pkg>#<ver\|latest>` | Установить пакет (`--no-deps`, `--reinstall`, `--force`) |
+| `remove <pkg>#<ver\|latest>` | Удалить пакет (физически, если не используется; `--no-deps` оставляет зависимости) |
 | `list` | Все пакеты, физически лежащие в store |
 | `search [--installed] [query...]` | Поиск по каналам |
 | `info`, `show <repo>#<pkg>#<ver>` | Информация о пакете |
@@ -210,8 +210,8 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 | Команда | Описание |
 |---|---|
-| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Добавить канал |
-| `remove <name>...` | Удалить каналы |
+| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Добавить канал (`--force` перезаписывает канал с тем же именем) |
+| `remove <name>...` | Удалить каналы (`--force`) |
 | `list` | Список каналов |
 | `fetch [name\|all]` | Проверить доступность каналов |
 
@@ -228,7 +228,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `show <name> [generation]` | Показать профиль или поколение |
 | `rollback <name> [generation]` | Откатить на поколение |
 | `prune <name> <keep> [--gc]` | Удалить старые поколения (опционально с чисткой) |
-| `update [name]` | Привести профиль к закреплённым версиям |
+| `update [name]` | Привести профиль к закреплённым версиям (`--no-deps` — без подтягивания зависимостей) |
 
 `system` / `store` / верхний уровень:
 
@@ -241,7 +241,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `help [group]`, `version` | Справка и версия |
 | `completion <bash\|zsh\|fish>` | Автодополнение shell |
 
-Общие флаги: `--json`, `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`.
+Общие флаги: `--json`, `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`, `-q/--quiet` (без прогресса; только ошибки и итоговый результат), `--no-color` (отключить ANSI-цвета). Флаги отдельных команд: `--no-deps`, `--reinstall`, `--force` (принятый набор — в `snowman help <group> <command>`).
 
 ### Профили и store
 

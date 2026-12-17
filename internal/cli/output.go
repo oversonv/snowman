@@ -343,6 +343,88 @@ func reportWarning(message string) {
 	fmt.Fprintf(os.Stderr, "warning: %s\n", message)
 }
 
+// closestKnownFlag suggests a known flag for an unknown_flag error
+// (spec 02 §B.5) when the offending token, sans dashes, is a near
+// miss: within Levenshtein distance 2 of a known flag token of
+// comparable length, or sharing a prefix of at least 5 characters with
+// one. The prefix rule exists because the pure distance-2 rule cannot
+// reach the canonical example --no-dependency -> --no-deps (7 edits
+// apart), while the length floor keeps short noise such as -z from
+// matching -h/-n/-y/-q at distance 1. Far tokens (--invalidflag,
+// --no-reqimuirements) match neither rule and keep byte-identical
+// output. Returns "" when nothing is close enough.
+func closestKnownFlag(code, detail string) string {
+	if code != "unknown_flag" {
+		return ""
+	}
+	token := strings.TrimLeft(detail, "-")
+	if token == "" {
+		return ""
+	}
+	bestPrefix, bestPrefixLen := "", 0
+	for _, candidate := range knownFlagTokens {
+		known := strings.TrimLeft(candidate, "-")
+		if n := commonPrefixLen(token, known); n >= 5 && n > bestPrefixLen {
+			bestPrefix, bestPrefixLen = candidate, n
+		}
+	}
+	if bestPrefix != "" {
+		return bestPrefix
+	}
+	best, bestDistance := "", 3 // distance <= 2 qualifies
+	for _, candidate := range knownFlagTokens {
+		known := strings.TrimLeft(candidate, "-")
+		if len(token) < 3 || len(known) < 3 {
+			continue
+		}
+		if d := levenshtein(token, known); d < bestDistance {
+			best, bestDistance = candidate, d
+		}
+	}
+	return best
+}
+
+func commonPrefixLen(a, b string) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	return n
+}
+
+// levenshtein is a local byte-level edit distance (stdlib only; the
+// flag vocabulary is ASCII).
+func levenshtein(a, b string) int {
+	if a == b {
+		return 0
+	}
+	prev := make([]int, len(b)+1)
+	curr := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		curr[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			del, ins, sub := prev[j]+1, curr[j-1]+1, prev[j-1]+cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(b)]
+}
+
 func reportError(ctx context.Context, err error) int {
 	if err == nil {
 		return 0
@@ -380,6 +462,16 @@ func reportError(ctx context.Context, err error) int {
 			fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageGray, hint, resetColor)
 		} else {
 			fmt.Fprintln(os.Stderr, hint)
+		}
+		// Spec 02 §B.5: an extra suggestion line for near-miss unknown
+		// flags; far tokens keep the byte-identical output above.
+		if suggestion := closestKnownFlag(appErr.Code, appErr.Detail); suggestion != "" {
+			line := "hint: did you mean " + suggestion + "?"
+			if terminalColorsEnabled(os.Stderr) {
+				fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageGray, line, resetColor)
+			} else {
+				fmt.Fprintln(os.Stderr, line)
+			}
 		}
 		return 2
 	}

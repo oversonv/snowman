@@ -33,6 +33,11 @@ type cliOptions struct {
 	channelName      string
 	channelFormat    string
 	gc               bool
+	noDeps           bool
+	reinstall        bool
+	force            bool
+	quiet            bool
+	noColor          bool
 	helpRequested    bool
 	versionRequested bool
 }
@@ -195,6 +200,46 @@ func parseArguments(argv []string) (cliOptions, error) {
 				return options, err
 			}
 			options.jsonOutput = true
+		case "--no-deps":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			options.noDeps = true
+		case "--reinstall":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			options.reinstall = true
+		case "--force":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			options.force = true
+		case "-q", "--quiet":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark("--quiet"); err != nil {
+				return options, err
+			}
+			options.quiet = true
+		case "--no-color":
+			if hasInline {
+				return options, appError("invalid_args", token)
+			}
+			if err := mark(name); err != nil {
+				return options, err
+			}
+			options.noColor = true
 		default:
 			// A token beginning with '-' is always an option/flag candidate.
 			// Report one consistent, explicit error for both short and long forms.
@@ -202,6 +247,19 @@ func parseArguments(argv []string) (cliOptions, error) {
 		}
 	}
 	return options, nil
+}
+
+// rejectCheckOnMetaPath implements spec 02 §B.2 for the early-return
+// meta paths (--help, --version, help, version, completion) and the
+// bare no-command path, which all run before the per-command gate
+// (definition.Check in the gating block below). It reuses that gate's
+// code and phrasing so --check is rejected identically on every path
+// except system self-update.
+func rejectCheckOnMetaPath(ctx context.Context, options cliOptions) (int, bool) {
+	if !options.checkOnly {
+		return 0, false
+	}
+	return reportError(ctx, appError("unsupported_option", "--check is unavailable for this operation")), true
 }
 
 func runCLI(ctx context.Context, argv []string) (exitCode int) {
@@ -213,13 +271,26 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return reportError(ctx, appError("invalid_args", "--help and --version cannot be combined"))
 	}
 	if options.helpRequested {
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "--help cannot be combined with operation flags"))
 		}
-		if len(options.positional) > 1 {
+		if len(options.positional) > 2 {
 			return reportError(ctx, appError("too_many_args", strings.Join(options.positional[1:], " ")))
 		}
 		if len(options.positional) >= 1 {
+			// Per-command help (spec 02 §D): "env install --help" and
+			// shortcut forms ("install --help") render the command's own
+			// help; groups and unknown topics keep their group usage.
+			if definition, ok := resolveHelpCommand(options.positional); ok {
+				fmt.Fprintln(os.Stdout, formatCommandHelp(definition, terminalColorsEnabled(os.Stdout)))
+				return 0
+			}
+			if len(options.positional) > 1 {
+				return reportError(ctx, appError("too_many_args", strings.Join(options.positional[1:], " ")))
+			}
 			fmt.Fprintln(os.Stdout, formatGroupUsage(options.positional[0], terminalColorsEnabled(os.Stdout)))
 		} else {
 			renderUsage(os.Stdout)
@@ -227,7 +298,10 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if options.versionRequested {
-		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
+		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "--version cannot be combined with command or operation flags"))
 		}
 		if options.jsonOutput {
@@ -245,25 +319,42 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	}
 	positional, profile := options.positional, options.profile
 	if len(positional) == 0 {
+		// Bare invocation (e.g. snowman --check): reject rather than
+		// silently printing usage, for consistency with B.2.
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
 		renderUsage(os.Stderr)
 		return 2
 	}
 	if len(positional) >= 1 && positional[0] == "help" {
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "help cannot be combined with operation flags"))
 		}
-		if len(positional) > 2 {
-			return reportError(ctx, appError("too_many_args", strings.Join(positional[2:], " ")))
+		if len(positional) > 3 {
+			return reportError(ctx, appError("too_many_args", strings.Join(positional[3:], " ")))
 		}
 		if len(positional) == 1 {
 			renderUsage(os.Stdout)
-		} else {
+		} else if definition, ok := resolveHelpCommand(positional[1:]); ok {
+			// Per-command help (spec 02 §D): "help env install" and
+			// shortcut words ("help install") render the command help.
+			fmt.Fprintln(os.Stdout, formatCommandHelp(definition, terminalColorsEnabled(os.Stdout)))
+		} else if len(positional) == 2 {
 			fmt.Fprintln(os.Stdout, formatGroupUsage(positional[1], terminalColorsEnabled(os.Stdout)))
+		} else {
+			return reportError(ctx, appError("too_many_args", strings.Join(positional[2:], " ")))
 		}
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "completion" {
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
 		if len(positional) < 2 {
@@ -280,7 +371,10 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		return 0
 	}
 	if len(positional) >= 1 && positional[0] == "version" {
-		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.debug {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
+		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "version cannot be combined with operation flags"))
 		}
 		if len(positional) > 1 {
@@ -378,6 +472,23 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if options.refresh && !definition.Refresh {
 		return reportError(ctx, appError("unsupported_option", "--refresh is unavailable for this operation"))
 	}
+	if options.noDeps && !definition.NoDeps {
+		return reportError(ctx, appError("unsupported_option", "--no-deps is unavailable for this operation"))
+	}
+	if options.reinstall && !definition.Reinstall {
+		return reportError(ctx, appError("unsupported_option", "--reinstall is unavailable for this operation"))
+	}
+	if options.force && !definition.Force {
+		return reportError(ctx, appError("unsupported_option", "--force is unavailable for this operation"))
+	}
+	if options.quiet && !definition.Quiet {
+		return reportError(ctx, appError("unsupported_option", "--quiet is unavailable for this operation"))
+	}
+	if options.checkOnly && !definition.Check {
+		// --check used to be parsed and silently ignored everywhere
+		// except system self-update (spec 02 §B.2); it is now gated.
+		return reportError(ctx, appError("unsupported_option", "--check is unavailable for this operation"))
+	}
 	if profile != "" {
 		if !definition.Profile {
 			return reportError(ctx, appError("invalid_args", "--profile can only be used with env commands"))
@@ -453,6 +564,13 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		Yes:          options.yes,
 		CacheDir:     paths.Cache,
 		ForceRefresh: options.refresh || command == "channel fetch",
+		// Flags lane F1: parsed and gated here; consumed by the later
+		// resolver/dry-run/quiet lanes.
+		NoDeps:    options.noDeps,
+		Reinstall: options.reinstall,
+		Force:     options.force,
+		Quiet:     options.quiet,
+		NoColor:   options.noColor,
 		StopProgress: func() {
 			if stopActiveProgress != nil {
 				stopActiveProgress()
@@ -499,6 +617,25 @@ func isKnownCLIGroup(group string) bool {
 		}
 	}
 	return false
+}
+
+// resolveHelpCommand maps help topics to a command definition for
+// per-command help (spec 02 §D). One token may be an env shortcut word
+// (install, list, ...); two tokens must be a grouped command such as
+// "env install". Groups and unknown topics are deliberately not
+// resolved here: they keep the existing group/global usage fallbacks.
+func resolveHelpCommand(tokens []string) (cliCommandDefinition, bool) {
+	switch len(tokens) {
+	case 1:
+		action, isShortcut := topLevelEnvShortcuts[tokens[0]]
+		if !isShortcut {
+			return cliCommandDefinition{}, false
+		}
+		return cliDefinition("env " + action)
+	case 2:
+		return cliDefinition(tokens[0] + " " + tokens[1])
+	}
+	return cliCommandDefinition{}, false
 }
 
 func profileDisplayName(name string) string {
