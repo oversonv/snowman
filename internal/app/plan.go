@@ -1141,14 +1141,20 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		moves = append(moves, transaction.Move{Kind: "remove", Source: filepath.Join(paths.Store, dir), Destination: filepath.Join(stageRoot, "old", dir)})
 	}
 	profileDB := domain.Database{Packages: store.PackagesForProfile(newDB, newSettings.ProfileName)}
-	// Lane F2: --no-deps deliberately commits packages whose manifest
-	// dependencies are not (yet) in the profile closure; validation of
-	// installed dependencies is part of the closure semantics the user
-	// asked to skip. --force does NOT bypass this validation.
-	if !plan.Opts.NoDeps {
-		if err := validateInstalledDependencies(profileDB); err != nil {
+	// Lane F2 (M-1): --no-deps tolerates unsatisfied dependencies only
+	// for requirers new or changed in this plan (see
+	// noDepsForgivenRequirers); validation still runs over the full
+	// resulting closure, so breakage of untouched packages — a shared
+	// dep replaced under a retained dependent, or a retained orphan
+	// requiring a removed target — still aborts the commit. Non-
+	// --no-deps plans validate fully. --force does NOT bypass this
+	// validation.
+	if plan.Opts.NoDeps {
+		if err := validateInstalledDependenciesScoped(profileDB, noDepsForgivenRequirers(db, newSettings.ProfileName, plan)); err != nil {
 			return err
 		}
+	} else if err := validateInstalledDependencies(profileDB); err != nil {
+		return err
 	}
 	fileChanges := []transaction.FileChange{}
 	if plan.ActivateGeneration != "" {
@@ -1240,18 +1246,52 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 }
 
 func validateInstalledDependencies(db domain.Database) error {
-	for _, pkg := range db.Packages {
+	return validateInstalledDependenciesScoped(db, nil)
+}
+
+// validateInstalledDependenciesScoped is validateInstalledDependencies
+// with a per-requirer forgiveness set (normalized names): an
+// unsatisfied dependency is tolerated only when its REQUIRING package
+// is in forgiven. Lane F2 M-1: --no-deps forgives only requirers that
+// are new or changed in this plan; untouched packages (including
+// retained orphans on env remove --no-deps) still fail validation.
+func validateInstalledDependenciesScoped(db domain.Database, forgiven map[string]bool) error {
+	for key, pkg := range db.Packages {
 		for _, dep := range pkg.Dependencies {
 			alternatives, err := store.ParseDependencyGroup(dep)
 			if err != nil {
 				return err
 			}
 			if !DependencyGroupSatisfiedInDatabase(db, alternatives) {
+				if forgiven[gversion.NormalizePackageName(key)] {
+					continue
+				}
 				return apperrors.New("dependency_conflict", pkg.Name+" requires "+dep)
 			}
 		}
 	}
 	return nil
+}
+
+// noDepsForgivenRequirers computes the M-1 forgiveness set for a
+// --no-deps plan: requirers in plan.Resolved that are new, or whose
+// version/artifact Dir changed, versus the pre-plan profile closure
+// (db is the pre-plan snapshot passed to commitPackagePlan), plus any
+// requirer this plan explicitly replaces (plan.Replace — a
+// same-version --reinstall refreshes the artifact, so its recorded
+// dependencies are this plan's responsibility). Reinstall at the same
+// version with the same Dir and no Replace entry would be "untouched";
+// its dependencies are byte-identical to the prior state either way.
+func noDepsForgivenRequirers(db domain.Database, profileName string, plan *PackagePlan) map[string]bool {
+	prior := store.PackagesForProfile(db, profileName)
+	forgiven := map[string]bool{}
+	for key, pkg := range plan.Resolved {
+		priorPkg, existed := prior[key]
+		if !existed || !gversion.Equal(priorPkg.Version, pkg.Version) || priorPkg.Dir != pkg.Dir || plan.Replace[key] {
+			forgiven[key] = true
+		}
+	}
+	return forgiven
 }
 
 func DependencyGroupSatisfiedInDatabase(db domain.Database, alternatives [][2]string) bool {

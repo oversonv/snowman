@@ -51,6 +51,7 @@ func f2Server(t *testing.T) string {
 		"py313":   makeTestPackage(t, "python", "3.13.0", nil, payload("python-3.13")),
 		"py315":   makeTestPackage(t, "python", "3.15.0", nil, payload("python-3.15")),
 		"appx":    makeTestPackage(t, "appx", "1.0.0", []string{"missingdep"}, payload("appx")),
+		"toppkg":  makeTestPackage(t, "toppkg", "1.0.0", []string{"rootpkg"}, payload("toppkg")),
 		"rootpkg": makeTestPackage(t, "rootpkg", "1.0.0", []string{"libpkg"}, payload("rootpkg")),
 		"libpkg":  makeTestPackage(t, "libpkg", "1.0.0", nil, payload("libpkg")),
 		"demo-1":  makeTestPackage(t, "demo", "1.0.0", nil, payload("demo-v1")),
@@ -247,5 +248,60 @@ func TestF2CLIReinstallRedownloads(t *testing.T) {
 	}
 	if got := f2ProfilePackages(t, paths)["demo"]; got.Version != "1.0.0" {
 		t.Fatalf("after --reinstall demo = %+v, want still 1.0.0", got)
+	}
+}
+
+// M-1 (police verdict): --no-deps replacing a shared dependency must
+// not silently break an untouched enabled package. hello (requiring
+// python<=3.14.10) is enabled with python 3.11.0; installing
+// python#3.15.0 --no-deps changes python, which is a changed requirer
+// only for python itself — hello's now-unsatisfied dep is NOT forgiven,
+// so the commit must fail and the closure stay at python 3.11.0.
+func TestF2CLIInstallNoDepsSharedDepBreakageFails(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#hello#1.0.0", "fixture#python#3.11.0"); code != 0 {
+		t.Fatalf("install hello+python#3.11.0 exited %d", code)
+	}
+	if code := f2Install(t, "fixture#python#3.15.0", "--no-deps"); code == 0 {
+		t.Fatal("install python#3.15.0 --no-deps succeeded, want commit validation to reject breaking untouched hello")
+	}
+	pkgs := f2ProfilePackages(t, paths)
+	if got := pkgs["python"]; got.Version != "3.11.0" {
+		t.Fatalf("after rejected --no-deps install python = %+v, want unchanged 3.11.0; closure=%v", got, pkgs)
+	}
+	if _, ok := pkgs["hello"]; !ok {
+		t.Fatalf("hello lost from closure after rejected install: %v", pkgs)
+	}
+}
+
+// M-1 (police verdict): env remove --no-deps must not remove a target
+// required by a retained orphan. Chain toppkg -> rootpkg -> libpkg:
+// removing toppkg --no-deps leaves rootpkg as an orphan requiring
+// libpkg; removing libpkg --no-deps afterwards must fail validation
+// (rootpkg is untouched by that plan, so its dep is not forgiven) and
+// leave the closure unchanged.
+func TestF2CLIRemoveNoDepsOrphanRequirerFails(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#toppkg#1.0.0"); code != 0 {
+		t.Fatalf("install toppkg exited %d", code)
+	}
+	if code := runCLI(context.Background(), []string{"env", "remove", "toppkg#1.0.0", "--no-deps"}); code != 0 {
+		t.Fatalf("remove toppkg --no-deps exited %d", code)
+	}
+	pkgs := f2ProfilePackages(t, paths)
+	if _, ok := pkgs["rootpkg"]; !ok {
+		t.Fatalf("rootpkg orphan not retained after toppkg --no-deps remove: %v", pkgs)
+	}
+	if code := runCLI(context.Background(), []string{"env", "remove", "libpkg#1.0.0", "--no-deps"}); code == 0 {
+		t.Fatal("remove libpkg --no-deps succeeded, want validation failure (retained orphan rootpkg requires libpkg)")
+	}
+	pkgs = f2ProfilePackages(t, paths)
+	if _, ok := pkgs["libpkg"]; !ok {
+		t.Fatalf("libpkg removed despite rejected remove: %v", pkgs)
+	}
+	if _, ok := pkgs["rootpkg"]; !ok {
+		t.Fatalf("rootpkg lost despite rejected remove: %v", pkgs)
 	}
 }

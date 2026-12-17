@@ -674,8 +674,9 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 		// named (enabled) packages only, with no dependency pull-in.
 		// Dependency closure was skipped during resolution, so retain
 		// the previously installed closure entries instead of dropping
-		// them from the profile; commit validation is skipped for
-		// --no-deps plans (see commitPackagePlan).
+		// them from the profile; commit validation forgives only
+		// new/changed requirers for --no-deps plans (M-1, see
+		// commitPackagePlan).
 		for key, pkg := range profileDB.Packages {
 			if _, ok := plan.Resolved[key]; !ok {
 				plan.Resolved[key] = pkg
