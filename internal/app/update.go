@@ -242,9 +242,42 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	isAll := strings.EqualFold(selector, "all")
 	selectedKey := gversion.NormalizePackageName(selector)
 
-	// Physical store inventory grouped by normalized name.
+	// Physical store inventory grouped by normalized name. This must
+	// enumerate every artifact Dir, NOT store.AllInstalledPackages:
+	// that helper deduplicates by name#version for display (env list),
+	// so two distinct artifacts of the same name#version (e.g. a
+	// profile-referenced v1 and a store-only v1 from another channel)
+	// collapse to one — whichever the map iteration hits last. The
+	// store-only replacement pass below then randomly picked the
+	// referenced artifact, found it referenced, and never queued the
+	// store-only one for replacement/deletion (flaky
+	// TestEnvUpdateStoreWideAcrossProfilesAndStoreOnly, CI run
+	// 49640959467). Deduplicate by Dir (legacy Packages records are
+	// promoted into Artifacts on load, so the Packages pass only adds
+	// Dirs not already present) and sort by Dir for determinism.
+	byDir := map[string]domain.InstalledPackage{}
+	for dir, pkg := range db.Artifacts {
+		if pkg.Dir == "" {
+			pkg.Dir = dir
+		}
+		byDir[pkg.Dir] = pkg
+	}
+	for _, pkg := range db.Packages {
+		if pkg.Dir == "" {
+			continue
+		}
+		if _, ok := byDir[pkg.Dir]; !ok {
+			byDir[pkg.Dir] = pkg
+		}
+	}
+	artifactDirs := make([]string, 0, len(byDir))
+	for dir := range byDir {
+		artifactDirs = append(artifactDirs, dir)
+	}
+	sort.Strings(artifactDirs)
 	byName := map[string][]domain.InstalledPackage{}
-	for _, pkg := range store.AllInstalledPackages(db) {
+	for _, dir := range artifactDirs {
+		pkg := byDir[dir]
 		key := gversion.NormalizePackageName(pkg.Name)
 		byName[key] = append(byName[key], pkg)
 	}
