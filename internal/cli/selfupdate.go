@@ -112,7 +112,22 @@ func selfUpdateAssetName() (string, error) {
 }
 
 func fetchLatestReleaseTag(ctx context.Context) (string, error) {
-	latestURL := strings.TrimSuffix(selfUpdateAPIBaseURL, "/") + "/repos/" + snowmanRepo + "/releases/latest"
+	return fetchLatestReleaseTagFrom(ctx, selfUpdateAPIBaseURL)
+}
+
+// fetchLatestReleaseTagFrom is fetchLatestReleaseTag with the API base
+// passed in explicitly. runSelfUpdateUI captures selfUpdateAPIBaseURL on
+// its own goroutine BEFORE SpinnerCtx launches the check closure on a
+// work goroutine: on ctx cancel SpinnerCtx returns while that goroutine
+// may still be running (abandonment, C-7/M-1), so the abandoned work
+// must never read the package-level seam var — the test that stubs it
+// restores it as soon as the cancelled call returns, which raced with
+// the abandoned read (CI run 49640959467). The captured value needs no
+// synchronization: the caller goroutine reads it before creating the
+// work goroutine (closure capture), and the caller's return is
+// happens-after that read for any caller synchronizing on it.
+func fetchLatestReleaseTagFrom(ctx context.Context, apiBaseURL string) (string, error) {
+	latestURL := strings.TrimSuffix(apiBaseURL, "/") + "/repos/" + snowmanRepo + "/releases/latest"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
 	if err != nil {
 		return "", appError("io_error", requestBuildErrorDetail(latestURL))
@@ -217,6 +232,9 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 	// discards report on error (cli_dispatch.go), so nothing is lost.
 	var tag, assetName, latest string
 	var updateAvail bool
+	// Captured here (see fetchLatestReleaseTagFrom): the check closure
+	// runs on SpinnerCtx's work goroutine and may be abandoned there.
+	apiBaseURL := selfUpdateAPIBaseURL
 	check := func() error {
 		// Platform check BEFORE any network fetch (D6): an offline
 		// unsupported box must report unsupported_platform, not a DNS
@@ -227,7 +245,7 @@ func runSelfUpdateUI(ctx context.Context, checkOnly bool, dryRun bool, ui *insta
 			return err
 		}
 		assetName = asset
-		fetchedTag, err := fetchLatestReleaseTag(ctx)
+		fetchedTag, err := fetchLatestReleaseTagFrom(ctx, apiBaseURL)
 		if err != nil {
 			return err
 		}
