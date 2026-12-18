@@ -257,6 +257,25 @@ func TestEnvInstallSeedsLatestStoredRootWhenVersionLeavesIndex(t *testing.T) {
 	if got := fix.installed(t)["pkga"]; got.Version != "1.0.0" {
 		t.Fatalf("pkga changed unexpectedly: %+v, want still 1.0.0", got)
 	}
+	// F1/F4: seeding a latest-stored root concretizes its stored spec
+	// to the installed concrete version on commit — the profile must
+	// not perpetuate pkga#latest.
+	afterSettings, err := config.LoadSettings(fix.paths)
+	if err != nil {
+		t.Fatalf("load settings after phase 2: %v", err)
+	}
+	foundConcrete := false
+	for _, enabled := range afterSettings.Enabled {
+		if strings.EqualFold(enabled, "pkga#latest") {
+			t.Fatalf("profile Enabled after phase 2 still perpetuates latest: %v", afterSettings.Enabled)
+		}
+		if enabled == "pkga#1.0.0" {
+			foundConcrete = true
+		}
+	}
+	if !foundConcrete {
+		t.Fatalf("profile Enabled after phase 2 = %v, want concrete pkga#1.0.0 present", afterSettings.Enabled)
+	}
 }
 
 // When only a transitive dependency's artifact is broken (the root
@@ -266,6 +285,9 @@ func TestEnvInstallSeedsLatestStoredRootWhenVersionLeavesIndex(t *testing.T) {
 // the unrelated install with version_not_found naming the root.
 func TestEnvInstallRepairsBrokenDependencyWithoutRootInIndex(t *testing.T) {
 	debLib := makeTestPackage(t, "pkglib", "1.0.0", nil, []byte("#!/bin/sh\necho pkglib-v1\n"))
+	// Newer satisfying pkglib indexed only in phase 2: F2 repair must
+	// prefer the exact installed 1.0.0 over this newer constraint match.
+	debLibNewer := makeTestPackage(t, "pkglib", "1.1.0", nil, []byte("#!/bin/sh\necho pkglib-v1.1\n"))
 	debA1 := makeTestPackage(t, "pkga", "1.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v1\n"))
 	debA2 := makeTestPackage(t, "pkga", "2.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v2\n"))
 	debB := makeTestPackage(t, "pkgb", "1.0.0", nil, []byte("#!/bin/sh\necho pkgb-v1\n"))
@@ -313,8 +335,10 @@ func TestEnvInstallRepairsBrokenDependencyWithoutRootInIndex(t *testing.T) {
 		t.Fatalf("corrupt pkglib payload: %v", err)
 	}
 
-	// Index now serves ONLY pkga 2.0.0 (plus pkglib 1.0.0 and pkgb).
-	repo.set(t, map[string][]byte{"a2": debA2, "lib": debLib, "b": debB})
+	// Index now serves ONLY pkga 2.0.0 (plus pkglib 1.0.0 AND the newer
+	// satisfying pkglib 1.1.0, and pkgb). The exact installed pkglib
+	// 1.0.0 IS indexed, so F2 repair must use it with no upgrade drift.
+	repo.set(t, map[string][]byte{"a2": debA2, "lib": debLib, "libnew": debLibNewer, "b": debB})
 
 	plan, err := fix.install(t, "fixture#pkgb#latest")
 	if err != nil {
@@ -325,9 +349,27 @@ func TestEnvInstallRepairsBrokenDependencyWithoutRootInIndex(t *testing.T) {
 			t.Fatalf("phase 2 listed unrelated pkga as a change: %+v (all: %+v)", change, plan.Changes)
 		}
 	}
+	// F2/F4: the repaired dep must appear in Changes at its EXACT
+	// installed version (1.0.0 is indexed alongside the newer
+	// satisfying 1.1.0) — no silent upgrade drift.
+	foundRepair := false
+	for _, change := range plan.Changes {
+		if change.Package.Name == "pkglib" {
+			foundRepair = true
+			if change.Package.Version != "1.0.0" {
+				t.Fatalf("repaired pkglib change = %+v, want exact installed 1.0.0 (no upgrade drift to 1.1.0)", change)
+			}
+		}
+	}
+	if !foundRepair {
+		t.Fatalf("repaired pkglib missing from phase 2 Changes: %+v", plan.Changes)
+	}
 	after := fix.installed(t)
 	if got := after["pkga"]; got.Version != "1.0.0" {
 		t.Fatalf("pkga after phase 2 = %+v, want still 1.0.0", got)
+	}
+	if got := after["pkglib"]; got.Version != "1.0.0" {
+		t.Fatalf("pkglib after phase 2 = %+v, want exact installed 1.0.0 restored, not upgraded", got)
 	}
 	if err := store.VerifyStoredPackage(paths, after["pkglib"]); err != nil {
 		t.Fatalf("pkglib still fails verification after repair install: %v", err)

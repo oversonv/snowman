@@ -186,6 +186,27 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		// explicit pin/reinstall targets them, or the installed closure
 		// cannot be walked) keep the index-resolution path below.
 		if seedInstalledRootClosure(paths, settings, plan, profileDB, rootName, rootVersion, verified) {
+			// F1 (STRAY-D7948FF followup): a legacy stored "latest" spec
+			// that seeded successfully concretizes to the installed
+			// concrete version in newSettings. Commit then writes the
+			// concrete version to the profile TOML and seals it into
+			// the generation manifest (both read newSettings.Enabled),
+			// and this same invocation's launcher/link generation
+			// (profileLauncherChanges/PackageLinkMap via commit) sees
+			// the concrete version instead of skipping the root.
+			// Concretize only here, after actual seed success: the
+			// explicit-pin/reinstall guards inside
+			// seedInstalledRootClosure still refuse ineligible roots,
+			// which keep the index-resolution path below unchanged.
+			if strings.EqualFold(rootVersion, "latest") {
+				installedVersion := profileDB.Packages[gversion.NormalizePackageName(rootName)].Version
+				if resolved, ok := plan.Resolved[gversion.NormalizePackageName(rootName)]; ok && resolved.Version != "" {
+					installedVersion = resolved.Version
+				}
+				if err := config.SetEnabledPackage(&newSettings, rootName, installedVersion); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		preferredRepo := ""
@@ -317,6 +338,12 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 	type repairDep struct {
 		dependency string
 		repo       string
+		// Installed dep identity for the F2 exact-version preference:
+		// try the exact installed version from the index first, and
+		// only fall back to newest-satisfying constraint resolution
+		// when the exact version is absent/unresolvable.
+		name    string
+		version string
 	}
 	var repairDeps []repairDep
 	var include func(pkg domain.InstalledPackage) bool
@@ -382,7 +409,7 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 									break
 								}
 							}
-							repairDeps = append(repairDeps, repairDep{dependency: dependency, repo: candidate.Source})
+							repairDeps = append(repairDeps, repairDep{dependency: dependency, repo: candidate.Source, name: candidate.Name, version: candidate.Version})
 							satisfied = true
 							break
 						}
@@ -433,17 +460,30 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 			artifactsSnapshot[k] = v
 		}
 	}
-	pendingSnapshot := make(map[string]bool, len(plan.PendingDownloads))
-	for k := range plan.PendingDownloads {
-		pendingSnapshot[k] = true
+	// F3: snapshot VALUES (not just keys) for the remaining journaled
+	// maps, so a failed repair restores pre-existing entries a repair
+	// attempt overwrote, exactly like the wholesale Resolved/Artifacts
+	// snapshots above.
+	var pendingSnapshot map[string]pendingPackageDownload
+	if plan.PendingDownloads != nil {
+		pendingSnapshot = make(map[string]pendingPackageDownload, len(plan.PendingDownloads))
+		for k, v := range plan.PendingDownloads {
+			pendingSnapshot[k] = v
+		}
 	}
-	downloadSnapshot := make(map[string]bool, len(plan.DownloadSizes))
-	for k := range plan.DownloadSizes {
-		downloadSnapshot[k] = true
+	var downloadSnapshot map[string]int64
+	if plan.DownloadSizes != nil {
+		downloadSnapshot = make(map[string]int64, len(plan.DownloadSizes))
+		for k, v := range plan.DownloadSizes {
+			downloadSnapshot[k] = v
+		}
 	}
-	replaceSnapshot := make(map[string]bool, len(plan.Replace))
-	for k := range plan.Replace {
-		replaceSnapshot[k] = true
+	var replaceSnapshot map[string]bool
+	if plan.Replace != nil {
+		replaceSnapshot = make(map[string]bool, len(plan.Replace))
+		for k, v := range plan.Replace {
+			replaceSnapshot[k] = v
+		}
 	}
 	for pkgKey, pkg := range collected {
 		if _, ok := plan.Resolved[pkgKey]; !ok {
@@ -460,25 +500,59 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 		if repo == "" {
 			repo = root.Source
 		}
-		if err := resolveDependencyGroup(paths, settings, profileDB, plan, repair.dependency, repo, false); err != nil {
+		// F2: prefer the dep's EXACT installed version from the index
+		// (preferred repo = installed.Source, carried in repair.repo)
+		// so repairing a broken artifact does not silently upgrade it
+		// to the newest satisfying version. Only when the exact
+		// version is absent from the index or fails to resolve fall
+		// back to constraint resolution (newest satisfying). An
+		// explicit pin for the dep keeps the pinned path inside
+		// resolveDependencyGroup untouched. The exact attempt runs
+		// under an undo checkpoint like resolveDependencyGroup's own
+		// attempts, so a failed exact resolve leaves no partial writes
+		// before the fallback.
+		repairErr := func() error {
+			if repair.name != "" && repair.version != "" {
+				if _, pinned := plan.ExplicitPins[gversion.NormalizePackageName(repair.name)]; !pinned {
+					if exactRepo, _, exactVersion, entry, findErr := repositoryLoader.FindVersionCached(plan.Opts.context(), settings, repair.name, repair.version, repo, plan.Opts.cacheOptions(), plan.Indexes); findErr == nil && gversion.Equal(exactVersion, repair.version) {
+						resolveName := repair.name
+						if entry.Package != "" && gversion.NormalizePackageName(entry.Package) != gversion.NormalizePackageName(repair.name) {
+							resolveName = entry.Package
+						}
+						plan.undoMark()
+						if resolveErr := ResolvePackage(paths, settings, profileDB, plan, exactRepo, resolveName, exactVersion, false); resolveErr == nil {
+							plan.undoSuccess()
+							return nil
+						} else {
+							plan.undoRollback()
+						}
+					}
+				}
+			}
+			return resolveDependencyGroup(paths, settings, profileDB, plan, repair.dependency, repo, false)
+		}()
+		if repairErr != nil {
+			// F3: drop temp artifact files created by the rolled-back
+			// repair (new/changed vs the snapshot) before restoring,
+			// so they are not orphaned once Artifacts is restored.
+			for k, artifact := range plan.Artifacts {
+				if prior, ok := artifactsSnapshot[k]; ok && prior.RawPath == artifact.RawPath {
+					continue
+				}
+				removeArtifactRawPath(artifact)
+			}
 			plan.Resolved = resolvedSnapshot
 			if artifactsSnapshot != nil {
 				plan.Artifacts = artifactsSnapshot
 			}
-			for k := range plan.PendingDownloads {
-				if !pendingSnapshot[k] {
-					delete(plan.PendingDownloads, k)
-				}
+			if pendingSnapshot != nil {
+				plan.PendingDownloads = pendingSnapshot
 			}
-			for k := range plan.DownloadSizes {
-				if !downloadSnapshot[k] {
-					delete(plan.DownloadSizes, k)
-				}
+			if downloadSnapshot != nil {
+				plan.DownloadSizes = downloadSnapshot
 			}
-			for k := range plan.Replace {
-				if !replaceSnapshot[k] {
-					delete(plan.Replace, k)
-				}
+			if replaceSnapshot != nil {
+				plan.Replace = replaceSnapshot
 			}
 			return false
 		}
