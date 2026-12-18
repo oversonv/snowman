@@ -30,7 +30,7 @@ const (
 	// prefix and summary labels — same gray as the "Resolved" verb in
 	// operation summaries (single canonical gray for status text).
 	colorErrorPrefix    = "2"
-	colorUsageHeading   = "34"
+	colorUsageHeading   = "38;2;138;178;204"
 	colorUsageCyan      = "96"
 	colorUsageCyanPlain = "36"
 	colorUsageBright    = "97"
