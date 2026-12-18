@@ -218,6 +218,122 @@ func TestEnvInstallSeedsInstalledRootWhenVersionLeavesIndex(t *testing.T) {
 	}
 }
 
+// A stored `pkga#latest` spec (tolerated by ParseStoredPackageVersion
+// for legacy profiles) must not silently upgrade pkga on an unrelated
+// install, nor brick it: the untouched root seeds from the installed
+// artifact at 1.0.0 even though the index now serves only 2.0.0.
+func TestEnvInstallSeedsLatestStoredRootWhenVersionLeavesIndex(t *testing.T) {
+	fix := newSeedClosureFixture(t)
+
+	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
+		t.Fatalf("phase 1 install pkga#1.0.0: %v", err)
+	}
+	settings, err := config.LoadSettings(fix.paths)
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	if err := config.WriteProfile(fix.paths, filepath.Base(settings.ProfilePath), []string{"pkga#latest"}); err != nil {
+		t.Fatalf("rewrite profile with pkga#latest: %v", err)
+	}
+	reloaded, err := config.LoadSettings(fix.paths)
+	if err != nil {
+		t.Fatalf("reload settings: %v", err)
+	}
+	if len(reloaded.Enabled) != 1 || reloaded.Enabled[0] != "pkga#latest" {
+		t.Fatalf("enabled after rewrite = %v, want [pkga#latest]", reloaded.Enabled)
+	}
+
+	fix.repo.set(t, map[string][]byte{"a2": fix.debA2, "b": fix.debB})
+
+	plan, err := fix.install(t, "fixture#pkgb#latest")
+	if err != nil {
+		t.Fatalf("phase 2 install pkgb#latest with pkga#latest stored and pkga#1.0.0 gone from index: %v", err)
+	}
+	for _, change := range plan.Changes {
+		if change.Package.Name == "pkga" {
+			t.Fatalf("phase 2 listed unrelated pkga as a change: %+v (all: %+v)", change, plan.Changes)
+		}
+	}
+	if got := fix.installed(t)["pkga"]; got.Version != "1.0.0" {
+		t.Fatalf("pkga changed unexpectedly: %+v, want still 1.0.0", got)
+	}
+}
+
+// When only a transitive dependency's artifact is broken (the root
+// itself verifies), seeding must repair just that dependency from the
+// index instead of re-resolving the root through the rolling index —
+// the root version may already have left the index, which used to fail
+// the unrelated install with version_not_found naming the root.
+func TestEnvInstallRepairsBrokenDependencyWithoutRootInIndex(t *testing.T) {
+	debLib := makeTestPackage(t, "pkglib", "1.0.0", nil, []byte("#!/bin/sh\necho pkglib-v1\n"))
+	debA1 := makeTestPackage(t, "pkga", "1.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v1\n"))
+	debA2 := makeTestPackage(t, "pkga", "2.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v2\n"))
+	debB := makeTestPackage(t, "pkgb", "1.0.0", nil, []byte("#!/bin/sh\necho pkgb-v1\n"))
+
+	server, repo := newMutableAPTRepo(t, map[string][]byte{"a1": debA1, "lib": debLib, "b": debB})
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PREFIX", t.TempDir())
+	paths := platform.PathsForHome(home)
+	settings := domain.Settings{Channels: []domain.Channel{{
+		Name: "fixture", URL: server.URL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(),
+	}}, Enabled: []string{}}
+	if err := config.SaveSettings(paths.Settings, settings); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+	fix := seedClosureFixture{paths: paths, repo: repo, debA2: debA2, debB: debB}
+
+	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
+		t.Fatalf("phase 1 install pkga#1.0.0: %v", err)
+	}
+	installed := fix.installed(t)
+	if got := installed["pkga"]; got.Version != "1.0.0" {
+		t.Fatalf("phase 1 pkga = %+v, want 1.0.0", got)
+	}
+	lib := installed["pkglib"]
+	if lib.Dir == "" {
+		t.Fatalf("pkglib installed record has no Dir: %+v", lib)
+	}
+	// Corrupt only the dependency payload; pkga itself stays intact.
+	payloadDir := filepath.Join(paths.Store, lib.Dir, "payload")
+	var payloadFile string
+	err := filepath.WalkDir(payloadDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr == nil && !entry.IsDir() && payloadFile == "" {
+			payloadFile = path
+		}
+		return walkErr
+	})
+	if err != nil {
+		t.Fatalf("walk pkglib payload: %v", err)
+	}
+	if payloadFile == "" {
+		t.Fatal("no payload file under pkglib Dir")
+	}
+	if err := os.WriteFile(payloadFile, []byte("corrupted"), 0o755); err != nil {
+		t.Fatalf("corrupt pkglib payload: %v", err)
+	}
+
+	// Index now serves ONLY pkga 2.0.0 (plus pkglib 1.0.0 and pkgb).
+	repo.set(t, map[string][]byte{"a2": debA2, "lib": debLib, "b": debB})
+
+	plan, err := fix.install(t, "fixture#pkgb#latest")
+	if err != nil {
+		t.Fatalf("phase 2 install pkgb#latest with corrupted pkglib and pkga#1.0.0 gone from index: %v", err)
+	}
+	for _, change := range plan.Changes {
+		if change.Package.Name == "pkga" {
+			t.Fatalf("phase 2 listed unrelated pkga as a change: %+v (all: %+v)", change, plan.Changes)
+		}
+	}
+	after := fix.installed(t)
+	if got := after["pkga"]; got.Version != "1.0.0" {
+		t.Fatalf("pkga after phase 2 = %+v, want still 1.0.0", got)
+	}
+	if err := store.VerifyStoredPackage(paths, after["pkglib"]); err != nil {
+		t.Fatalf("pkglib still fails verification after repair install: %v", err)
+	}
+}
+
 // Control for the seeding condition: when the installed artifact Dir
 // does NOT verify, the root is not seed-eligible and the index path
 // repairs it (pkga appears in Changes as a reinstall of the same

@@ -36,7 +36,7 @@ func TestSeedInstalledRootClosureRejectsSpecMismatch(t *testing.T) {
 	}}
 	verified := map[string]error{verifiedCacheKey(db.Packages["pkga"]): nil}
 
-	if seedInstalledRootClosure(platform.AppPaths{}, plan, db, "pkga", "2.0.0", verified) {
+	if seedInstalledRootClosure(platform.AppPaths{}, domain.Settings{}, plan, db, "pkga", "2.0.0", verified) {
 		t.Fatal("seeded root whose stored spec (2.0.0) differs from installed (1.0.0)")
 	}
 	if len(plan.Resolved) != 0 {
@@ -46,7 +46,7 @@ func TestSeedInstalledRootClosureRejectsSpecMismatch(t *testing.T) {
 
 func TestSeedInstalledRootClosureRejectsMissingInstalled(t *testing.T) {
 	plan := seedTestPlan()
-	if seedInstalledRootClosure(platform.AppPaths{}, plan, domain.Database{}, "pkga", "1.0.0", map[string]error{}) {
+	if seedInstalledRootClosure(platform.AppPaths{}, domain.Settings{}, plan, domain.Database{}, "pkga", "1.0.0", map[string]error{}) {
 		t.Fatal("seeded root with no installed package")
 	}
 }
@@ -60,13 +60,13 @@ func TestSeedInstalledRootClosureRejectsPinAndReplace(t *testing.T) {
 
 	pinned := seedTestPlan()
 	pinned.ExplicitPins["pkga"] = explicitPin{Repo: "main", Name: "pkga", Version: "2.0.0"}
-	if seedInstalledRootClosure(platform.AppPaths{}, pinned, db, "pkga", "1.0.0", verified) {
+	if seedInstalledRootClosure(platform.AppPaths{}, domain.Settings{}, pinned, db, "pkga", "1.0.0", verified) {
 		t.Fatal("seeded root despite conflicting explicit pin")
 	}
 
 	replaced := seedTestPlan()
 	replaced.Replace["pkga"] = true
-	if seedInstalledRootClosure(platform.AppPaths{}, replaced, db, "pkga", "1.0.0", verified) {
+	if seedInstalledRootClosure(platform.AppPaths{}, domain.Settings{}, replaced, db, "pkga", "1.0.0", verified) {
 		t.Fatal("seeded root marked for replacement")
 	}
 }
@@ -78,7 +78,7 @@ func TestSeedInstalledRootClosureRejectsUnverified(t *testing.T) {
 	db := domain.Database{Packages: map[string]domain.InstalledPackage{
 		"pkga": seedTestPkg("pkga", "1.0.0", "pkga-1.0.0"),
 	}}
-	if seedInstalledRootClosure(platform.AppPaths{Store: t.TempDir()}, plan, db, "pkga", "1.0.0", map[string]error{}) {
+	if seedInstalledRootClosure(platform.AppPaths{Store: t.TempDir()}, domain.Settings{}, plan, db, "pkga", "1.0.0", map[string]error{}) {
 		t.Fatal("seeded root with unverified artifact Dir")
 	}
 	if len(plan.Resolved) != 0 {
@@ -100,7 +100,7 @@ func TestSeedInstalledRootClosureSeedsTransitiveClosure(t *testing.T) {
 		verifiedCacheKey(dep):  nil,
 	}
 	plan := seedTestPlan()
-	if !seedInstalledRootClosure(platform.AppPaths{}, plan, db, "pkga", "1.0.0", verified) {
+	if !seedInstalledRootClosure(platform.AppPaths{}, domain.Settings{}, plan, db, "pkga", "1.0.0", verified) {
 		t.Fatal("did not seed verified root with verified dependency")
 	}
 	if got := plan.Resolved["pkga"]; got.Dir != "pkga-1.0.0" || got.Version != "1.0.0" {
@@ -114,6 +114,52 @@ func TestSeedInstalledRootClosureSeedsTransitiveClosure(t *testing.T) {
 	}
 }
 
+// A legacy stored "latest" spec matches the installed concrete
+// version: the root seeds from installed state instead of being
+// silently upgraded to the index's newest version by an unrelated
+// install.
+func TestSeedInstalledRootClosureAcceptsLatestSpec(t *testing.T) {
+	plan := seedTestPlan()
+	root := seedTestPkg("pkga", "1.0.0", "pkga-1.0.0")
+	db := domain.Database{Packages: map[string]domain.InstalledPackage{"pkga": root}}
+	verified := map[string]error{verifiedCacheKey(root): nil}
+
+	if !seedInstalledRootClosure(platform.AppPaths{}, domain.Settings{}, plan, db, "pkga", "latest", verified) {
+		t.Fatal("did not seed root with legacy stored latest spec")
+	}
+	if got := plan.Resolved["pkga"]; got.Version != "1.0.0" || got.Dir != "pkga-1.0.0" {
+		t.Fatalf("seeded pkga = %+v, want installed 1.0.0/pkga-1.0.0", got)
+	}
+}
+
+// A broken transitive dependency whose index repair is impossible
+// (no channels configured) must fail the seed atomically: nothing is
+// merged, so the caller keeps the index-resolution path and its
+// original errors.
+func TestSeedInstalledRootClosureRepairFailureRollsBack(t *testing.T) {
+	root := seedTestPkg("pkga", "1.0.0", "pkga-1.0.0", "pkglib>=1.0.0")
+	dep := seedTestPkg("pkglib", "1.2.0", "pkglib-1.2.0")
+	db := domain.Database{Packages: map[string]domain.InstalledPackage{
+		"pkga":   root,
+		"pkglib": dep,
+	}}
+	// Root verifies (cache hit); the dependency does not (nothing on
+	// disk under the temp store), so seeding attempts index repair
+	// with no channels configured and must roll back completely.
+	verified := map[string]error{verifiedCacheKey(root): nil}
+	plan := seedTestPlan()
+
+	if seedInstalledRootClosure(platform.AppPaths{Store: t.TempDir()}, domain.Settings{}, plan, db, "pkga", "1.0.0", verified) {
+		t.Fatal("seeded root whose broken dependency could not be repaired")
+	}
+	if len(plan.Resolved) != 0 {
+		t.Fatalf("plan.Resolved mutated on failed repair seed: %v", plan.Resolved)
+	}
+	if len(plan.PendingDownloads) != 0 || len(plan.Replace) != 0 {
+		t.Fatalf("plan mutated on failed repair seed: pending=%v replace=%v", plan.PendingDownloads, plan.Replace)
+	}
+}
+
 // A missing transitive dependency makes the whole seed ineligible and
 // merges nothing (the caller falls through to index resolution).
 func TestSeedInstalledRootClosureRejectsMissingDependencyAtomically(t *testing.T) {
@@ -121,7 +167,7 @@ func TestSeedInstalledRootClosureRejectsMissingDependencyAtomically(t *testing.T
 	db := domain.Database{Packages: map[string]domain.InstalledPackage{"pkga": root}}
 	verified := map[string]error{verifiedCacheKey(root): nil}
 	plan := seedTestPlan()
-	if seedInstalledRootClosure(platform.AppPaths{}, plan, db, "pkga", "1.0.0", verified) {
+	if seedInstalledRootClosure(platform.AppPaths{}, domain.Settings{}, plan, db, "pkga", "1.0.0", verified) {
 		t.Fatal("seeded root whose dependency is not installed")
 	}
 	if len(plan.Resolved) != 0 {

@@ -185,7 +185,7 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		// differs from the installed version, artifact unverified, an
 		// explicit pin/reinstall targets them, or the installed closure
 		// cannot be walked) keep the index-resolution path below.
-		if seedInstalledRootClosure(paths, plan, profileDB, rootName, rootVersion, verified) {
+		if seedInstalledRootClosure(paths, settings, plan, profileDB, rootName, rootVersion, verified) {
 			continue
 		}
 		preferredRepo := ""
@@ -271,22 +271,32 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 // seeding succeeded. It succeeds only when ALL of the following hold:
 //
 //   - profileDB has the root and its version equals the stored spec
-//     version (a bumped spec keeps the index-resolution path, which
-//     surfaces the intended Update);
+//     version (a legacy stored "latest" spec matches whatever concrete
+//     version is installed; a bumped concrete spec keeps the
+//     index-resolution path, which surfaces the intended Update);
 //   - the root is not an explicit command-line root/pin at a different
 //     version and is not marked for replacement (--reinstall);
-//   - every package in the transitive installed closure verifies
+//   - the root and every transitively included package verifies
 //     against the store (via the invocation-wide verified cache, so
 //     artifacts the strict closure pass already hashed are not
 //     re-read), with dependency alternatives satisfied by an installed
 //     package, a satisfying system package, or a satisfying explicit
-//     pin already resolved into the plan.
+//     pin already resolved into the plan. A transitive dependency
+//     whose artifact does not verify is the one exception: it is
+//     repaired from the index after seeding (see below).
 //
 // On any failure nothing is merged into the plan and the caller falls
 // through to the previous index-resolution behavior, preserving its
 // errors (version_not_found, downgrade/freeze guards, repair of
 // unverified artifacts) for roots that are not seed-eligible.
-func seedInstalledRootClosure(paths platform.AppPaths, plan *PackagePlan, profileDB domain.Database, rootName, rootVersion string, verified map[string]error) bool {
+//
+// Exception: a broken TRANSITIVE dependency artifact (missing/corrupt)
+// does not disqualify the root. The root seeds from installed state
+// and only the broken dependency is repaired from the index (via
+// resolveDependencyGroup). Re-resolving the root for that would fail
+// with version_not_found once the root version leaves the rolling
+// index, bricking unrelated installs with an error naming the root.
+func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings, plan *PackagePlan, profileDB domain.Database, rootName, rootVersion string, verified map[string]error) bool {
 	if plan == nil || plan.Resolved == nil {
 		return false
 	}
@@ -295,7 +305,7 @@ func seedInstalledRootClosure(paths platform.AppPaths, plan *PackagePlan, profil
 		return false
 	}
 	root, exists := profileDB.Packages[key]
-	if !exists || !gversion.Equal(root.Version, rootVersion) {
+	if !exists || !(gversion.Equal(root.Version, rootVersion) || strings.EqualFold(rootVersion, "latest")) {
 		return false
 	}
 	if pin, pinned := plan.ExplicitPins[key]; pinned && !gversion.Equal(pin.Version, root.Version) {
@@ -304,6 +314,11 @@ func seedInstalledRootClosure(paths platform.AppPaths, plan *PackagePlan, profil
 
 	collected := map[string]domain.InstalledPackage{}
 	visiting := map[string]bool{}
+	type repairDep struct {
+		dependency string
+		repo       string
+	}
+	var repairDeps []repairDep
 	var include func(pkg domain.InstalledPackage) bool
 	include = func(pkg domain.InstalledPackage) bool {
 		pkgKey := gversion.NormalizePackageName(pkg.Name)
@@ -354,9 +369,27 @@ func seedInstalledRootClosure(paths platform.AppPaths, plan *PackagePlan, profil
 					}
 				}
 				if candidate, ok := profileDB.Packages[depKey]; ok {
-					if matches, checkErr := gversion.Satisfies(candidate.Version, constraint); checkErr == nil && matches && include(candidate) {
-						satisfied = true
-						break
+					if matches, checkErr := gversion.Satisfies(candidate.Version, constraint); checkErr == nil && matches {
+						if store.VerifyStoredPackageWithCache(paths, candidate, verified) != nil {
+							// Broken dependency artifact: a satisfying
+							// already-resolved copy makes repair
+							// unnecessary; otherwise record the group
+							// for index repair after seeding (below)
+							// and treat it as tentatively satisfied.
+							if resolved, ok := plan.Resolved[depKey]; ok {
+								if resolvedMatches, err := gversion.Satisfies(resolved.Version, constraint); err == nil && resolvedMatches {
+									satisfied = true
+									break
+								}
+							}
+							repairDeps = append(repairDeps, repairDep{dependency: dependency, repo: candidate.Source})
+							satisfied = true
+							break
+						}
+						if include(candidate) {
+							satisfied = true
+							break
+						}
 					}
 				}
 				if resolved, ok := plan.Resolved[depKey]; ok {
@@ -376,9 +409,78 @@ func seedInstalledRootClosure(paths platform.AppPaths, plan *PackagePlan, profil
 	if !include(root) {
 		return false
 	}
+	if len(repairDeps) == 0 {
+		for pkgKey, pkg := range collected {
+			if _, ok := plan.Resolved[pkgKey]; !ok {
+				plan.Resolved[pkgKey] = pkg
+			}
+		}
+		return true
+	}
+	// Repair only the broken transitive dependencies from the index;
+	// the root and its intact closure seed from installed state. The
+	// merge is atomic: snapshot the journaled plan maps first and
+	// restore them wholesale if any repair fails, so a failed seed
+	// leaves the plan exactly as the caller handed it over.
+	resolvedSnapshot := make(map[string]domain.InstalledPackage, len(plan.Resolved))
+	for k, v := range plan.Resolved {
+		resolvedSnapshot[k] = v
+	}
+	var artifactsSnapshot map[string]domain.PackageArtifact
+	if plan.Artifacts != nil {
+		artifactsSnapshot = make(map[string]domain.PackageArtifact, len(plan.Artifacts))
+		for k, v := range plan.Artifacts {
+			artifactsSnapshot[k] = v
+		}
+	}
+	pendingSnapshot := make(map[string]bool, len(plan.PendingDownloads))
+	for k := range plan.PendingDownloads {
+		pendingSnapshot[k] = true
+	}
+	downloadSnapshot := make(map[string]bool, len(plan.DownloadSizes))
+	for k := range plan.DownloadSizes {
+		downloadSnapshot[k] = true
+	}
+	replaceSnapshot := make(map[string]bool, len(plan.Replace))
+	for k := range plan.Replace {
+		replaceSnapshot[k] = true
+	}
 	for pkgKey, pkg := range collected {
 		if _, ok := plan.Resolved[pkgKey]; !ok {
 			plan.Resolved[pkgKey] = pkg
+		}
+	}
+	seenRepair := map[string]bool{}
+	for _, repair := range repairDeps {
+		if seenRepair[repair.dependency] {
+			continue
+		}
+		seenRepair[repair.dependency] = true
+		repo := repair.repo
+		if repo == "" {
+			repo = root.Source
+		}
+		if err := resolveDependencyGroup(paths, settings, profileDB, plan, repair.dependency, repo, false); err != nil {
+			plan.Resolved = resolvedSnapshot
+			if artifactsSnapshot != nil {
+				plan.Artifacts = artifactsSnapshot
+			}
+			for k := range plan.PendingDownloads {
+				if !pendingSnapshot[k] {
+					delete(plan.PendingDownloads, k)
+				}
+			}
+			for k := range plan.DownloadSizes {
+				if !downloadSnapshot[k] {
+					delete(plan.DownloadSizes, k)
+				}
+			}
+			for k := range plan.Replace {
+				if !replaceSnapshot[k] {
+					delete(plan.Replace, k)
+				}
+			}
+			return false
 		}
 	}
 	return true

@@ -537,7 +537,13 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 			return apperrors.Wrap("invalid_config", "invalid enabled package in profile "+settings.ProfileName, err)
 		}
 		pkg, found := packages[versionpkg.NormalizePackageName(name)]
-		if !found || !versionpkg.Equal(pkg.Version, version) {
+		// A legacy stored "latest" spec (tolerated by
+		// ParseStoredPackageVersion) matches whatever concrete version
+		// the closure actually contains; concrete specs must match
+		// exactly. Without this, any install bricks on such profiles
+		// instead of seeding the untouched root from the installed
+		// artifact (see seedInstalledRootClosure).
+		if !found || (!strings.EqualFold(version, "latest") && !versionpkg.Equal(pkg.Version, version)) {
 			return apperrors.New("invalid_database", "profile closure does not contain enabled root "+spec)
 		}
 	}
