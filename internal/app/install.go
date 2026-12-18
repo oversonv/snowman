@@ -124,12 +124,29 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 	if err != nil {
 		return err
 	}
+	// PROFILE-P1 gate: validate the target profile's RAW enabled
+	// list before any resolution/download/commit (dry-run included).
+	// A valid-but-staged profile (enabled != installed closure) is
+	// operated on from the INSTALLED state: manual additions are
+	// not installed here and manually removed packages are retained.
+	profileDBEarly := store.DatabaseForProfile(db, settings)
+	gate, err := gateTargetProfile(settings, profileDBEarly.Packages)
+	if err != nil {
+		return err
+	}
+	if gate.staged {
+		gate.notice(settings)
+	}
 	if err := checkInstallRequestChannels(requests, settings); err != nil {
 		return err
 	}
 	newSettings := config.CloneSettings(settings)
 	verified := map[string]error{}
-	if err := store.EnsureProfileClosureWithMissingArtifactsWithCache(paths, &db, settings, true, verified); err != nil {
+	if gate.staged {
+		if err := store.EnsureProfileClosureStaged(paths, &db, settings, true, verified); err != nil {
+			return err
+		}
+	} else if err := store.EnsureProfileClosureWithMissingArtifactsWithCache(paths, &db, settings, true, verified); err != nil {
 		return err
 	}
 	profileDB := store.DatabaseForProfile(db, settings)
@@ -167,7 +184,33 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 			return err
 		}
 	}
-	for _, target := range newSettings.Enabled {
+	// PROFILE-P1 staged semantics: the seed/resolve loop below walks
+	// only roots that are enabled AND installed at the same version
+	// (matchedRoots), plus explicitly requested roots (already
+	// resolved above — the loop-top check skips them). Manual
+	// additions (enabled but not installed) are NOT resolved here;
+	// only 'profiles update' applies them. When nothing is staged
+	// this is exactly the previous enabled list.
+	matchedSet := map[string]bool{}
+	for _, canonical := range gate.matchedRoots {
+		matchedSet[canonical] = true
+	}
+	requestedKeys := map[string]bool{}
+	for _, request := range requests {
+		requestedKeys[gversion.NormalizePackageName(request.Name)] = true
+	}
+	seedTargets := make([]string, 0, len(newSettings.Enabled))
+	for _, entry := range newSettings.Enabled {
+		entryName, _, parseErr := gversion.ParseStoredPackageVersion(entry)
+		if parseErr != nil {
+			return parseErr
+		}
+		entryKey := gversion.NormalizePackageName(entryName)
+		if matchedSet[entry] || requestedKeys[entryKey] {
+			seedTargets = append(seedTargets, entry)
+		}
+	}
+	for _, target := range seedTargets {
 		rootName, rootVersion, parseErr := gversion.ParseStoredPackageVersion(target)
 		if parseErr != nil {
 			return parseErr
@@ -219,6 +262,16 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		}
 		if err := ResolvePackage(paths, settings, profileDB, plan, rootRepo, rootName, selectedVersion, false); err != nil {
 			return err
+		}
+	}
+	// PROFILE-P1: retain manually removed packages (installed but
+	// no longer enabled, hence unreachable from matchedRoots) in the
+	// resolved closure so this install does not drop them. Their
+	// enabled entries stay absent from newSettings — the staged
+	// removal remains staged until 'profiles update'.
+	for key, pkg := range gate.retained {
+		if _, ok := plan.Resolved[key]; !ok {
+			plan.Resolved[key] = pkg
 		}
 	}
 	if opts.NoDeps {

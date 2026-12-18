@@ -451,7 +451,23 @@ func EnsureProfileClosureWithMissingArtifactsWithCache(paths platform.AppPaths, 
 	return ensureProfileClosure(paths, db, settings, allowMissing, true, verified)
 }
 
-func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verifyContent bool, verified map[string]error) error {
+// EnsureProfileClosureStaged is EnsureProfileClosure for the staged
+// case (PROFILE-P1): the profile file's enabled list validly differs
+// from the installed closure (manual additions not yet installed
+// and/or manual removals still installed). The structural checks
+// (generation manifest readable, artifact references, artifact
+// verification/existence, frozen state) still run, but the two
+// checks that equate enabled with the installed closure are skipped:
+// every enabled root must be present in the closure, and every
+// closure package must be reachable from the enabled roots. Callers
+// (env install/remove) compute the staged state themselves from the
+// raw enabled list and operate on the installed state instead.
+func EnsureProfileClosureStaged(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verified map[string]error) error {
+	return ensureProfileClosure(paths, db, settings, allowMissing, true, verified, true)
+}
+
+func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verifyContent bool, verified map[string]error, allowStaged ...bool) error {
+	staged := len(allowStaged) > 0 && allowStaged[0]
 	if db == nil || settings.ProfileName == "" {
 		return apperrors.New("invalid_database", "profile identity is missing while validating its package closure")
 	}
@@ -531,6 +547,22 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 		packages[key] = pkg
 	}
 
+	if staged {
+		// Staged edits: enabled may name packages that are not
+		// installed yet (manual additions) and the closure may
+		// contain packages no longer enabled (manual removals).
+		// Neither is corruption here — env install/remove operate
+		// on the installed state and preserve the staged entries.
+		// Frozen-state and artifact checks above/below still apply
+		// to what IS installed.
+		for name, version := range db.ProfileFrozen[settings.ProfileName] {
+			pkg, found := packages[versionpkg.NormalizePackageName(name)]
+			if !found || !versionpkg.Equal(pkg.Version, version) {
+				return apperrors.New("invalid_database", "profile freeze state references an absent or different package: "+name)
+			}
+		}
+		return nil
+	}
 	for _, spec := range settings.Enabled {
 		name, version, err := versionpkg.ParseStoredPackageVersion(spec)
 		if err != nil {

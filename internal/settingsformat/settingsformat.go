@@ -164,6 +164,50 @@ func NormalizeSettings(settings *domain.Settings) error {
 	return nil
 }
 
+// ValidateEnabledSpecs strictly validates a RAW profile enabled list
+// (as written in the profile file, before NormalizeSettings collapses
+// it). It is the gate for the mutating operations that touch profile
+// enabled state (profiles update, env install, env remove): those ops
+// re-read the raw list and refuse on any failure here, before any
+// resolution, download or commit. Read-only physical-store commands
+// deliberately do not call it — they keep loading through
+// NormalizeSettings, whose duplicate max-pick remains as the shared
+// loader behavior for them.
+//
+// Rules (legacy name==version entries are canonicalized first, per
+// the existing ingest migration, then strict-checked in canonical
+// form; error details name the VERBATIM raw entries):
+//   - entry without '#' separator, empty name or empty version
+//     (or otherwise unparseable) → invalid_config
+//     "enabled entry must be name#version: <entry>"
+//   - version "latest" (any case) → invalid_config; stored profile
+//     specs must be concrete versions ("latest" is only allowed in
+//     cloud-facing install/remove requests)
+//   - duplicate normalized package name (any versions, including
+//     identical) → invalid_config naming both entries verbatim
+func ValidateEnabledSpecs(specs []string) error {
+	seen := map[string]string{}
+	for _, entry := range specs {
+		canonical, _, err := pkgversion.CanonicalizeStoredSpec(entry)
+		if err != nil {
+			return apperrors.New("invalid_config", "enabled entry must be name#version: "+entry)
+		}
+		name, version, err := pkgversion.ParseStoredPackageVersion(canonical)
+		if err != nil {
+			return apperrors.New("invalid_config", "enabled entry must be name#version: "+entry)
+		}
+		if strings.EqualFold(version, "latest") {
+			return apperrors.New("invalid_config", fmt.Sprintf("stored profile entry %s must be a concrete name#version; \"latest\" is only allowed in install/remove requests, never in a profile file — replace it with a concrete version", entry))
+		}
+		key := pkgversion.NormalizePackageName(name)
+		if first, exists := seen[key]; exists {
+			return apperrors.New("invalid_config", fmt.Sprintf("duplicate package in profile: %s and %s; remove one of them", first, entry))
+		}
+		seen[key] = entry
+	}
+	return nil
+}
+
 func EncodeSettingsTOML(settings domain.Settings) string {
 	var out strings.Builder
 	if len(settings.Channels) == 0 {

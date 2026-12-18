@@ -513,6 +513,15 @@ func reportError(ctx context.Context, err error) int {
 		hint = "hint: the download may have been corrupted; try again"
 	case "invalid_json":
 		hint = "hint: try again in a few minutes"
+	case "invalid_config":
+		// PROFILE-P1 profile-gate refusals name the offending
+		// entries (and the profile file) in the detail; other
+		// invalid_config errors (channels, markers) keep no hint.
+		if strings.Contains(appErr.Detail, "duplicate package in profile") ||
+			strings.Contains(appErr.Detail, "enabled entry must be name#version") ||
+			strings.Contains(appErr.Detail, "must be a concrete name#version") {
+			hint = "hint: edit the profile file named above to fix the enabled entries, then try again"
+		}
 	}
 	if hint != "" {
 		if terminalColorsEnabled(os.Stderr) {

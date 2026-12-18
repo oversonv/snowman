@@ -218,11 +218,14 @@ func TestEnvInstallSeedsInstalledRootWhenVersionLeavesIndex(t *testing.T) {
 	}
 }
 
-// A stored `pkga#latest` spec (tolerated by ParseStoredPackageVersion
-// for legacy profiles) must not silently upgrade pkga on an unrelated
-// install, nor brick it: the untouched root seeds from the installed
-// artifact at 1.0.0 even though the index now serves only 2.0.0.
-func TestEnvInstallSeedsLatestStoredRootWhenVersionLeavesIndex(t *testing.T) {
+// PROFILE-P1 supersedes the old stored-`pkga#latest` seeding
+// behavior: a stored "latest" spec is now refused by the env
+// install gate (stored specs must be concrete; "latest" is only
+// for cloud-facing requests). The seed-time latest tolerance code
+// stays in place behind the gate (defense in depth) but is
+// unreachable for gated ops. The refusal must name the entry and
+// leave the profile/installed state untouched.
+func TestEnvInstallRefusesLatestStoredRoot(t *testing.T) {
 	fix := newSeedClosureFixture(t)
 
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
@@ -235,46 +238,38 @@ func TestEnvInstallSeedsLatestStoredRootWhenVersionLeavesIndex(t *testing.T) {
 	if err := config.WriteProfile(fix.paths, filepath.Base(settings.ProfilePath), []string{"pkga#latest"}); err != nil {
 		t.Fatalf("rewrite profile with pkga#latest: %v", err)
 	}
-	reloaded, err := config.LoadSettings(fix.paths)
+	profileBefore, err := os.ReadFile(settings.ProfilePath)
 	if err != nil {
-		t.Fatalf("reload settings: %v", err)
-	}
-	if len(reloaded.Enabled) != 1 || reloaded.Enabled[0] != "pkga#latest" {
-		t.Fatalf("enabled after rewrite = %v, want [pkga#latest]", reloaded.Enabled)
+		t.Fatalf("read profile before: %v", err)
 	}
 
-	fix.repo.set(t, map[string][]byte{"a2": fix.debA2, "b": fix.debB})
-
-	plan, err := fix.install(t, "fixture#pkgb#latest")
-	if err != nil {
-		t.Fatalf("phase 2 install pkgb#latest with pkga#latest stored and pkga#1.0.0 gone from index: %v", err)
+	// Even the cloud-facing `fixture#pkgb#latest` request — valid in
+	// itself — must refuse because the PROFILE is invalid.
+	if _, err := fix.install(t, "fixture#pkgb#latest"); err == nil {
+		t.Fatal("install with pkga#latest stored succeeded, want gate refusal")
+	} else if !strings.Contains(err.Error(), "pkga#latest") || !strings.Contains(err.Error(), "concrete") {
+		t.Fatalf("install error = %v, want detail naming pkga#latest as non-concrete", err)
 	}
-	for _, change := range plan.Changes {
-		if change.Package.Name == "pkga" {
-			t.Fatalf("phase 2 listed unrelated pkga as a change: %+v (all: %+v)", change, plan.Changes)
-		}
+
+	profileAfter, err := os.ReadFile(settings.ProfilePath)
+	if err != nil {
+		t.Fatalf("read profile after: %v", err)
+	}
+	if string(profileBefore) != string(profileAfter) {
+		t.Fatalf("profile changed on gate refusal:\nbefore: %s\nafter:  %s", profileBefore, profileAfter)
 	}
 	if got := fix.installed(t)["pkga"]; got.Version != "1.0.0" {
 		t.Fatalf("pkga changed unexpectedly: %+v, want still 1.0.0", got)
 	}
-	// F1/F4: seeding a latest-stored root concretizes its stored spec
-	// to the installed concrete version on commit — the profile must
-	// not perpetuate pkga#latest.
-	afterSettings, err := config.LoadSettings(fix.paths)
-	if err != nil {
-		t.Fatalf("load settings after phase 2: %v", err)
+	if _, present := fix.installed(t)["pkgb"]; present {
+		t.Fatal("pkgb installed despite gate refusal")
 	}
-	foundConcrete := false
-	for _, enabled := range afterSettings.Enabled {
-		if strings.EqualFold(enabled, "pkga#latest") {
-			t.Fatalf("profile Enabled after phase 2 still perpetuates latest: %v", afterSettings.Enabled)
-		}
-		if enabled == "pkga#1.0.0" {
-			foundConcrete = true
-		}
-	}
-	if !foundConcrete {
-		t.Fatalf("profile Enabled after phase 2 = %v, want concrete pkga#1.0.0 present", afterSettings.Enabled)
+	// profiles update refuses the same profile.
+	opts := app.ExecutionOptions{ForceRefresh: true, Yes: true}
+	if err := app.UpdateProfileWithPlanWithOptions(fix.paths, "", true, opts, nil); err == nil {
+		t.Fatal("profiles update with pkga#latest stored succeeded, want gate refusal")
+	} else if !strings.Contains(err.Error(), "pkga#latest") {
+		t.Fatalf("profiles update error = %v, want detail naming pkga#latest", err)
 	}
 }
 

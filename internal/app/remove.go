@@ -44,11 +44,29 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 	if len(specs) == 0 {
 		return apperrors.New("invalid_env_remove_format", "at least one package spec is required")
 	}
+	// PROFILE-P1 gate: validate the target profile's RAW enabled
+	// list before anything else here (dry-run included — commit
+	// no-ops on dry-run but the gate must still refuse). A
+	// valid-but-staged profile is operated on from the INSTALLED
+	// state: manual additions stay untouched in the file and
+	// manually removed packages are retained, not dropped.
+	availableEarly := store.PackagesForProfile(db, settings.ProfileName)
+	gate, err := gateTargetProfile(settings, availableEarly)
+	if err != nil {
+		return err
+	}
+	if gate.staged {
+		gate.notice(settings)
+	}
 	// One invocation-wide verification cache: the strict closure pass
 	// below hashes every artifact once; closureFromEnabled reuses those
 	// results for retained packages instead of re-hashing them.
 	verified := map[string]error{}
-	if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
+	if gate.staged {
+		if err := store.EnsureProfileClosureStaged(paths, &db, settings, false, verified); err != nil {
+			return err
+		}
+	} else if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
 		return err
 	}
 	available := store.PackagesForProfile(db, settings.ProfileName)
@@ -80,13 +98,61 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 			return err
 		}
 	}
-	closure, err := closureFromEnabledWithPlanned(paths, newSettings, available, nil, verified)
-	if err != nil {
-		return err
-	}
-	for key, installed := range targets {
-		if _, stillRequired := closure[key]; stillRequired {
-			return apperrors.New("package_required", gversion.FormatPackageVersion(installed.Name, installed.Version)+" is required by another installed package")
+	var closure map[string]domain.InstalledPackage
+	if gate.staged {
+		// PROFILE-P1 staged closure: remaining matched roots
+		// (enabled ∩ installed, minus removed targets) contribute
+		// their closure; manually added entries are skipped (not
+		// installed, and untouched in newSettings); manually
+		// removed packages (gate.retained) that were not requested
+		// are retained wholesale, so a removal cannot drop a
+		// staged removal's packages as a side effect.
+		remainingMatched := make([]string, 0, len(gate.matchedRoots))
+		for _, canonical := range gate.matchedRoots {
+			mName, _, parseErr := gversion.ParseStoredPackageVersion(canonical)
+			if parseErr != nil {
+				return parseErr
+			}
+			if _, removed := targets[gversion.NormalizePackageName(mName)]; !removed {
+				remainingMatched = append(remainingMatched, canonical)
+			}
+		}
+		remainingSettings := settings
+		remainingSettings.Enabled = remainingMatched
+		base, baseErr := closureFromEnabledWithPlanned(paths, remainingSettings, available, nil, verified)
+		if baseErr != nil {
+			return baseErr
+		}
+		closure = base
+		for key, pkg := range gate.retained {
+			if _, removed := targets[key]; removed {
+				continue
+			}
+			if _, ok := closure[key]; !ok {
+				closure[key] = pkg
+			}
+		}
+		// A retained package (or a remaining root's package) whose
+		// dependency group is only satisfied by a removal target
+		// still requires that target.
+		for key, installed := range targets {
+			if requiredByClosureMember(closure, key) {
+				return apperrors.New("package_required", gversion.FormatPackageVersion(installed.Name, installed.Version)+" is required by another installed package")
+			}
+			if _, stillRequired := closure[key]; stillRequired {
+				return apperrors.New("package_required", gversion.FormatPackageVersion(installed.Name, installed.Version)+" is required by another installed package")
+			}
+		}
+	} else {
+		var closureErr error
+		closure, closureErr = closureFromEnabledWithPlanned(paths, newSettings, available, nil, verified)
+		if closureErr != nil {
+			return closureErr
+		}
+		for key, installed := range targets {
+			if _, stillRequired := closure[key]; stillRequired {
+				return apperrors.New("package_required", gversion.FormatPackageVersion(installed.Name, installed.Version)+" is required by another installed package")
+			}
 		}
 	}
 	if opts.NoDeps {

@@ -659,6 +659,14 @@ func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, make
 // currently-loaded profile's, db the database snapshot. Callers must
 // load with the same dry-run mode as opts.DryRun.
 func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts ExecutionOptions, onPlan func(PackageUpdatePlan), settings, active domain.Settings, db domain.Database) error {
+	// PROFILE-P1 gate: refuse on an invalid RAW enabled list
+	// (duplicates, "latest", malformed entries) before any
+	// resolution/download/commit — dry-run included. A valid
+	// staged profile is applied as-is below (manually added
+	// packages resolve and install; manually removed ones drop).
+	if _, err := gateTargetProfile(settings, nil); err != nil {
+		return err
+	}
 	newSettings := config.CloneSettings(settings)
 	newSettings.Enabled = []string{}
 	profileDB := store.DatabaseForProfile(db, settings)

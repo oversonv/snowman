@@ -393,7 +393,11 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	}
 }
 
-func TestProfilesUpdateRepairsConflictingCurrentProfileRoots(t *testing.T) {
+// PROFILE-P1: conflicting duplicate roots are no longer silently
+// repaired by profiles update (the old NormalizeSettings max-pick
+// behavior for gated ops); the gate refuses and leaves the file
+// untouched for the user to fix.
+func TestProfilesUpdateRefusesConflictingCurrentProfileRoots(t *testing.T) {
 	artifacts := map[string][]byte{
 		"python-310": makeTestPackage(t, "python", "3.10.0", nil, []byte("#!/bin/sh\necho python 3.10\n")),
 		"python-312": makeTestPackage(t, "python", "3.12.0", nil, []byte("#!/bin/sh\necho python 3.12\n")),
@@ -414,22 +418,21 @@ func TestProfilesUpdateRepairsConflictingCurrentProfileRoots(t *testing.T) {
 	if err := os.WriteFile(profile.ProfilePath, []byte(settingsformat.EncodeProfileTOML([]string{"python#3.10.0", "python#3.12.0"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI(context.Background(), []string{"profiles", "update"}); code != 0 {
-		t.Fatalf("profiles update failed to apply normalized conflicting roots: exit %d", code)
+	if code := runCLI(context.Background(), []string{"profiles", "update"}); code == 0 {
+		t.Fatalf("profiles update applied conflicting duplicate roots, want gate refusal (exit 0)")
 	}
 	updated, err := config.LoadSettings(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(updated.Enabled) != 1 || updated.Enabled[0] != "python#3.12.0" {
-		t.Fatalf("newer conflicting root did not take priority: %#v", updated.Enabled)
-	}
 	profileRaw, err := os.ReadFile(updated.ProfilePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(profileRaw), "3.10.0") || !strings.Contains(string(profileRaw), "python#3.12.0") {
-		t.Fatalf("profile file was not canonicalized to the selected root: %s", profileRaw)
+	// Refusal is atomic: both conflicting entries remain for the
+	// user to fix; nothing was silently max-picked or rewritten.
+	if !strings.Contains(string(profileRaw), "python#3.10.0") || !strings.Contains(string(profileRaw), "python#3.12.0") {
+		t.Fatalf("profile file changed on gate refusal: %s", profileRaw)
 	}
 }
 
