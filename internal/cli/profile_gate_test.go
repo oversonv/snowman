@@ -325,6 +325,116 @@ func TestEnvRemoveWithStagedAdditionLeavesManualEntry(t *testing.T) {
 	}
 }
 
+// REVIEW-1.8: env update is store-wide and seals generations, so
+// it is gated like P1 (upfront-all: target + every profile in the
+// store closures). A duplicate enabled list must refuse — real
+// and dry-run alike — with nothing committed.
+func TestEnvUpdateRefusesDuplicateProfileAtomically(t *testing.T) {
+	fix := newSeedClosureFixture(t)
+	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
+		t.Fatalf("install pkga#1.0.0: %v", err)
+	}
+	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB})
+	profilePath := writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0", "pkga#2.0.0"})
+	before := profileGateHashTree(t, fix.paths.Root)
+
+	for _, dryRun := range []bool{false, true} {
+		opts := app.ExecutionOptions{ForceRefresh: true, Yes: true, DryRun: dryRun}
+		err := app.UpdateEnvironmentForProfileWithPlanWithOptions(fix.paths, "fixture#pkga#latest", "", opts, nil, nil)
+		if err == nil {
+			t.Fatalf("env update (dryRun=%v) with duplicate pkga versions succeeded, want refusal", dryRun)
+		}
+		if !strings.Contains(err.Error(), "duplicate package in profile: pkga#1.0.0 and pkga#2.0.0") {
+			t.Fatalf("env update (dryRun=%v) error = %v, want detail naming both entries", dryRun, err)
+		}
+		if !strings.Contains(err.Error(), profilePath) {
+			t.Fatalf("env update (dryRun=%v) error = %v, want offending profile path %q", dryRun, err, profilePath)
+		}
+		if after := profileGateHashTree(t, fix.paths.Root); after != before {
+			t.Fatalf("tree changed on env update gate refusal (dryRun=%v)", dryRun)
+		}
+	}
+	if got := fix.installed(t)["pkga"]; got.Version != "1.0.0" {
+		t.Fatalf("pkga after refused env update = %+v, want still 1.0.0", got)
+	}
+}
+
+// REVIEW-1.8: stored "latest" refuses env update too (it would
+// otherwise be perpetuated into sealed generations).
+func TestEnvUpdateRefusesStoredLatestProfile(t *testing.T) {
+	fix := newSeedClosureFixture(t)
+	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
+		t.Fatalf("install pkga#1.0.0: %v", err)
+	}
+	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB})
+	profilePath := writeRawProfileEnabled(t, fix, []string{"pkga#latest"})
+	before := profileGateHashTree(t, fix.paths.Root)
+
+	opts := app.ExecutionOptions{ForceRefresh: true, Yes: true}
+	err := app.UpdateEnvironmentForProfileWithPlanWithOptions(fix.paths, "fixture#pkga#latest", "", opts, nil, nil)
+	if err == nil {
+		t.Fatal("env update with stored pkga#latest succeeded, want refusal")
+	}
+	if !strings.Contains(err.Error(), "pkga#latest must be a concrete") {
+		t.Fatalf("env update error = %v, want stored-latest detail", err)
+	}
+	if !strings.Contains(err.Error(), profilePath) {
+		t.Fatalf("env update error = %v, want offending profile path %q", err, profilePath)
+	}
+	if after := profileGateHashTree(t, fix.paths.Root); after != before {
+		t.Fatal("tree changed on env update stored-latest refusal")
+	}
+}
+
+// REVIEW-1.8: freeze also seals a generation, so it gates the
+// target profile; a normal profile still freezes/unfreezes.
+func TestFreezeRefusesDuplicateProfileAndWorksNormally(t *testing.T) {
+	fix := newSeedClosureFixture(t)
+	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
+		t.Fatalf("install pkga#1.0.0: %v", err)
+	}
+	// Normal profile: freeze and unfreeze both work.
+	if err := app.SetFreezeForProfile(fix.paths, "pkga#1.0.0", "", true); err != nil {
+		t.Fatalf("freeze on valid profile: %v", err)
+	}
+	db, err := store.LoadDatabase(fix.paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db.FrozenPackages["pkga"] != "1.0.0" {
+		t.Fatalf("freeze pin missing after valid freeze: %#v", db.FrozenPackages)
+	}
+	if err := app.SetFreezeForProfile(fix.paths, "pkga#1.0.0", "", false); err != nil {
+		t.Fatalf("unfreeze on valid profile: %v", err)
+	}
+
+	// Duplicate profile: freeze (and unfreeze) refuse, pin stays off.
+	profilePath := writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0", "pkga#2.0.0"})
+	before := profileGateHashTree(t, fix.paths.Root)
+	for _, frozen := range []bool{true, false} {
+		err := app.SetFreezeForProfile(fix.paths, "pkga#1.0.0", "", frozen)
+		if err == nil {
+			t.Fatalf("freeze(frozen=%v) with duplicate pkga versions succeeded, want refusal", frozen)
+		}
+		if !strings.Contains(err.Error(), "duplicate package in profile: pkga#1.0.0 and pkga#2.0.0") {
+			t.Fatalf("freeze(frozen=%v) error = %v, want duplicate detail", frozen, err)
+		}
+		if !strings.Contains(err.Error(), profilePath) {
+			t.Fatalf("freeze(frozen=%v) error = %v, want offending profile path %q", frozen, err, profilePath)
+		}
+	}
+	if after := profileGateHashTree(t, fix.paths.Root); after != before {
+		t.Fatal("tree changed on freeze gate refusal")
+	}
+	db, err = store.LoadDatabase(fix.paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := db.FrozenPackages["pkga"]; ok {
+		t.Fatalf("freeze pin written despite gate refusal: %#v", db.FrozenPackages)
+	}
+}
+
 // Read-only physical-store listing must stay profile-independent:
 // a profile file with duplicates still loads read-only and the
 // store listing works (NormalizeSettings backstop behavior kept

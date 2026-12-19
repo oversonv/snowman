@@ -96,7 +96,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `list` | List profiles |
 | `install <name>` | Create a profile |
 | `default <name>` | Set the fallback profile |
-| `remove <name>...` | Delete profiles |
+| `remove <name>` | Delete a profile |
 | `use`, `switch <name>` | Switch the active profile (no upgrade) |
 | `generations <name>` | List profile generations |
 | `show <name> [generation]` | Show a profile or generation |
@@ -120,6 +120,8 @@ Common flags: `--json` (machine-readable output), `-n/--dry-run`, `-y/--yes`, `-
 ### Profiles & store
 
 A profile is an explicit package set plus resolved dependencies; profiles share one Store. Generations snapshot a profile for rollback; `prune` drops old ones, `store gc` reclaims unreferenced files.
+
+Profile `enabled` entries must be concrete `name#version` only. `env install`/`remove`/`update`, `freeze`/`unfreeze`, and `profiles update` refuse a profile file containing a stored `latest`, duplicate package names, or malformed entries (nothing is changed; dry-runs refuse too, and store-wide `env update` validates every profile upfront). Manual edits to the profile file take effect via `profiles update` once the entries are valid concrete versions — fix the file by hand to clear a refusal.
 
 ```sh
 snowman profiles install work
@@ -222,7 +224,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `list` | Список профилей |
 | `install <name>` | Создать профиль |
 | `default <name>` | Профиль по умолчанию |
-| `remove <name>...` | Удалить профили |
+| `remove <name>` | Удалить профиль |
 | `use`, `switch <name>` | Переключить активный профиль (без обновления) |
 | `generations <name>` | Список поколений профиля |
 | `show <name> [generation]` | Показать профиль или поколение |
@@ -246,6 +248,8 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 ### Профили и store
 
 Профиль — явный набор пакетов с разрешёнными зависимостями; профили делят один Store. Поколения — снимки для отката; `prune` удаляет старые, `store gc` освобождает место.
+
+Записи `enabled` в профиле — только конкретные `name#version`. Команды `env install`/`remove`/`update`, `freeze`/`unfreeze` и `profiles update` отказываются работать с файлом профиля, содержащим сохранённый `latest`, дублирующиеся имена пакетов или битые записи (ничего не меняется; dry-run тоже отказывается, а store-wide `env update` заранее проверяет все профили). Ручные правки файла профиля применяются через `profiles update`, когда записи станут допустимыми конкретными версиями, — чтобы снять отказ, исправьте файл вручную.
 
 ```sh
 snowman profiles install work

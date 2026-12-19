@@ -77,8 +77,6 @@ var (
 	outputQuiet   bool
 )
 
-func quietEnabled() bool { return outputQuiet }
-
 func uvColorsEnabled() bool {
 	return terminalColorsEnabled(os.Stdout)
 }

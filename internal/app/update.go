@@ -64,6 +64,18 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, dryR
 	if err != nil {
 		return "", false, err
 	}
+	// REVIEW-1.8 gate (same as P1): freeze/unfreeze seal a
+	// generation, so refuse on duplicates / stored "latest" /
+	// malformed enabled entries in the RAW profile file before
+	// any closure check or commit — dry-run included (this
+	// function serves both). Without this, NormalizeSettings'
+	// silent max-pick would be sealed into the new generation.
+	// Gate precedes EnsureProfileClosure so the refusal names
+	// the raw offending entries rather than a downstream
+	// closure mismatch on the normalized view.
+	if _, err := gateTargetProfile(settings, nil); err != nil {
+		return "", false, err
+	}
 	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
 		return "", false, err
 	}
@@ -252,6 +264,52 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	repo, selector, err := gversion.ParseUpdateSpec(spec)
 	if err != nil {
 		return err
+	}
+	// REVIEW-1.8 gate (same mechanism as P1, gateTargetProfile):
+	// env update is store-wide and its per-profile commits seal
+	// generations, so WITHOUT a gate NormalizeSettings' silent
+	// duplicate max-pick (and tolerated stored "latest") would
+	// be written back and sealed for every profile it touches.
+	// Chosen granularity: UPFRONT-ALL — validate every profile
+	// in the store (all ProfileClosures entries plus the target
+	// profile) BEFORE any closure check, resolution, download,
+	// or commit, and refuse the whole operation atomically,
+	// naming the first offending profile (gateTargetProfile
+	// prefixes the profile path and names both duplicate
+	// entries verbatim). Dry-run is gated equally (the gate
+	// sits ahead of the opts.DryRun branch). Profiles a given
+	// update would not commit are still validated: the update
+	// is store-wide, and refusing upfront is simpler and
+	// safer than predicting which jobs resolution will create.
+	{
+		gateProfiles := make([]string, 0, len(db.ProfileClosures)+1)
+		for profile := range db.ProfileClosures {
+			gateProfiles = append(gateProfiles, profile)
+		}
+		sort.Strings(gateProfiles)
+		targetInClosures := false
+		for _, profile := range gateProfiles {
+			if profile == settings.ProfileName {
+				targetInClosures = true
+				break
+			}
+		}
+		if !targetInClosures {
+			gateProfiles = append(gateProfiles, settings.ProfileName)
+		}
+		for _, profile := range gateProfiles {
+			profSettings := settings
+			if profile != settings.ProfileName {
+				loaded, loadErr := config.LoadEnvironmentSettingsWithOptions(paths, strings.TrimSuffix(profile, ".toml"), opts.DryRun)
+				if loadErr != nil {
+					return loadErr
+				}
+				profSettings = loaded
+			}
+			if _, err := gateTargetProfile(profSettings, nil); err != nil {
+				return err
+			}
+		}
 	}
 	verified := map[string]error{}
 	if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
