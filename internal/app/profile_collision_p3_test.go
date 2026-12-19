@@ -239,6 +239,92 @@ func TestProfileCollisionRemoveRepairAllowed(t *testing.T) {
 	}
 }
 
+// legacyCollidersState persists a legacy closure of exactly the
+// given packages (all typically claiming one bin path), bypassing
+// commit validation as legacyCollidingState does.
+func legacyCollidersState(t *testing.T, fx *p2Fixture, pkgs ...domain.InstalledPackage) domain.Database {
+	t.Helper()
+	db := store.CloneDatabase(fx.db)
+	closure := map[string]domain.InstalledPackage{}
+	for _, pkg := range pkgs {
+		db.Artifacts[pkg.Dir] = pkg
+		closure[pkg.Name] = pkg
+	}
+	store.SetProfileClosure(&db, "work.toml", closure)
+	if err := store.SaveDatabase(fx.paths.Database, db); err != nil {
+		t.Fatalf("persist legacy colliding DB: %v", err)
+	}
+	return db
+}
+
+func toolCollider(name string) domain.InstalledPackage {
+	return collisionPkg(name, "1.0.0", []string{"payload/bin/tool"}, []string{"payload/bin/tool"})
+}
+
+// PROFILE-P3 police must-fix (3-way repair): removing ONE collider
+// from a 3-way bin/tool collision (A,B,C → A,B) is repair progress
+// and must succeed as an intermediate step, even though the
+// resulting closure still collides.
+func TestProfileCollisionThreeWayRemoveOneAllowed(t *testing.T) {
+	fx := p2Setup(t)
+	foo, bar, baz := toolCollider("foo"), toolCollider("bar"), toolCollider("baz")
+	db := legacyCollidersState(t, fx, foo, bar, baz)
+
+	before := fx.settingsWith([]string{"foo#1.0.0", "bar#1.0.0", "baz#1.0.0"})
+	after := fx.settingsWith([]string{"foo#1.0.0", "bar#1.0.0"})
+	plan := collisionPlan(false, foo, bar)
+	plan.RemoveArtifacts = []domain.InstalledPackage{baz}
+	if err := commitPackagePlan(fx.paths, db, plan, before, after, before, after, false); err != nil {
+		t.Fatalf("3-way remove-one repair commit: %v", err)
+	}
+	if got := collisionSelector(t, fx); got == fx.gen1 {
+		t.Fatal("3-way repair commit did not seal a new generation")
+	}
+	// First claimant (Enabled order after NormalizeSettings) owns the link.
+	if _, err := os.Lstat(filepath.Join(fx.paths.Bin, "tool")); err != nil {
+		t.Fatalf("bin/tool missing after 3-way repair: %v", err)
+	}
+}
+
+// Guard: removing an unrelated package while a 3-way collision
+// persists unchanged makes no repair progress: refused, and the
+// detail says the collision is pre-existing.
+func TestProfileCollisionThreeWayUnrelatedRemoveRefused(t *testing.T) {
+	fx := p2Setup(t)
+	foo, bar, baz := toolCollider("foo"), toolCollider("bar"), toolCollider("baz")
+	qux := collisionPkg("qux", "1.0.0", []string{"payload/bin/qux"}, []string{"payload/bin/qux"})
+	db := legacyCollidersState(t, fx, foo, bar, baz, qux)
+
+	before := fx.settingsWith([]string{"foo#1.0.0", "bar#1.0.0", "baz#1.0.0", "qux#1.0.0"})
+	after := fx.settingsWith([]string{"foo#1.0.0", "bar#1.0.0", "baz#1.0.0"})
+	plan := collisionPlan(false, foo, bar, baz)
+	plan.RemoveArtifacts = []domain.InstalledPackage{qux}
+	err := commitPackagePlan(fx.paths, db, plan, before, after, before, after, false)
+	assertBinaryConflict(t, err, "bin/tool", "foo#1.0.0", "bar#1.0.0", "baz#1.0.0")
+	if appErr, ok := apperrors.As(err); !ok || !strings.Contains(appErr.Detail, "pre-existing collision") {
+		t.Fatalf("detail %v does not say the unchanged collision is pre-existing", err)
+	}
+	if got := collisionSelector(t, fx); got != fx.gen1 {
+		t.Fatalf("selector moved on unrelated-remove refusal: %q, want %q", got, fx.gen1)
+	}
+}
+
+// Guard: ADDING an owner to an already-colliding path is never
+// repair progress, even though the path itself pre-exists.
+func TestProfileCollisionAddingOwnerToCollidingPathRefused(t *testing.T) {
+	fx := p2Setup(t)
+	foo, bar, baz := toolCollider("foo"), toolCollider("bar"), toolCollider("baz")
+	db := legacyCollidersState(t, fx, foo, bar)
+
+	before := fx.settingsWith([]string{"foo#1.0.0", "bar#1.0.0"})
+	after := fx.settingsWith([]string{"foo#1.0.0", "bar#1.0.0", "baz#1.0.0"})
+	err := commitPackagePlan(fx.paths, db, collisionPlan(false, foo, bar, baz), before, after, before, after, false)
+	assertBinaryConflict(t, err, "bin/tool", "foo#1.0.0", "bar#1.0.0", "baz#1.0.0")
+	if got := collisionSelector(t, fx); got != fx.gen1 {
+		t.Fatalf("selector moved on add-owner refusal: %q, want %q", got, fx.gen1)
+	}
+}
+
 // Removing an unrelated package while the pre-existing collision
 // persists unchanged does not shrink the set: refused.
 func TestProfileCollisionUnrelatedRemoveRefusedWhileCollisionStays(t *testing.T) {

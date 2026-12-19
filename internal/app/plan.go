@@ -974,8 +974,11 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	}
 	// PROFILE-P3 Phase A validation: refuse destination collisions in
 	// the resulting closure before extraction, journal, or any
-	// visible write (strict-shrink repair exception inside).
-	if err := validatePlanLinkCollisions(paths, db, plan, oldSettings, newSettings); err != nil {
+	// visible write (repair-progress exception inside). A repair
+	// commit whose resulting closure still collides (3-way → 2-way)
+	// proceeds with first-claimant launcher/link targets below.
+	collisionRepair, err := validatePlanLinkCollisionsMode(paths, db, plan, oldSettings, newSettings)
+	if err != nil {
 		return err
 	}
 	if err := platform.EnsureDirectory(paths.Store, 0o755); err != nil {
@@ -1214,7 +1217,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		}
 		pointerChange = &pChange
 	}
-	launcherChanges, launcherErr := profileLauncherChanges(paths, newDB, newSettings)
+	launcherChanges, launcherErr := profileLauncherChangesMode(paths, newDB, newSettings, collisionRepair)
 	if launcherErr != nil {
 		return launcherErr
 	}
@@ -1225,7 +1228,11 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if pointerChange != nil {
 		fileChanges = append(fileChanges, *pointerChange)
 	}
-	links, err := config.BuildLinkChanges(paths, oldDB, newDB, oldActive, newActive)
+	buildLinks := config.BuildLinkChanges
+	if collisionRepair {
+		buildLinks = config.BuildLinkChangesRepairTolerant
+	}
+	links, err := buildLinks(paths, oldDB, newDB, oldActive, newActive)
 	if err != nil {
 		return err
 	}

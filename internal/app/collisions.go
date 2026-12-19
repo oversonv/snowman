@@ -1,8 +1,6 @@
 package app
 
 import (
-	"strings"
-
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -27,12 +25,17 @@ import (
 // Remove-path decision: the resulting closure is validated on every
 // commitPackagePlan path (install, remove, profiles update, env
 // update store-wide, rollback/use). The one exception is
-// repair-friendly: when the resulting collision set is a strict
-// subset of the pre-commit collision set, the commit proceeds — a
-// remove (or rollback) that drops a collider repairs legacy state.
-// Removing an unrelated package while a pre-existing collision
-// persists unchanged is refused, since that commit would seal a new
-// generation carrying the same collision.
+// repair-friendly (PROFILE-P3 police must-fix): the commit proceeds
+// iff it makes repair progress — for every path colliding after the
+// commit, the after owner-set is a strict subset of the before
+// owner-set (no new owners or paths anywhere), AND at least one
+// collision relation is removed overall (some before-colliding path
+// has fewer owners after, or is gone). Removing one collider from a
+// 3-way collision (A,B,C → A,B) therefore proceeds as an intermediate
+// repair step even though the result still collides; removing an
+// unrelated package while a pre-existing collision persists unchanged
+// is refused, since that commit would seal a new generation carrying
+// the same collision without progress.
 
 // prospectiveDBForCollisionCheck mirrors the DB mutations
 // commitPackagePlan applies (plan artifacts become InstalledPackage
@@ -73,49 +76,114 @@ func canonicalEnabledCopy(settings domain.Settings) domain.Settings {
 	return copied
 }
 
-func collisionKey(collision config.LinkCollision) string {
-	return collision.Path + "\x00" + strings.Join(collision.Packages, "\x00")
+func ownerSet(collision config.LinkCollision) map[string]bool {
+	set := make(map[string]bool, len(collision.Packages))
+	for _, owner := range collision.Packages {
+		set[owner] = true
+	}
+	return set
 }
 
-// collisionsStrictlyShrink reports whether every resulting collision
-// already existed before the commit and at least one is gone.
-func collisionsStrictlyShrink(before, after []config.LinkCollision) bool {
-	if len(after) >= len(before) {
-		return false
-	}
-	beforeKeys := make(map[string]bool, len(before))
+// collisionsRepairProgress reports whether `after` makes repair
+// progress over `before` (PROFILE-P3 police must-fix definition):
+// every path colliding in `after` has an owner-set that is a strict
+// subset of its `before` owner-set (so no new owners and no new
+// colliding paths appear), and at least one collision relation is
+// removed overall — some before-colliding path has fewer owners in
+// `after`, or is gone entirely. Paths colliding only in `before` are
+// fully repaired and fine.
+func collisionsRepairProgress(before, after []config.LinkCollision) bool {
+	beforeByPath := make(map[string]map[string]bool, len(before))
 	for _, collision := range before {
-		beforeKeys[collisionKey(collision)] = true
+		beforeByPath[collision.Path] = ownerSet(collision)
 	}
+	afterByPath := make(map[string]map[string]bool, len(after))
 	for _, collision := range after {
-		if !beforeKeys[collisionKey(collision)] {
+		afterByPath[collision.Path] = ownerSet(collision)
+	}
+	for path, afterOwners := range afterByPath {
+		beforeOwners, existed := beforeByPath[path]
+		if !existed || len(afterOwners) >= len(beforeOwners) {
 			return false
 		}
+		for owner := range afterOwners {
+			if !beforeOwners[owner] {
+				return false
+			}
+		}
 	}
-	return true
+	for path, beforeOwners := range beforeByPath {
+		if len(afterByPath[path]) < len(beforeOwners) {
+			return true
+		}
+	}
+	return false
+}
+
+// collisionUnchanged reports whether `after`'s first collision is
+// identical (same path, same owners) to a pre-commit collision —
+// used to word the refusal for a pre-existing collision.
+func collisionUnchanged(before []config.LinkCollision, after config.LinkCollision) bool {
+	afterOwners := ownerSet(after)
+	for _, collision := range before {
+		if collision.Path != after.Path {
+			continue
+		}
+		beforeOwners := ownerSet(collision)
+		if len(beforeOwners) != len(afterOwners) {
+			continue
+		}
+		same := true
+		for owner := range afterOwners {
+			if !beforeOwners[owner] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return true
+		}
+	}
+	return false
 }
 
 // validatePlanLinkCollisions refuses a commit whose resulting profile
 // closure maps one bin/<name> destination to two different packages,
-// unless the collision set strictly shrinks versus the pre-commit
+// unless the commit makes repair progress versus the pre-commit
 // closure (see file doc). It uses config.LinkCollisions — the same
 // link-map computation BuildLinkChanges applies at commit time.
 func validatePlanLinkCollisions(paths platform.AppPaths, db domain.Database, plan *PackagePlan, oldSettings, newSettings domain.Settings) error {
+	_, err := validatePlanLinkCollisionsMode(paths, db, plan, oldSettings, newSettings)
+	return err
+}
+
+// validatePlanLinkCollisionsMode additionally reports whether the
+// commit was allowed only as a repair-progress step whose resulting
+// closure still collides (repair=true, err=nil). commitPackagePlan
+// uses it to let the launcher/link stages apply first-claimant
+// targets for that intermediate state instead of refusing strictly
+// there; all other callers already refused non-repair collisions, so
+// strictness elsewhere is unchanged.
+func validatePlanLinkCollisionsMode(paths platform.AppPaths, db domain.Database, plan *PackagePlan, oldSettings, newSettings domain.Settings) (bool, error) {
 	candidate := prospectiveDBForCollisionCheck(db, plan, newSettings)
 	newSettings = canonicalEnabledCopy(newSettings)
 	collisions, err := config.LinkCollisions(paths, candidate, newSettings)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(collisions) == 0 {
-		return nil
+		return false, nil
 	}
 	before, beforeErr := config.LinkCollisions(paths, db, canonicalEnabledCopy(oldSettings))
 	if beforeErr != nil {
 		before = nil
 	}
-	if collisionsStrictlyShrink(before, collisions) {
-		return nil
+	if collisionsRepairProgress(before, collisions) {
+		return true, nil
 	}
-	return apperrors.New("binary_conflict", collisions[0].Detail())
+	detail := collisions[0].Detail()
+	if collisionUnchanged(before, collisions[0]) {
+		detail = "pre-existing collision: " + detail
+	}
+	return false, apperrors.New("binary_conflict", detail)
 }

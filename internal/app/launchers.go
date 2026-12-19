@@ -114,6 +114,16 @@ func launcherContentForPlatform(goos, goarch, executable string, libraryDirs []s
 }
 
 func profileLauncherChanges(paths platform.AppPaths, db domain.Database, settings domain.Settings) ([]transaction.FileChange, error) {
+	return profileLauncherChangesMode(paths, db, settings, false)
+}
+
+// profileLauncherChangesMode is profileLauncherChanges with optional
+// repair tolerance: allowCollisions (commitPackagePlan's
+// repair-progress path only, after validatePlanLinkCollisionsMode
+// established progress) lets the first claimant's launcher win via
+// the seenCommands dedup below instead of refusing. The direct
+// repair path (EnsureProfileLaunchers) stays strict.
+func profileLauncherChangesMode(paths platform.AppPaths, db domain.Database, settings domain.Settings, allowCollisions bool) ([]transaction.FileChange, error) {
 	if settings.GenerationID == "" {
 		return nil, nil
 	}
@@ -124,7 +134,7 @@ func profileLauncherChanges(paths platform.AppPaths, db domain.Database, setting
 	// guards the direct repair path (EnsureProfileLaunchers).
 	if collisions, collisionErr := config.LinkCollisions(paths, db, settings); collisionErr != nil {
 		return nil, collisionErr
-	} else if len(collisions) > 0 {
+	} else if len(collisions) > 0 && !allowCollisions {
 		return nil, apperrors.New("binary_conflict", collisions[0].Detail())
 	}
 	packages := store.PackagesForProfile(db, settings.ProfileName)

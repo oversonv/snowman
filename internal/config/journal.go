@@ -214,12 +214,27 @@ func ManagedCommandTargetWithLegacy(paths platform.AppPaths, command, target str
 }
 
 func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings) ([]transaction.Link, error) {
+	return buildLinkChanges(paths, oldDB, newDB, oldSettings, newSettings, false)
+}
+
+// BuildLinkChangesRepairTolerant is BuildLinkChanges with a lenient
+// NEW-side link map (first claimant wins, collisions ignored). Only
+// commitPackagePlan's repair-progress path (collisions.go) may use
+// it, after validation has established the commit strictly reduces
+// the pre-existing collision owners per path; every other caller
+// keeps the strict new side.
+func BuildLinkChangesRepairTolerant(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings) ([]transaction.Link, error) {
+	return buildLinkChanges(paths, oldDB, newDB, oldSettings, newSettings, true)
+}
+
+func buildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings, lenientNew bool) ([]transaction.Link, error) {
 	oldPackages := store.PackagesForProfile(oldDB, oldSettings.ProfileName)
 	// PROFILE-P3: the OLD map is computed leniently (first claimant
 	// wins, collisions ignored) so a commit that repairs a legacy
 	// colliding closure — e.g. removing one collider, allowed by
-	// validatePlanLinkCollisions' strict-shrink rule — can compute
-	// its link diff. The NEW map below stays strict.
+	// validatePlanLinkCollisions' repair-progress rule — can compute
+	// its link diff. The NEW map stays strict unless lenientNew
+	// (repair-tolerant caller, see BuildLinkChangesRepairTolerant).
 	oldLinks, err := packageLinkMapFromPackagesLenient(paths, oldPackages, oldSettings)
 	if err != nil {
 		return nil, err
@@ -238,13 +253,21 @@ func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 			equalStrings(oldSettings.Enabled, newSettings.Enabled) {
 			newLinks = oldLinks
 		} else {
-			newLinks, err = packageLinkMapFromPackages(paths, oldPackages, newSettings)
+			if lenientNew {
+				newLinks, err = packageLinkMapFromPackagesLenient(paths, oldPackages, newSettings)
+			} else {
+				newLinks, err = packageLinkMapFromPackages(paths, oldPackages, newSettings)
+			}
 			if err != nil {
 				return nil, err
 			}
 		}
 	} else {
-		newLinks, err = PackageLinkMap(paths, newDB, newSettings)
+		if lenientNew {
+			newLinks, err = packageLinkMapFromPackagesLenient(paths, store.PackagesForProfile(newDB, newSettings.ProfileName), newSettings)
+		} else {
+			newLinks, err = PackageLinkMap(paths, newDB, newSettings)
+		}
 		if err != nil {
 			return nil, err
 		}
