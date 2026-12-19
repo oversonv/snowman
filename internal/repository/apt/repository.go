@@ -973,6 +973,7 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 		return domain.RepositoryIndex{}, false
 	}
 	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}, Debian: true}
+	identityHash := indexIdentityHasher()
 	loadedNative := false
 	seenArch := map[string]bool{}
 	for _, file := range cached.IndexFiles {
@@ -996,6 +997,7 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 		if err != nil {
 			return domain.RepositoryIndex{}, false
 		}
+		indexIdentityAdd(identityHash, file.Architecture, decoded)
 		entries, err := ParseAPTPackages(decoded)
 		if err != nil {
 			return domain.RepositoryIndex{}, false
@@ -1010,6 +1012,7 @@ func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now
 	if !loadedNative {
 		return domain.RepositoryIndex{}, false
 	}
+	result.IndexIdentity = indexIdentitySum(identityHash)
 	BuildProvidesIndex(&result)
 	return result, true
 }

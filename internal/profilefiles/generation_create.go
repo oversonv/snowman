@@ -11,6 +11,25 @@ import (
 	"github.com/oversonv/snowman/internal/platform"
 )
 
+// NewGenerationWithSnapshot is NewGeneration plus the PROFILE-P2
+// channel lock snapshot (per-channel index identity used during
+// this resolution). A nil/empty snapshot keeps the pre-P2 shape.
+func NewGenerationWithSnapshot(enabled []string, closure, frozen map[string]string, profile string, channels []domain.ChannelSnapshot) (domain.ProfileGeneration, error) {
+	generation, err := NewGeneration(enabled, closure, frozen, profile)
+	if err != nil {
+		return generation, err
+	}
+	if len(channels) > 0 {
+		generation.Channels = append([]domain.ChannelSnapshot(nil), channels...)
+		digest, err := Digest(generation)
+		if err != nil {
+			return domain.ProfileGeneration{}, err
+		}
+		generation.Digest = digest
+	}
+	return generation, nil
+}
+
 // NewGeneration builds a frozen profile generation snapshot for profile
 // (a profile filename such as "default.toml"), copying enabled, closure
 // and frozen.

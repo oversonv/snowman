@@ -108,7 +108,22 @@ type ProfileGeneration struct {
 	Enabled       []string          `json:"enabled"`
 	Closure       map[string]string `json:"closure"`
 	Frozen        map[string]string `json:"frozen"`
-	Digest        string            `json:"digest"`
+	// Channels is the lock snapshot (PROFILE-P2): per-channel
+	// identity of the indexes consulted during THIS resolution.
+	// omitempty keeps pre-P2 manifests byte-identical under the
+	// digest (Generation.Digest marshals with this field absent),
+	// so old generations remain readable and rollback-able.
+	Channels []ChannelSnapshot `json:"channels,omitempty"`
+	Digest   string            `json:"digest"`
+}
+
+// ChannelSnapshot records one channel's index identity as used
+// during the resolution that sealed a ProfileGeneration.
+type ChannelSnapshot struct {
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Format        string `json:"format"`
+	IndexIdentity string `json:"index_identity"`
 }
 
 // RepositoryVersion describes a single package version entry in a repository index.
@@ -148,6 +163,13 @@ type RepositoryIndex struct {
 	// from each RepositoryVersion.Provides string at selection time.
 	ProvidesVersions map[string][]ProvidedPackage `json:"-"`
 	Debian           bool                         `json:"-"`
+	// IndexIdentity is the loader-computed identity of the index
+	// bytes this index was parsed from (apt: SHA-256 over each
+	// architecture's decompressed Packages bytes in load order;
+	// spkg: SHA-256 of the raw index.json bytes). Empty for
+	// synthetic/legacy in-memory indexes. Recorded into the
+	// generation lock snapshot at commit (PROFILE-P2).
+	IndexIdentity string `json:"-"`
 }
 
 // ChannelStatus describes the result of probing a channel repository.
