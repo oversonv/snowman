@@ -102,7 +102,7 @@ var flagHelpEntries = map[string]usageEntry{
 	"--help":      {name: "-h, --help", desc: "show this message and exit"},
 	"--dry-run":   {name: "-n, --dry-run", desc: "preview supported package changes without writing state"},
 	"--yes":       {name: "-y, --yes", desc: "skip supported interactive confirmation prompts"},
-	"--refresh":   {name: "--refresh", desc: "bypass cached repository indexes for supported queries"},
+	"--refresh":   {name: "--refresh", desc: "bypass cached repository indexes and locks; profiles update resolves newest versions live"},
 	"--keyring":   {name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
 	"--name":      {name: "--name name", desc: "set custom channel name (channel install)"},
 	"--format":    {name: "--format apt|spkg", desc: "set channel format (channel install; default apt)"},

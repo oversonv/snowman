@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
 	"github.com/oversonv/snowman/internal/store"
 	gversion "github.com/oversonv/snowman/internal/version"
@@ -245,6 +247,11 @@ type envUpdateJob struct {
 	storeOnly   bool
 }
 
+// LOCK-P1 exemption: env update INTENDS the newest versions, so it
+// always resolves against the live index and never the lock snapshot
+// (locked loads would defeat the update). Snapshot persistence at
+// load time still records the new identities for later seals.
+//
 // updateEnvironmentLoaded is the store-wide env update: for the
 // selected package(s) it resolves the latest version in the channel
 // once, then updates EVERY profile whose closure references an older
@@ -732,6 +739,67 @@ func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, make
 	return UpdateProfileLoaded(paths, makeCurrent, opts, onPlan, settings, active, db)
 }
 
+// applyLockedGeneration preloads plan.Indexes with the snapshot-store
+// indexes locked by the profile's current generation manifest
+// (ProfileGeneration.Channels), so Find/Select/Resolve all resolve
+// against the locked identities. Missing snapshots warn and leave
+// that channel to live resolution; a corrupt/mismatched snapshot is
+// a hard error from apt.LoadIndexSnapshot.
+func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, opts ExecutionOptions, plan *PackagePlan) error {
+	if settings.ProfileName == "" {
+		return nil
+	}
+	generationID, err := profilefiles.ReadCurrent(paths.Profiles, settings.ProfileName)
+	if err != nil {
+		return err
+	}
+	if generationID == "" {
+		return nil
+	}
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, generationID)
+	if err != nil {
+		return err
+	}
+	generation, err := profilefiles.ReadManifest(manifestPath, settings.ProfileName, generationID)
+	if err != nil {
+		return err
+	}
+	if len(generation.Channels) == 0 {
+		// Pre-P2 generation: no lock was recorded. Resolve live
+		// (existing behavior) with no warning — absence of a lock
+		// is the expected state, not a degraded one.
+		return nil
+	}
+	cacheDir := opts.CacheDir
+	if cacheDir == "" {
+		cacheDir = paths.Cache
+	}
+	for _, locked := range generation.Channels {
+		if locked.IndexIdentity == "" {
+			continue
+		}
+		channel, ok := apt.RepositoryChannel(settings, locked.Name)
+		if !ok {
+			continue
+		}
+		if locked.URL != "" && channel.URL != locked.URL {
+			// The channel moved since the lock was sealed; the
+			// locked identity belongs to another URL. Resolve live.
+			continue
+		}
+		index, found, err := apt.LoadIndexSnapshot(cacheDir, channel, locked.IndexIdentity)
+		if err != nil {
+			return err
+		}
+		if !found {
+			config.ReportWarning(fmt.Sprintf("lock snapshot missing for channel %s; resolving against live index", locked.Name))
+			continue
+		}
+		plan.Indexes[apt.RepositoryIndexCacheKey(channel)] = index
+	}
+	return nil
+}
+
 // UpdateProfileLoaded is UpdateProfileWithPlanWithOptions with
 // caller-loaded state (PERF-11): settings is the target profile's
 // settings (resolved by the caller from the profile name — the default
@@ -752,10 +820,26 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 	profileDB := store.DatabaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
+	// LOCK-P1: profiles update re-resolves the profile's EXISTING
+	// closure, so by default it resolves against the lock snapshot
+	// of the current generation (identity-verified at load; mismatch
+	// is a hard error). --refresh (ForceRefresh) is the explicit
+	// live intent: no lock preload, and roots resolve to latest.
+	// A missing snapshot falls back to the live index with a
+	// warning; a pre-P2 generation (no Channels) resolves live with
+	// no warning.
+	if !opts.ForceRefresh {
+		if err := applyLockedGeneration(paths, settings, opts, plan); err != nil {
+			return err
+		}
+	}
 	for _, spec := range settings.Enabled {
 		packageName, oldVersion, err := gversion.ParseStoredPackageVersion(spec)
 		if err != nil {
 			return err
+		}
+		if opts.ForceRefresh {
+			oldVersion = "latest"
 		}
 		preferredRepo := ""
 		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(packageName)]; exists {

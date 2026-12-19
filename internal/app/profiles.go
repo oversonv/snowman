@@ -384,7 +384,24 @@ func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan fu
 	for name, artifactID := range generation.Closure {
 		pkg, exists := db.Artifacts[artifactID]
 		if !exists {
-			return apperrors.New("invalid_database", "generation references a missing Store artifact: "+artifactID)
+			// LOCK-P1: rollback never re-resolves against the live
+			// index. Name the generation, the locked channels, and
+			// the missing artifact so the refusal is actionable
+			// (restore the artifact or roll to another generation).
+			locked := make([]string, 0, len(generation.Channels))
+			for _, ch := range generation.Channels {
+				short := ch.IndexIdentity
+				if len(short) > 12 {
+					short = short[:12]
+				}
+				locked = append(locked, ch.Name+"="+short)
+			}
+			detail := fmt.Sprintf("generation %s references a missing Store artifact %s for package %s", generation.ID, artifactID, name)
+			if len(locked) > 0 {
+				detail += fmt.Sprintf(" (locked channels: %s)", strings.Join(locked, ", "))
+			}
+			detail += "; rollback refuses to re-resolve against the live index"
+			return apperrors.New("invalid_database", detail)
 		}
 		plan.Resolved[pkgversion.NormalizePackageName(name)] = pkg
 	}

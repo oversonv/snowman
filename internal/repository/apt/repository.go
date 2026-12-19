@@ -897,8 +897,16 @@ func readCappedCacheFile(path string, maxBytes int64) ([]byte, error) {
 // without verification material, and any tampered cache, are misses (the
 // caller refetches and re-verifies over the network).
 func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (domain.RepositoryIndex, bool) {
+	index, _, ok := loadRepositoryIndexFromDiskCache(cacheDir, channel)
+	return index, ok
+}
+
+// loadRepositoryIndexFromDiskCache is LoadRepositoryIndexFromDiskCache
+// plus the per-arch decompressed Packages (identity feed order) for
+// the LOCK-P1 snapshot store.
+func loadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (domain.RepositoryIndex, []snapshotArchFile, bool) {
 	if cacheDir == "" {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	// Lane A (P1-4): the cache file is read through a hard size cap
 	// BEFORE decode (maxRepositoryCacheFileBytes). A bloated/tampered
@@ -907,114 +915,116 @@ func LoadRepositoryIndexFromDiskCache(cacheDir string, channel domain.Channel) (
 	// readCappedCacheFile), never silent truncation.
 	payload, err := readCappedCacheFile(repositoryDiskCachePath(cacheDir, channel), maxRepositoryCacheFileBytes)
 	if err != nil {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	var cached cachedRepositoryIndex
 	if err := json.Unmarshal(payload, &cached); err != nil {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	now := time.Now()
 	if cached.ChannelURL != channel.URL || cached.Keyring != ChannelKeyringPath(channel) || cached.FetchedAt.IsZero() || cached.FetchedAt.After(now.Add(10*time.Minute)) || now.Sub(cached.FetchedAt) > RepositoryCacheTTL {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
-	index, ok := verifyCachedIndex(channel, cached, now)
+	index, decoded, ok := verifyCachedIndex(channel, cached, now)
 	if !ok {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
-	return index, true
+	return index, decoded, true
 }
 
 // verifyCachedIndex re-verifies cached verification material against the
 // channel keyring and rebuilds the index from the hash-checked Packages
 // bytes. cached.Packages is deliberately ignored (and, PERF-05, never
 // decoded from the cache JSON in the first place).
-func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now time.Time) (domain.RepositoryIndex, bool) {
+func verifyCachedIndex(channel domain.Channel, cached cachedRepositoryIndex, now time.Time) (domain.RepositoryIndex, []snapshotArchFile, bool) {
 	channel = domain.DefaultChannel(channel)
 	if !validAPTToken(channel.Distribution) || !validAPTToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	if len(cached.SignedRelease) == 0 || len(cached.SignedRelease) > 8<<20 || len(cached.IndexFiles) == 0 || len(cached.IndexFiles) > 4 {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	ctx := context.Background()
 	var releaseRaw []byte
 	switch cached.ReleaseKind {
 	case "inrelease":
 		if err := VerifyAPTInReleaseSignature(ctx, cached.SignedRelease, channel); err != nil {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		extracted, err := extractClearsignedPayload(cached.SignedRelease)
 		if err != nil {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		releaseRaw = extracted
 	case "release":
 		if len(cached.ReleaseSignature) == 0 || len(cached.ReleaseSignature) > 1<<20 {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		if err := VerifyAPTReleaseSignature(ctx, cached.SignedRelease, cached.ReleaseSignature, channel); err != nil {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		releaseRaw = cached.SignedRelease
 	default:
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	release, err := ParseAPTRelease(string(releaseRaw))
 	if err != nil || ValidateReleaseFreshness(release, now) != nil {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	if len(release.Components) > 0 && !containsString(release.Components, channel.Component) {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	if len(release.Architectures) > 0 && !containsString(release.Architectures, channel.Architecture) {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	if validateReleaseSuite(release, channel.Distribution) != nil {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}, Debian: true}
 	identityHash := indexIdentityHasher()
+	var decodedFiles []snapshotArchFile
 	loadedNative := false
 	seenArch := map[string]bool{}
 	for _, file := range cached.IndexFiles {
 		if file.Architecture == "" || !domain.ValidDebianArchitecture(file.Architecture) || seenArch[file.Architecture] {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		seenArch[file.Architecture] = true
 		algo, digest, listed := release.releaseDigestFor(file.Path)
 		if !listed || int64(len(file.Data)) != digest.Size || int64(len(file.Data)) > maxAPTIndexCompressed {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		if digestHex(algo, file.Data) != digestValue(algo, digest) {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		switch file.Kind {
 		case "gz", "bz2", "plain", "xz", "zst":
 		default:
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		decoded, err := decompressAPTIndex(ctx, file.Data, file.Kind)
 		if err != nil {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		indexIdentityAdd(identityHash, file.Architecture, decoded)
+		decodedFiles = append(decodedFiles, snapshotArchFile{Arch: file.Architecture, Data: decoded})
 		entries, err := ParseAPTPackages(decoded)
 		if err != nil {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		if err := mergeAPTEntries(&result, entries, channel.Architecture); err != nil {
-			return domain.RepositoryIndex{}, false
+			return domain.RepositoryIndex{}, nil, false
 		}
 		if file.Architecture == channel.Architecture {
 			loadedNative = true
 		}
 	}
 	if !loadedNative {
-		return domain.RepositoryIndex{}, false
+		return domain.RepositoryIndex{}, nil, false
 	}
 	result.IndexIdentity = indexIdentitySum(identityHash)
 	BuildProvidesIndex(&result)
-	return result, true
+	return result, decodedFiles, true
 }
 
 // SaveRepositoryIndexToDiskCache persists a repository index to disk.
@@ -1105,7 +1115,15 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 		return LoadSnowpkgIndexWithOptions(ctx, channel, opts)
 	}
 	if opts.CacheDir != "" && !opts.ForceRefresh {
-		if index, ok := LoadRepositoryIndexFromDiskCache(opts.CacheDir, channel); ok {
+		if index, decoded, ok := loadRepositoryIndexFromDiskCache(opts.CacheDir, channel); ok {
+			// LOCK-P1: persist the index snapshot on cache hits too
+			// (gated like cache writes), so a disk-cached index still
+			// lands in the content-addressed snapshot store.
+			if !opts.DryRun {
+				if err := persistAPTIndexSnapshot(opts.CacheDir, index, decoded); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+				}
+			}
 			return index, nil
 		}
 	}
@@ -1126,6 +1144,14 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 		// claim in internal/config applies to the config layer only.
 		if err := saveVerifiedRepositoryIndexToDiskCache(opts.CacheDir, channel, index, material); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not save repository cache for %s: %v\n", channel.Name, err)
+		}
+		// LOCK-P1: persist the content-addressed index snapshot at
+		// load time (same gating), so every consulted index is
+		// available for locked resolution by identity.
+		if material != nil {
+			if err := persistAPTIndexSnapshot(opts.CacheDir, index, material.Decoded); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+			}
 		}
 	}
 	return index, nil

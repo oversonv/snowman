@@ -104,9 +104,15 @@ func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, op
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid snowpkg repository URL")
 	}
 	if opts.CacheDir != "" && !opts.ForceRefresh {
-		if index, hit, cacheErr := loadSnowpkgFromDiskCache(ctx, opts.CacheDir, channel); cacheErr != nil {
+		if index, raw, hit, cacheErr := loadSnowpkgFromDiskCache(ctx, opts.CacheDir, channel); cacheErr != nil {
 			return domain.RepositoryIndex{}, cacheErr
 		} else if hit {
+			// LOCK-P1: snapshot the verified cached raw bytes too.
+			if !opts.DryRun {
+				if err := persistSpkgIndexSnapshot(opts.CacheDir, index, raw); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+				}
+			}
 			return index, nil
 		}
 	}
@@ -131,6 +137,10 @@ func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, op
 		if err := saveSnowpkgToDiskCache(opts.CacheDir, channel, indexRaw, sigRaw); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not save repository cache for %s: %v\n", channel.Name, err)
 		}
+		// LOCK-P1: persist the content-addressed index snapshot.
+		if err := persistSpkgIndexSnapshot(opts.CacheDir, result, indexRaw); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+		}
 	}
 	return result, nil
 }
@@ -140,31 +150,31 @@ func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, op
 // over-cap, stale, or mismatched channel/keyring), and a
 // repository_signature error when a fresh entry's cached signature
 // fails re-verification.
-func loadSnowpkgFromDiskCache(ctx context.Context, cacheDir string, channel domain.Channel) (domain.RepositoryIndex, bool, error) {
+func loadSnowpkgFromDiskCache(ctx context.Context, cacheDir string, channel domain.Channel) (domain.RepositoryIndex, []byte, bool, error) {
 	payload, err := readCappedCacheFile(snowpkgDiskCachePath(cacheDir, channel), maxSnowpkgCacheFileBytes)
 	if err != nil {
-		return domain.RepositoryIndex{}, false, nil
+		return domain.RepositoryIndex{}, nil, false, nil
 	}
 	var cached cachedSnowpkgIndex
 	if err := json.Unmarshal(payload, &cached); err != nil {
-		return domain.RepositoryIndex{}, false, nil
+		return domain.RepositoryIndex{}, nil, false, nil
 	}
 	now := time.Now()
 	fetchedAt := time.Unix(cached.FetchedAtUnix, 0)
 	if cached.ChannelURL != channel.URL || cached.Keyring != ChannelKeyringPath(channel) || cached.FetchedAtUnix <= 0 || fetchedAt.After(now.Add(10*time.Minute)) || now.Sub(fetchedAt) > RepositoryCacheTTL {
-		return domain.RepositoryIndex{}, false, nil
+		return domain.RepositoryIndex{}, nil, false, nil
 	}
 	if len(cached.IndexBytes) == 0 || int64(len(cached.IndexBytes)) > maxSnowpkgIndexBytes || len(cached.SigBytes) == 0 || int64(len(cached.SigBytes)) > maxSnowpkgSigBytes {
-		return domain.RepositoryIndex{}, false, nil
+		return domain.RepositoryIndex{}, nil, false, nil
 	}
 	if err := VerifyAPTReleaseSignature(ctx, cached.IndexBytes, cached.SigBytes, channel); err != nil {
-		return domain.RepositoryIndex{}, false, apperrors.New("repository_signature", err.Error())
+		return domain.RepositoryIndex{}, nil, false, apperrors.New("repository_signature", err.Error())
 	}
 	index, parseErr := parseSnowpkgIndex(cached.IndexBytes)
 	if parseErr != nil {
-		return domain.RepositoryIndex{}, false, parseErr
+		return domain.RepositoryIndex{}, nil, false, parseErr
 	}
-	return index, true, nil
+	return index, cached.IndexBytes, true, nil
 }
 
 // saveSnowpkgToDiskCache persists verified raw index+signature bytes.

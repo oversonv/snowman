@@ -153,6 +153,9 @@ type verifiedIndexMaterial struct {
 	// Files are the compressed Packages index bytes as fetched, keyed by
 	// their Release-relative path.
 	Files []cachedIndexFile
+	// Decoded are the per-arch decompressed Packages bytes in identity
+	// feed order, for the LOCK-P1 snapshot store.
+	Decoded []snapshotArchFile
 }
 
 // LoadAPTIndex fetches, verifies, and parses an APT repository index.
@@ -269,6 +272,7 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 		fetched.Architecture = arch
 		material.Files = append(material.Files, fetched)
 		indexIdentityAdd(identityHash, arch, indexRaw)
+		material.Decoded = append(material.Decoded, snapshotArchFile{Arch: arch, Data: indexRaw})
 		loadedAny = true
 		if arch == channel.Architecture {
 			loadedNative = true
