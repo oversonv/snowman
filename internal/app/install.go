@@ -327,7 +327,9 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		})
 	}
 	if opts.DryRun {
-		return nil
+		// PROFILE-P3: dry-run reports destination collisions that the
+		// real commit would refuse (no writes by construction).
+		return validatePlanLinkCollisions(paths, db, plan, settings, newSettings)
 	}
 	if err := downloadPendingPackages(plan); err != nil {
 		return err

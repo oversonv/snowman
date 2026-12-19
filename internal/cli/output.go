@@ -513,6 +513,13 @@ func reportError(ctx context.Context, err error) int {
 		hint = "hint: the download may have been corrupted; try again"
 	case "invalid_json":
 		hint = "hint: try again in a few minutes"
+	case "binary_conflict":
+		// PROFILE-P3 package-vs-package destination collisions name
+		// both owners in the detail ("bin/x owned by a#p, b#v");
+		// foreign-file conflicts keep the bare-name detail, no hint.
+		if strings.Contains(appErr.Detail, " owned by ") {
+			hint = "hint: remove one of the conflicting packages from the profile, or fix the package that ships the same file"
+		}
 	case "invalid_config":
 		// PROFILE-P1 profile-gate refusals name the offending
 		// entries (and the profile file) in the detail; other

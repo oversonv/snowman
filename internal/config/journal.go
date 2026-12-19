@@ -215,7 +215,12 @@ func ManagedCommandTargetWithLegacy(paths platform.AppPaths, command, target str
 
 func BuildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings) ([]transaction.Link, error) {
 	oldPackages := store.PackagesForProfile(oldDB, oldSettings.ProfileName)
-	oldLinks, err := packageLinkMapFromPackages(paths, oldPackages, oldSettings)
+	// PROFILE-P3: the OLD map is computed leniently (first claimant
+	// wins, collisions ignored) so a commit that repairs a legacy
+	// colliding closure — e.g. removing one collider, allowed by
+	// validatePlanLinkCollisions' strict-shrink rule — can compute
+	// its link diff. The NEW map below stays strict.
+	oldLinks, err := packageLinkMapFromPackagesLenient(paths, oldPackages, oldSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -383,37 +388,115 @@ func PackageLinkMap(paths platform.AppPaths, db domain.Database, settings domain
 	return packageLinkMapFromPackages(paths, store.PackagesForProfile(db, settings.ProfileName), settings)
 }
 
+// LinkCollision is one destination path (a bin/<name> link — the only
+// shared destination payload files ever map to; store payloads are
+// namespaced per package under Store/<pkgDir>/payload) claimed by two
+// or more different packages in a profile closure.
+type LinkCollision struct {
+	Path       string   // "bin/<binaryName>"
+	BinaryName string   // base name of the destination
+	Packages   []string // owning name#version specs, sorted, deduplicated
+}
+
+// Detail renders the collision for an error detail string.
+func (c LinkCollision) Detail() string {
+	return c.Path + " owned by " + strings.Join(c.Packages, ", ")
+}
+
+// LinkCollisions computes destination-path collisions for a profile
+// closure using exactly the link-map computation the commit applies
+// (settings.Enabled ∩ installed closure, entrypoints under
+// payload/bin/). It is the single source of truth for PROFILE-P3
+// collision detection: PackageLinkMap builds its map from the same
+// walk and refuses the first collision found here. Directories are
+// never destinations (only entrypoint files become bin links), and a
+// package claiming a bin name twice internally is not a collision.
+func LinkCollisions(paths platform.AppPaths, db domain.Database, settings domain.Settings) ([]LinkCollision, error) {
+	_, collisions, err := linkMapFromPackages(paths, store.PackagesForProfile(db, settings.ProfileName), settings)
+	return collisions, err
+}
+
+// packageLinkMapFromPackagesLenient is the old-side variant used by
+// BuildLinkChanges: collisions in the pre-commit closure do not fail
+// the diff (first claimant wins, as linkMapFromPackages records).
+func packageLinkMapFromPackagesLenient(paths platform.AppPaths, packages map[string]domain.InstalledPackage, settings domain.Settings) (map[string]string, error) {
+	result, _, err := linkMapFromPackages(paths, packages, settings)
+	return result, err
+}
+
 func packageLinkMapFromPackages(paths platform.AppPaths, packages map[string]domain.InstalledPackage, settings domain.Settings) (map[string]string, error) {
+	result, collisions, err := linkMapFromPackages(paths, packages, settings)
+	if err != nil {
+		return nil, err
+	}
+	if len(collisions) > 0 {
+		return nil, apperrors.New("binary_conflict", collisions[0].Detail())
+	}
+	return result, nil
+}
+
+func linkMapFromPackages(paths platform.AppPaths, packages map[string]domain.InstalledPackage, settings domain.Settings) (map[string]string, []LinkCollision, error) {
 	result := map[string]string{}
+	owners := map[string]string{} // binaryName -> name#version of first claimant
+	collisionPackages := map[string]map[string]bool{}
 	for _, spec := range settings.Enabled {
 		name, version, err := pkgversion.ParseStoredPackageVersion(spec)
 		if err != nil {
-			return nil, apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)
+			return nil, nil, apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)
 		}
 		pkg, installed := packages[pkgversion.NormalizePackageName(name)]
 		if !installed || !pkgversion.Equal(pkg.Version, version) {
 			continue
 		}
+		owner := pkgversion.FormatPackageVersion(pkg.Name, pkg.Version)
 		for _, entry := range pkg.Entrypoints {
 			clean := filepath.ToSlash(entry)
 			if !strings.HasPrefix(clean, "payload/bin/") {
-				return nil, fmt.Errorf("invalid entrypoint in database: %s", entry)
+				return nil, nil, fmt.Errorf("invalid entrypoint in database: %s", entry)
 			}
 			binaryName := filepath.Base(clean)
 			target := filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean))
 			if settings.GenerationID != "" {
 				target, err = profilefiles.LauncherPath(paths.Profiles, settings.ProfileName, settings.GenerationID, binaryName)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			}
-			if previous, ok := result[binaryName]; ok && previous != target {
-				return nil, apperrors.New("binary_conflict", binaryName)
+			if previousOwner, claimed := owners[binaryName]; claimed {
+				if previousOwner != owner {
+					set := collisionPackages[binaryName]
+					if set == nil {
+						set = map[string]bool{previousOwner: true}
+						collisionPackages[binaryName] = set
+					}
+					set[owner] = true
+				}
+				// First claimant wins the map entry; a same-package
+				// duplicate claim is not a collision (PROFILE-P3).
+				continue
 			}
+			owners[binaryName] = owner
 			result[binaryName] = target
 		}
 	}
-	return result, nil
+	if len(collisionPackages) == 0 {
+		return result, nil, nil
+	}
+	collisions := make([]LinkCollision, 0, len(collisionPackages))
+	for binaryName, set := range collisionPackages {
+		ownersList := make([]string, 0, len(set))
+		for owner := range set {
+			ownersList = append(ownersList, owner)
+		}
+		sort.Strings(ownersList)
+		collisions = append(collisions, LinkCollision{
+			Path:       "bin/" + binaryName,
+			BinaryName: binaryName,
+			Packages:   ownersList,
+		})
+	}
+	sort.Slice(collisions, func(i, j int) bool { return collisions[i].BinaryName < collisions[j].BinaryName })
+	return result, collisions, nil
 }
 
 func managedCommandTarget(paths platform.AppPaths, command, target string) bool {

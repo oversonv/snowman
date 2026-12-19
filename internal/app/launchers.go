@@ -117,8 +117,19 @@ func profileLauncherChanges(paths platform.AppPaths, db domain.Database, setting
 	if settings.GenerationID == "" {
 		return nil, nil
 	}
+	// PROFILE-P3: two packages claiming the same bin/<name> would
+	// generate two launcher FileChanges for one path (silent
+	// last-wins). Refuse via the shared link-map collision
+	// computation instead; commitPackagePlan validates earlier, this
+	// guards the direct repair path (EnsureProfileLaunchers).
+	if collisions, collisionErr := config.LinkCollisions(paths, db, settings); collisionErr != nil {
+		return nil, collisionErr
+	} else if len(collisions) > 0 {
+		return nil, apperrors.New("binary_conflict", collisions[0].Detail())
+	}
 	packages := store.PackagesForProfile(db, settings.ProfileName)
 	libraries := packageRuntimeLibraries(paths, packages)
+	seenCommands := map[string]bool{}
 	changes := []transaction.FileChange{}
 	for _, spec := range settings.Enabled {
 		name, version, err := gversion.ParseStoredPackageVersion(spec)
@@ -135,6 +146,12 @@ func profileLauncherChanges(paths platform.AppPaths, db domain.Database, setting
 				return nil, fmt.Errorf("invalid entrypoint in database: %s", entry)
 			}
 			command := filepath.Base(clean)
+			// A package listing the same entrypoint twice is not a
+			// collision (PROFILE-P3): emit one launcher per command.
+			if seenCommands[command] {
+				continue
+			}
+			seenCommands[command] = true
 			path, err := ProfileLauncherPath(paths, settings.ProfileName, settings.GenerationID, command)
 			if err != nil {
 				return nil, err

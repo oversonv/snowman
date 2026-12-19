@@ -153,6 +153,11 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, dryR
 	if dryRun {
 		// Flags lane F3 preview: validation above already ran; the
 		// registry would change (the no-op case returned earlier).
+		// PROFILE-P3: also report destination collisions the real
+		// commit would refuse (freeze seals a generation too).
+		if err := validatePlanLinkCollisions(paths, db, plan, settings, settings); err != nil {
+			return "", false, err
+		}
 		return version, true, nil
 	}
 	if err := commitPackagePlan(paths, db, plan, settings, settings, active, active, false); err != nil {
@@ -579,7 +584,24 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	if onPlan != nil {
 		onPlan(result)
 	}
-	if opts.DryRun || len(jobs) == 0 {
+	if opts.DryRun {
+		// PROFILE-P3: dry-run reports destination collisions per job
+		// (store-only jobs validate against the unchanged closure,
+		// mirroring their Resolved=nil commit below).
+		for _, job := range jobs {
+			jobPlan := job.plan
+			if job.storeOnly {
+				planCopy := *job.plan
+				planCopy.Resolved = nil
+				jobPlan = &planCopy
+			}
+			if err := validatePlanLinkCollisions(paths, db, jobPlan, job.settings, job.newSettings); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(jobs) == 0 {
 		return nil
 	}
 
@@ -717,7 +739,9 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 		onPlan(PackageUpdatePlan{Changes: packagePlanChanges(paths, profileDB.Packages, plan), ResolvedCount: len(settings.Enabled)})
 	}
 	if opts.DryRun {
-		return nil
+		// PROFILE-P3: dry-run reports destination collisions that the
+		// real commit would refuse (no writes by construction).
+		return validatePlanLinkCollisions(paths, db, plan, settings, newSettings)
 	}
 	changes := packagePlanChanges(paths, profileDB.Packages, plan)
 	if plan.Resolved != nil {

@@ -879,7 +879,10 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		return err
 	}
 	if plan.Opts.DryRun {
-		return nil
+		// PROFILE-P3: dry-run must report destination collisions too
+		// (no writes by construction — validation runs on the
+		// prospective closure only).
+		return validatePlanLinkCollisions(paths, db, plan, oldSettings, newSettings)
 	}
 	if err := settingsformat.NormalizeSettings(&newSettings); err != nil {
 		return err
@@ -968,6 +971,12 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	}
 	if len(plan.Artifacts) == 0 && !profileChanged && !closureChanged && !metadataChanged && !frozenChanged && !loadedChanged && !activeChanged {
 		return nil
+	}
+	// PROFILE-P3 Phase A validation: refuse destination collisions in
+	// the resulting closure before extraction, journal, or any
+	// visible write (strict-shrink repair exception inside).
+	if err := validatePlanLinkCollisions(paths, db, plan, oldSettings, newSettings); err != nil {
+		return err
 	}
 	if err := platform.EnsureDirectory(paths.Store, 0o755); err != nil {
 		return apperrors.New("io_error", err.Error())

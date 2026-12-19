@@ -49,6 +49,23 @@ func TestReportErrorHints(t *testing.T) {
 	}
 }
 
+// TestReportErrorBinaryConflictHint (PROFILE-P3): package-vs-package
+// destination collisions (detail "bin/x owned by a#p, b#v") render the
+// remove/fix hint; bare-name foreign-file conflicts keep no hint.
+func TestReportErrorBinaryConflictHint(t *testing.T) {
+	code, stderr := captureReportError(t, appError("binary_conflict", "bin/tool owned by bar#1.0.0, foo#1.0.0"))
+	want := "error: A binary with this name is already owned by another file or package. (bin/tool owned by bar#1.0.0, foo#1.0.0)\n" +
+		"hint: remove one of the conflicting packages from the profile, or fix the package that ships the same file\n"
+	if stderr != want || code != 1 {
+		t.Fatalf("collision stderr = %q code=%d, want %q code=1", stderr, code, want)
+	}
+	code, stderr = captureReportError(t, appError("binary_conflict", "tool"))
+	want = "error: A binary with this name is already owned by another file or package. (tool)\n"
+	if stderr != want || code != 1 {
+		t.Fatalf("foreign-file stderr = %q code=%d, want %q code=1", stderr, code, want)
+	}
+}
+
 // TestReportErrorNoHint (A29): unsupported_platform and io_error get no
 // hint line, exit 1.
 func TestReportErrorNoHint(t *testing.T) {
