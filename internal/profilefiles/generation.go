@@ -164,10 +164,29 @@ func Digest(generation domain.ProfileGeneration) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// validateChannelSnapshot checks the PROFILE-P2 lock snapshot shape:
+// entries sorted by channel name (builder guarantees deterministic
+// order), each naming a channel. Absent snapshot (pre-P2 manifests)
+// is valid.
+func validateChannelSnapshot(channels []domain.ChannelSnapshot) error {
+	for i, ch := range channels {
+		if ch.Name == "" {
+			return apperrors.New("invalid_database", "profile generation channel snapshot entry is missing a channel name")
+		}
+		if i > 0 && (channels[i-1].Name > ch.Name || (channels[i-1].Name == ch.Name && channels[i-1].URL >= ch.URL)) {
+			return apperrors.New("invalid_database", "profile generation channel snapshot is not sorted by channel name")
+		}
+	}
+	return nil
+}
+
 // Encode validates and encodes a generation manifest.
 func Encode(generation domain.ProfileGeneration) ([]byte, error) {
 	if generation.SchemaVersion != SchemaVersion || !IDPattern.MatchString(generation.ID) || generation.Profile == "" || generation.CreatedAt.IsZero() {
 		return nil, apperrors.New("invalid_database", "profile generation metadata is incomplete")
+	}
+	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return nil, err
 	}
 	digest, err := Digest(generation)
 	if err != nil {
@@ -187,6 +206,9 @@ func ValidatePayload(raw []byte, profile, id string) error {
 	}
 	if generation.ID != id || generation.Profile != profile || generation.SchemaVersion != SchemaVersion || generation.CreatedAt.IsZero() || generation.Closure == nil {
 		return apperrors.New("invalid_database", "profile generation identity or schema is invalid")
+	}
+	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return err
 	}
 	digest, err := Digest(generation)
 	if err != nil {
@@ -233,6 +255,9 @@ func ReadManifest(path, profile, id string) (domain.ProfileGeneration, error) {
 func Validate(generation domain.ProfileGeneration, artifacts map[string]domain.InstalledPackage) error {
 	if generation.SchemaVersion != SchemaVersion || !IDPattern.MatchString(generation.ID) {
 		return apperrors.New("invalid_database", "profile generation schema or ID is invalid")
+	}
+	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return err
 	}
 	digest, err := Digest(generation)
 	if err != nil {

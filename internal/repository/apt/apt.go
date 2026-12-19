@@ -9,6 +9,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"io"
 	"net/url"
 	"os"
@@ -118,6 +119,23 @@ func validateReleaseSuite(release Release, distribution string) error {
 	}
 	return fmt.Errorf("APT Release Suite/Codename (%q/%q) does not match requested distribution %q", release.Suite, release.Codename, distribution)
 }
+
+// indexIdentityHasher accumulates a RepositoryIndex.IndexIdentity
+// (PROFILE-P2): SHA-256 over each architecture's decompressed
+// Packages bytes, in load order, each entry bound to its
+// architecture label so concatenation boundaries are unambiguous.
+// Fresh-load and disk-cache paths feed identical bytes in identical
+// order, yielding identical identity for the same index content.
+func indexIdentityHasher() hash.Hash { return sha256.New() }
+
+func indexIdentityAdd(h hash.Hash, arch string, decompressed []byte) {
+	_, _ = h.Write([]byte(arch))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(decompressed)
+	_, _ = h.Write([]byte{0})
+}
+
+func indexIdentitySum(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
 
 // verifiedIndexMaterial carries the signed Release material and the exact
 // Packages index bytes whose SHA256/Size entries appear in that signed
@@ -233,6 +251,7 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 		architectures = append(architectures, "all")
 	}
 	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}, Debian: true}
+	identityHash := indexIdentityHasher()
 	loadedAny := false
 	loadedNative := false
 	for _, arch := range architectures {
@@ -249,6 +268,7 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 		}
 		fetched.Architecture = arch
 		material.Files = append(material.Files, fetched)
+		indexIdentityAdd(identityHash, arch, indexRaw)
 		loadedAny = true
 		if arch == channel.Architecture {
 			loadedNative = true
@@ -267,6 +287,7 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 	if !loadedAny || !loadedNative {
 		return domain.RepositoryIndex{}, nil, apperrors.New("not_found", "APT Packages indexes for "+channel.Architecture)
 	}
+	result.IndexIdentity = indexIdentitySum(identityHash)
 	BuildProvidesIndex(&result)
 	return result, material, nil
 }

@@ -1156,19 +1156,37 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	} else if err := validateInstalledDependencies(profileDB); err != nil {
 		return err
 	}
+	// PROFILE-P2 two-phase activation. Everything above this point
+	// (downloads, extraction to stageRoot, validation, change-set
+	// computation) is Phase A: failures return before the journal
+	// is prepared, so the selector, links and profile file are
+	// untouched. The journal FileChanges below are applied by
+	// transaction.Apply in slice order, then Links. Ordering here
+	// makes activation single-point: [manifest, launchers...,
+	// pointer] — the new manifest and its (per-generation,
+	// unlinked) launcher scripts land invisibly first, the
+	// .generation pointer switch is the LAST file change, and bin
+	// links (which point at the new generation's launchers) apply
+	// immediately after. A failure/crash after the journal is
+	// prepared rolls back every element (pointer, profile TOML,
+	// DB, links, moves) via journal backups — see
+	// transaction.Recover; the reordering bounds the visible
+	// window to the journaled apply itself.
 	fileChanges := []transaction.FileChange{}
+	var manifestChange *transaction.FileChange
+	var pointerChange *transaction.FileChange
 	if plan.ActivateGeneration != "" {
 		newSettings.GenerationID = plan.ActivateGeneration
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = plan.ActivateGeneration
 		}
-		pointerChange, changeErr := config.GenerationPointerChange(paths, newSettings.ProfileName, plan.ActivateGeneration)
+		change, changeErr := config.GenerationPointerChange(paths, newSettings.ProfileName, plan.ActivateGeneration)
 		if changeErr != nil {
 			return changeErr
 		}
-		fileChanges = append(fileChanges, pointerChange)
+		pointerChange = &change
 	} else if newSettings.ProfileName != "" && (profileChanged || closureChanged || frozenChanged) {
-		generation, generationErr := profilefiles.NewGeneration(newSettings.Enabled, newDB.ProfileClosures[newSettings.ProfileName], newDB.ProfileFrozen[newSettings.ProfileName], newSettings.ProfileName)
+		generation, generationErr := profilefiles.NewGenerationWithSnapshot(newSettings.Enabled, newDB.ProfileClosures[newSettings.ProfileName], newDB.ProfileFrozen[newSettings.ProfileName], newSettings.ProfileName, channelSnapshotForPlan(plan, newSettings))
 		if generationErr != nil {
 			return generationErr
 		}
@@ -1176,21 +1194,28 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = generation.ID
 		}
-		manifestChange, changeErr := config.GenerationManifestChange(paths, generation)
+		mChange, changeErr := config.GenerationManifestChange(paths, generation)
 		if changeErr != nil {
 			return changeErr
 		}
-		pointerChange, changeErr := config.GenerationPointerChange(paths, newSettings.ProfileName, generation.ID)
+		manifestChange = &mChange
+		pChange, changeErr := config.GenerationPointerChange(paths, newSettings.ProfileName, generation.ID)
 		if changeErr != nil {
 			return changeErr
 		}
-		fileChanges = append(fileChanges, manifestChange, pointerChange)
+		pointerChange = &pChange
 	}
 	launcherChanges, launcherErr := profileLauncherChanges(paths, newDB, newSettings)
 	if launcherErr != nil {
 		return launcherErr
 	}
+	if manifestChange != nil {
+		fileChanges = append(fileChanges, *manifestChange)
+	}
 	fileChanges = append(fileChanges, launcherChanges...)
+	if pointerChange != nil {
+		fileChanges = append(fileChanges, *pointerChange)
+	}
 	links, err := config.BuildLinkChanges(paths, oldDB, newDB, oldActive, newActive)
 	if err != nil {
 		return err

@@ -203,7 +203,8 @@ func parseSnowpkgIndex(indexRaw []byte) (domain.RepositoryIndex, error) {
 	if index.Format != 2 {
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", fmt.Sprintf("unsupported snowpkg index format %d", index.Format))
 	}
-	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}}
+	indexSum := sha256.Sum256(indexRaw)
+	result := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{}, IndexIdentity: hex.EncodeToString(indexSum[:])}
 	loadedNative := false
 	hasMatching := false
 	for _, item := range index.Packages {
