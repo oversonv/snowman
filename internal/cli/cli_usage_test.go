@@ -197,7 +197,7 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.7.0" || metadata.Status != "release" || metadata.Data != "2026-12-16" {
+	if metadata.Name != "snowman" || metadata.Version != "1.8.0" || metadata.Status != "release" || metadata.Data != "2026-12-19" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	// QUAL-06 defense in depth: scripts/check-release-version.sh is the
@@ -212,7 +212,7 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.7.0\nstatus: release\ndata: 2026-12-16\n"
+	want := "name: snowman\nversion: 1.8.0\nstatus: release\ndata: 2026-12-19\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}
