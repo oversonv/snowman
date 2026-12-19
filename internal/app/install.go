@@ -146,7 +146,7 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		if err := store.EnsureProfileClosureStaged(paths, &db, settings, true, verified); err != nil {
 			return err
 		}
-	} else if err := store.EnsureProfileClosureWithMissingArtifactsWithCache(paths, &db, settings, true, verified); err != nil {
+	} else if err := store.EnsureProfileClosureForMutation(paths, &db, settings, true, verified); err != nil {
 		return err
 	}
 	profileDB := store.DatabaseForProfile(db, settings)

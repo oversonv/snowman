@@ -76,7 +76,7 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, dryR
 	if _, err := gateTargetProfile(settings, nil); err != nil {
 		return "", false, err
 	}
-	if err := store.EnsureProfileClosure(paths, &db, settings); err != nil {
+	if err := store.EnsureProfileClosureForMutation(paths, &db, settings, false, nil); err != nil {
 		return "", false, err
 	}
 	key := gversion.NormalizePackageName(name)
@@ -312,7 +312,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 		}
 	}
 	verified := map[string]error{}
-	if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
+	if err := store.EnsureProfileClosureForMutation(paths, &db, settings, false, verified); err != nil {
 		return err
 	}
 	if repo != "" {
@@ -455,7 +455,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 				return domain.Settings{}, err
 			}
 			dbCopy := db
-			if err := store.EnsureProfileClosureWithCache(paths, &dbCopy, profSettings, verified); err != nil {
+			if err := store.EnsureProfileClosureForMutation(paths, &dbCopy, profSettings, false, verified); err != nil {
 				return domain.Settings{}, err
 			}
 		}

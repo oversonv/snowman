@@ -415,8 +415,18 @@ func PackagesForProfile(db domain.Database, profile string) map[string]domain.In
 	return packages
 }
 
+// closureCheckOptions parameterizes ensureProfileClosure. The zero
+// value is the strict check.
+type closureCheckOptions struct {
+	allowMissing         bool // tolerate absent/corrupt artifacts (install repair)
+	verifyContent        bool // hash-verify artifacts vs Lstat-only (Light)
+	staged               bool // PROFILE-P1: enabled may differ from closure
+	allowUnsatisfiedDeps bool // mutation loads: tolerate unsatisfied deps
+	verified             map[string]error
+}
+
 func EnsureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings) error {
-	return ensureProfileClosure(paths, db, settings, false, true, nil)
+	return ensureProfileClosure(paths, db, settings, closureCheckOptions{verifyContent: true})
 }
 
 // EnsureProfileClosureWithCache is EnsureProfileClosure sharing one
@@ -425,7 +435,7 @@ func EnsureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 // hashed once is not re-hashed by a later pass. A nil cache preserves
 // the uncached behavior.
 func EnsureProfileClosureWithCache(paths platform.AppPaths, db *domain.Database, settings domain.Settings, verified map[string]error) error {
-	return ensureProfileClosure(paths, db, settings, false, true, verified)
+	return ensureProfileClosure(paths, db, settings, closureCheckOptions{verifyContent: true, verified: verified})
 }
 
 // EnsureProfileClosureLight performs every structural check of
@@ -435,20 +445,21 @@ func EnsureProfileClosureWithCache(paths platform.AppPaths, db *domain.Database,
 // file contents. A missing artifact directory yields the same
 // store_corrupt error the strict path produces for a missing artifact.
 // Suitable only for read-only/inspect callers; mutating paths must use
-// the strict EnsureProfileClosure.
+// EnsureProfileClosureForMutation (content-verifying, unsatisfied-dep
+// tolerant) or the strict EnsureProfileClosure.
 func EnsureProfileClosureLight(paths platform.AppPaths, db *domain.Database, settings domain.Settings) error {
-	return ensureProfileClosure(paths, db, settings, false, false, nil)
+	return ensureProfileClosure(paths, db, settings, closureCheckOptions{})
 }
 
 func EnsureProfileClosureWithMissingArtifacts(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool) error {
-	return ensureProfileClosure(paths, db, settings, allowMissing, true, nil)
+	return ensureProfileClosure(paths, db, settings, closureCheckOptions{allowMissing: allowMissing, verifyContent: true})
 }
 
 // EnsureProfileClosureWithMissingArtifactsWithCache is
 // EnsureProfileClosureWithMissingArtifacts sharing one invocation-wide
 // verification cache. A nil cache preserves the uncached behavior.
 func EnsureProfileClosureWithMissingArtifactsWithCache(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verified map[string]error) error {
-	return ensureProfileClosure(paths, db, settings, allowMissing, true, verified)
+	return ensureProfileClosure(paths, db, settings, closureCheckOptions{allowMissing: allowMissing, verifyContent: true, verified: verified})
 }
 
 // EnsureProfileClosureStaged is EnsureProfileClosure for the staged
@@ -463,11 +474,31 @@ func EnsureProfileClosureWithMissingArtifactsWithCache(paths platform.AppPaths, 
 // (env install/remove) compute the staged state themselves from the
 // raw enabled list and operate on the installed state instead.
 func EnsureProfileClosureStaged(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verified map[string]error) error {
-	return ensureProfileClosure(paths, db, settings, allowMissing, true, verified, true)
+	return ensureProfileClosure(paths, db, settings, closureCheckOptions{allowMissing: allowMissing, verifyContent: true, verified: verified, staged: true})
 }
 
-func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verifyContent bool, verified map[string]error, allowStaged ...bool) error {
-	staged := len(allowStaged) > 0 && allowStaged[0]
+// EnsureProfileClosureForMutation is the load-time closure check for
+// mutating operations (env install/remove/update, freeze): every
+// structural and artifact-integrity check of the strict variant runs,
+// but unsatisfied dependencies and unreachable-from-roots closure
+// members do not refuse. A profile committed under --no-deps
+// (requirer installed without its dependency, or orphans retained by
+// env remove --no-deps) must stay loadable so the user can heal it
+// (install the missing dependency) or remove the broken requirer;
+// dependency satisfaction of the RESULTING closure is still enforced
+// at commit time (full validation, or F2-scoped forgiveness for
+// --no-deps plans), and strict surfaces (doctor's Light check,
+// profiles use/delete, ValidateProfileGeneration) keep refusing.
+// Dependency cycles over satisfied edges are still detected.
+func EnsureProfileClosureForMutation(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verified map[string]error) error {
+	return ensureProfileClosure(paths, db, settings, closureCheckOptions{allowMissing: allowMissing, verifyContent: true, verified: verified, allowUnsatisfiedDeps: true})
+}
+
+func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings domain.Settings, opts closureCheckOptions) error {
+	allowMissing := opts.allowMissing
+	verifyContent := opts.verifyContent
+	verified := opts.verified
+	staged := opts.staged
 	if db == nil || settings.ProfileName == "" {
 		return apperrors.New("invalid_database", "profile identity is missing while validating its package closure")
 	}
@@ -624,6 +655,14 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 				}
 			}
 			if !satisfied {
+				if opts.allowUnsatisfiedDeps {
+					// Mutation load (see EnsureProfileClosureForMutation):
+					// an unsatisfied dependency may be pre-existing
+					// --no-deps breakage that this operation heals or
+					// removes; commit-time validation still governs
+					// the resulting closure.
+					continue
+				}
 				return apperrors.New("invalid_database", fmt.Sprintf("profile closure does not satisfy %s required by %s", dependency, pkg.Name))
 			}
 			if selectedKey != "" {
@@ -642,7 +681,7 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 			return err
 		}
 	}
-	if len(reachable) != len(packages) {
+	if !opts.allowUnsatisfiedDeps && len(reachable) != len(packages) {
 		return apperrors.New("invalid_database", "profile closure contains artifacts that are not reachable from enabled roots")
 	}
 	return nil
@@ -1100,10 +1139,40 @@ func verifyStoredDirectoryTree(root string, p domain.InstalledPackage, checked m
 	}); err != nil {
 		return err
 	}
+	// Maintainer scripts are a separately validated set (INT-01: extracted
+	// for transparency, never executed). Artifact inspection records only
+	// payload/* + package.toml + checksums.sha256 in Files (see
+	// inspectPackageZip/extractPackageZip in package.go), while extraction
+	// writes declared maintainer/<script> files to disk — so legacy DB
+	// records (and current ones) omit maintainer/* from Files even though
+	// the files exist. Account for them from p.MaintainerScripts (already
+	// cross-checked against the on-disk manifest in VerifyStoredPackage):
+	// the accounted set is Files ∪ declared maintainer files. Every
+	// declared script must be present as a regular file, every
+	// maintainer/* entry in Files must be declared, and the on-disk set
+	// must match the accounted set exactly — an extra/undeclared
+	// maintainer file (or any other unregistered file) still fails.
+	// Maintainer scripts carry no checksum record (checksums.sha256 is
+	// payload-only by construction), so content integrity is limited to
+	// presence, declared name, and regular-file type.
+	declaredMaintainer := map[string]bool{}
+	for _, script := range p.MaintainerScripts {
+		if !isKnownDebianMaintainerScript(script) {
+			return fmt.Errorf("invalid maintainer script record: %s", script)
+		}
+		name := "maintainer/" + script
+		if declaredMaintainer[name] {
+			return fmt.Errorf("duplicate maintainer script record: %s", script)
+		}
+		declaredMaintainer[name] = true
+	}
 	expectedFiles := map[string]bool{}
 	for _, name := range p.Files {
 		if !platform.SafeArchivePath(name) || expectedFiles[name] {
 			return fmt.Errorf("invalid or duplicate file record: %s", name)
+		}
+		if strings.HasPrefix(name, "maintainer/") && !declaredMaintainer[name] {
+			return fmt.Errorf("undeclared maintainer file record: %s", name)
 		}
 		expectedFiles[name] = true
 		if !actual[name] {
@@ -1113,11 +1182,28 @@ func verifyStoredDirectoryTree(root string, p domain.InstalledPackage, checked m
 			return fmt.Errorf("stored file is missing from checksum manifest: %s", name)
 		}
 	}
-	if len(actual) != len(expectedFiles) {
+	accounted := make(map[string]bool, len(expectedFiles)+len(declaredMaintainer))
+	for name := range expectedFiles {
+		accounted[name] = true
+	}
+	for name := range declaredMaintainer {
+		accounted[name] = true
+		if !actual[name] {
+			return fmt.Errorf("stored maintainer script is missing: %s", name)
+		}
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("stored maintainer script is not a regular file: %s", name)
+		}
+	}
+	if len(actual) != len(accounted) {
 		return fmt.Errorf("stored package file set does not match database")
 	}
 	for name := range actual {
-		if !expectedFiles[name] {
+		if !accounted[name] {
 			return fmt.Errorf("unregistered file in package store: %s", name)
 		}
 	}

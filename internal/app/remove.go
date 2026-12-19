@@ -66,7 +66,7 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 		if err := store.EnsureProfileClosureStaged(paths, &db, settings, false, verified); err != nil {
 			return err
 		}
-	} else if err := store.EnsureProfileClosureWithCache(paths, &db, settings, verified); err != nil {
+	} else if err := store.EnsureProfileClosureForMutation(paths, &db, settings, false, verified); err != nil {
 		return err
 	}
 	available := store.PackagesForProfile(db, settings.ProfileName)
