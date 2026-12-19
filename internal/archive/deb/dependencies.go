@@ -226,6 +226,7 @@ func parseDebDependencyAlternative(raw, architecture string) (string, string, bo
 	name := raw
 	constraint := ""
 	qualifier := ""
+	hasQualifier := false
 	if open := strings.Index(raw, "("); open >= 0 {
 		name = strings.TrimSpace(raw[:open])
 		rest := raw[open+1:]
@@ -235,6 +236,7 @@ func parseDebDependencyAlternative(raw, architecture string) (string, string, bo
 		}
 		after := strings.TrimSpace(rest[closeIdx+1:])
 		if strings.HasPrefix(after, ":") {
+			hasQualifier = true
 			qualifier = strings.TrimSpace(after[1:])
 			if strings.ContainsAny(qualifier, " \t\n\r") {
 				return "", "", false, fmt.Errorf("invalid Debian dependency %q", raw)
@@ -264,17 +266,21 @@ func parseDebDependencyAlternative(raw, architecture string) (string, string, bo
 	} else if strings.ContainsAny(raw, "()") {
 		return "", "", false, fmt.Errorf("invalid Debian dependency %q", raw)
 	}
+	// A colon in the name part (the segment before any "(") is a multi-arch
+	// qualifier. Epoch colons inside a parenthesized constraint such as
+	// (>= 1:4.1.1) never reach here: name stops at "(", so they stay version.
 	if colon := strings.Index(name, ":"); colon >= 0 {
-		if qualifier != "" {
+		if hasQualifier {
 			return "", "", false, fmt.Errorf("duplicate Debian architecture qualifier %q", raw)
 		}
+		hasQualifier = true
 		qualifier = name[colon+1:]
 		if strings.Contains(qualifier, ":") {
 			return "", "", false, fmt.Errorf("invalid Debian architecture qualifier %q", raw)
 		}
 		name = name[:colon]
 	}
-	if qualifier != "" || strings.Contains(raw, ":") {
+	if hasQualifier {
 		applies, err := archQualifierApplies(qualifier, architecture)
 		if err != nil {
 			return "", "", false, err

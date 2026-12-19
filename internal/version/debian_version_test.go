@@ -56,6 +56,79 @@ func TestDebianVersionComparatorMatchesDpkg(t *testing.T) {
 	}
 }
 
+// TestEpochVersionsEndToEnd pins DEP-EPOCH downstream support: epoch
+// parsing, epoch-dominant ordering, constraint satisfaction, the strict
+// user-spec gate, and exact install-spec lookup for versions such as
+// Termux openssl 1:4.1.1.
+func TestEpochVersionsEndToEnd(t *testing.T) {
+	if got := ParseDebian("1:4.1.1"); !got.Valid || got.Epoch != "1" || got.Upstream != "4.1.1" {
+		t.Errorf("ParseDebian(1:4.1.1) = %#v, want valid epoch 1 upstream 4.1.1", got)
+	}
+	for _, v := range []string{"a:1.0", ":1.0", "1:", "1.0:2"} {
+		if got := ParseDebian(v); got.Valid {
+			t.Errorf("ParseDebian(%q) valid, want invalid epoch", v)
+		}
+		if IsValid(v) {
+			t.Errorf("IsValid(%q) true, want false for invalid epoch", v)
+		}
+	}
+	if !IsValid("1:4.1.1") {
+		t.Error("IsValid(1:4.1.1) = false, want true (strict user-spec gate accepts epoch)")
+	}
+	order := []struct {
+		a, b string
+		want int
+	}{
+		{"1:1.0", "2.0", 1},
+		{"2:0.1", "1:9.9", 1},
+		{"1:4.1.1", "1:4.1.1", 0},
+		{"1:5.0", "1:4.1.1", 1},
+		{"4.1.1", "1:4.1.1", -1},
+		{"0:4.1.1", "1:4.1.1", -1},
+		{"1:4.1.1", "5.0", 1},
+	}
+	for _, tc := range order {
+		if got, err := CompareDebian(tc.a, tc.b); err != nil || got != tc.want {
+			t.Errorf("CompareDebian(%q,%q) = %d, %v; want %d", tc.a, tc.b, got, err, tc.want)
+		}
+		if got, err := Compare(tc.a, tc.b); err != nil || got != tc.want {
+			t.Errorf("Compare(%q,%q) = %d, %v; want %d", tc.a, tc.b, got, err, tc.want)
+		}
+	}
+	satisfies := []struct {
+		version, constraints string
+		want                 bool
+	}{
+		{"1:4.1.1", ">=1:4.1.1", true},
+		{"1:5.0", ">=1:4.1.1", true},
+		{"1:4.1.0", ">=1:4.1.1", false},
+		{"4.1.1", ">=1:4.1.1", false},
+		{"2:0.1", ">=1:4.1.1", true},
+		{"1:4.1.1", "==1:4.1.1", true},
+		{"1:4.1.1", "<1:5.0", true},
+		{"1:5.0", "<1:5.0", false},
+	}
+	for _, tc := range satisfies {
+		got, err := Satisfies(tc.version, tc.constraints)
+		if err != nil || got != tc.want {
+			t.Errorf("Satisfies(%q,%q) = %v, %v; want %v", tc.version, tc.constraints, got, err, tc.want)
+		}
+	}
+	// Exact install-spec parsing keeps the epoch version verbatim as the
+	// index-map key.
+	repo, name, ver, err := ParseRepoPackageSpec("termux#openssl#1:4.1.1")
+	if err != nil || repo != "termux" || name != "openssl" || ver != "1:4.1.1" {
+		t.Errorf("ParseRepoPackageSpec(termux#openssl#1:4.1.1) = %q,%q,%q,%v", repo, name, ver, err)
+	}
+	index := map[string]string{"1:4.1.1": "pool/openssl.deb"}
+	if index[ver] == "" {
+		t.Errorf("exact index lookup for epoch version %q missed", ver)
+	}
+	if _, _, _, err := ParseRepoPackageSpec("termux#openssl#a:4.1.1"); err == nil {
+		t.Error("ParseRepoPackageSpec with non-digit epoch accepted, want error")
+	}
+}
+
 // TestParseDebianDpkgAcceptance pins ParseDebian.Valid to dpkg's hard-error
 // boundary (dpkg 1.22 oracle, INT-11): forms dpkg only warns about must be
 // accepted for ordering; forms dpkg hard-errors on must stay invalid.

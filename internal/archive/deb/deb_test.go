@@ -640,6 +640,61 @@ func TestINT05Policy71Matrix(t *testing.T) {
 	}
 }
 
+// TestEpochColonNotArchQualifier pins the DEP-EPOCH bug: a Debian epoch
+// colon inside a parenthesized constraint (Termux libssh2: openssl
+// (>= 1:4.1.1)) is version, not a multi-arch qualifier, and must not enter
+// archQualifierApplies with an empty qualifier.
+func TestEpochColonNotArchQualifier(t *testing.T) {
+	hostArch := platform.DebianArchitecture()
+	foreignArch := "amd64"
+	if canonicalArchCPU(hostArch) == "amd64" {
+		foreignArch = "arm64"
+	}
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{name: "epoch constraint", in: "openssl (>= 1:4.1.1), zlib", want: []string{"openssl>=1:4.1.1", "zlib"}},
+		{name: "epoch no-space constraint", in: "openssl (>=1:4.1.1)", want: []string{"openssl>=1:4.1.1"}},
+		{name: "epoch exact", in: "openssl (= 1:4.1.1-1)", want: []string{"openssl==1:4.1.1-1"}},
+		{name: "epoch with trailing any qualifier", in: "openssl (>= 1:4.1.1):any", want: []string{"openssl>=1:4.1.1"}},
+		{name: "epoch with name any qualifier", in: "openssl:any (>= 1:4.1.1)", want: []string{"openssl>=1:4.1.1"}},
+		{name: "epoch with name native qualifier", in: "openssl:native (>= 1:4.1.1)", want: []string{"openssl>=1:4.1.1"}},
+		{name: "epoch with host-arch qualifier", in: "openssl:" + hostArch + " (>= 1:4.1.1)", want: []string{"openssl>=1:4.1.1"}},
+		{name: "epoch with foreign-arch qualifier dropped", in: "openssl:" + foreignArch + " (>= 1:4.1.1), zlib", want: []string{"zlib"}},
+		{name: "epoch with trailing foreign qualifier dropped", in: "openssl (>= 1:4.1.1):" + foreignArch + ", zlib", want: []string{"zlib"}},
+		{name: "qualifier without epoch still works", in: "libfoo:any, libbar:native", want: []string{"libfoo", "libbar"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseDependencies(tc.in)
+			if err != nil {
+				t.Fatalf("ParseDependencies(%q): %v", tc.in, err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ParseDependencies(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	for _, in := range []string{
+		"openssl (>= a:4.1.1)",       // non-digit epoch
+		"openssl (>= :4.1.1)",        // empty epoch
+		"openssl (>= 1:)",            // nothing after epoch colon
+		"openssl (>= 1.0:2)",         // non-digit epoch prefix
+		"openssl:",                   // empty name qualifier
+		"openssl (>= 1:4.1.1):",      // empty trailing qualifier
+		"openssl:any:amd64",          // double qualifier
+		"openssl:any (>= 1:2):amd64", // duplicate qualifier
+	} {
+		t.Run("reject "+in, func(t *testing.T) {
+			if _, err := ParseDependencies(in); err == nil {
+				t.Fatalf("ParseDependencies(%q) accepted, want error", in)
+			}
+		})
+	}
+}
+
 func TestINT05ArchPatternMatrix(t *testing.T) {
 	cases := []struct {
 		name    string
