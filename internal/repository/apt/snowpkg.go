@@ -25,9 +25,13 @@ type snowpkgIndex struct {
 }
 
 type snowpkgEntry struct {
-	Name              string   `json:"name"`
-	Version           string   `json:"version"`
-	Architecture      string   `json:"architecture"`
+	Name         string `json:"name"`
+	Version      string `json:"version"`
+	Architecture string `json:"architecture"`
+	// Platform is the optional GOOS ("android"/"linux") stamped by the
+	// repacker. Absent in legacy indexes (backcompat: treated as
+	// matching any runtime, as before platform filtering existed).
+	Platform          string   `json:"platform,omitempty"`
 	License           string   `json:"license"`
 	Filename          string   `json:"filename"`
 	SHA256            string   `json:"sha256"`
@@ -206,6 +210,28 @@ func saveSnowpkgToDiskCache(cacheDir string, channel domain.Channel, indexRaw, s
 // parseSnowpkgIndex validates format==2 before building any package
 // entries, then converts the verified index bytes to a RepositoryIndex.
 func parseSnowpkgIndex(indexRaw []byte) (domain.RepositoryIndex, error) {
+	return parseSnowpkgIndexFor(indexRaw, platform.GOOS, platform.GOARCH)
+}
+
+// snowpkgPlatformMatches reports whether an index entry's optional
+// platform (GOOS) matches the runtime: legacy entries without a
+// platform match any runtime (backcompat); entries stamped with a
+// different GOOS (e.g. an android build on linux/arm64) never match.
+func snowpkgPlatformMatches(entryPlatform, runtimeGOOS string) bool {
+	p := strings.ToLower(strings.TrimSpace(entryPlatform))
+	return p == "" || p == strings.ToLower(strings.TrimSpace(runtimeGOOS))
+}
+
+// parseSnowpkgIndexFor is parseSnowpkgIndex against an explicit
+// runtime (goos/goarch). This is the single selection choke point for
+// spkg entries: Find/Select/Latest all operate on the RepositoryIndex
+// built here, so platform filtering here covers every lookup path.
+// Filtering happens BEFORE duplicate detection, so entries for other
+// platforms (e.g. android/arm64 on a linux/arm64 host, both GOARCH
+// arm64) never collide with the runtime's own entry; conflicting
+// duplicates among selectable (arch+platform-matching) entries still
+// error, keyed by (normalizedName, version) within that set.
+func parseSnowpkgIndexFor(indexRaw []byte, goos, goarch string) (domain.RepositoryIndex, error) {
 	var index snowpkgIndex
 	if err := json.Unmarshal(indexRaw, &index); err != nil {
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid snowpkg index: "+err.Error())
@@ -218,11 +244,14 @@ func parseSnowpkgIndex(indexRaw []byte) (domain.RepositoryIndex, error) {
 	loadedNative := false
 	hasMatching := false
 	for _, item := range index.Packages {
-		if item.Architecture != "all" && item.Architecture != platform.GOARCH {
+		if item.Architecture != "all" && item.Architecture != goarch {
+			continue
+		}
+		if !snowpkgPlatformMatches(item.Platform, goos) {
 			continue
 		}
 		hasMatching = true
-		if item.Architecture == platform.GOARCH {
+		if item.Architecture == goarch {
 			loadedNative = true
 		}
 		key := versionpkg.NormalizePackageName(item.Name)
@@ -242,13 +271,14 @@ func parseSnowpkgIndex(indexRaw []byte) (domain.RepositoryIndex, error) {
 			Package:      item.Name,
 			Version:      item.Version,
 			Architecture: item.Architecture,
+			Platform:     strings.ToLower(strings.TrimSpace(item.Platform)),
 			Dependencies: strings.Join(item.Dependencies, ", "),
 			Format:       "spkg",
 		}
 	}
 	_ = loadedNative
 	if len(index.Packages) > 0 && !hasMatching {
-		return domain.RepositoryIndex{}, apperrors.New("unsupported_architecture", "snowpkg index has no "+platform.GOARCH+" packages")
+		return domain.RepositoryIndex{}, apperrors.New("unsupported_architecture", "snowpkg index has no "+goarch+" packages")
 	}
 	BuildProvidesIndex(&result)
 	return result, nil
