@@ -154,16 +154,15 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 	return report
 }
 
+// CollectStoreGC roots are the retained generation closures only
+// (Phase 3, finding #8): the database is a derived cache whose
+// ProfileClosures equal the current generations' closures in
+// consistent states, so generation roots cover every legitimate
+// reference — and stale/phantom DB records no longer keep artifacts
+// alive. The db parameter is retained for caller compatibility.
 func CollectStoreGC(paths platform.AppPaths, db domain.Database, dryRun bool) (StoreGCReport, error) {
+	_ = db
 	referenced := map[string]bool{}
-	for _, pkg := range db.Packages {
-		referenced[pkg.Dir] = true
-	}
-	for _, closure := range db.ProfileClosures {
-		for _, artifactID := range closure {
-			referenced[artifactID] = true
-		}
-	}
 	profiles, err := config.ListProfileFilenames(paths)
 	if err != nil && !os.IsNotExist(err) {
 		return StoreGCReport{}, apperrors.Wrap("io_error", "list profiles for Store garbage collection", err)

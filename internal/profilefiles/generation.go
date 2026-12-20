@@ -367,6 +367,35 @@ func listProfileFilenames(profilesDir string) ([]string, error) {
 	return filenames, nil
 }
 
+// ListAll returns every profile's retained generations keyed by profile
+// filename ("name.toml"), plus each profile's current generation ID
+// ("" when the profile has no generations). A missing profiles
+// directory yields empty maps (fresh install). Profiles are visited in
+// sorted filename order (map insertion is irrelevant to callers, but
+// error precedence is deterministic). Any broken profile surfaces as
+// an error, matching List.
+func ListAll(profilesDir string) (map[string][]domain.ProfileGeneration, map[string]string, error) {
+	generationsByProfile := map[string][]domain.ProfileGeneration{}
+	currentByProfile := map[string]string{}
+	profiles, err := listProfileFilenames(profilesDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return generationsByProfile, currentByProfile, nil
+		}
+		return nil, nil, apperrors.Wrap("io_error", "list profiles", err)
+	}
+	for _, profile := range profiles {
+		name := strings.TrimSuffix(profile, ".toml")
+		generations, current, err := List(profilesDir, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		generationsByProfile[profile] = generations
+		currentByProfile[profile] = current
+	}
+	return generationsByProfile, currentByProfile, nil
+}
+
 // ReferencedArtifactIDs returns the set of artifact IDs referenced by the
 // closure of any retained generation under profilesDir, including
 // generations that are not currently active. It lists each profile's

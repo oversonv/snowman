@@ -143,6 +143,14 @@ func TestCurrentSchemaLegacyPackagesPromotedAndPurged(t *testing.T) {
 	if got, ok := profilePkgs["demo"]; !ok || got.Version != "1.0.0" {
 		t.Fatalf("PackagesForProfile cannot see promoted record: %+v", profilePkgs)
 	}
+	// Phase 3: loads never write, so the legacy key survives on disk
+	// until the next commit/save purges it.
+	if _, present := savedTopLevelKeys(t, path)["legacy_packages"]; !present {
+		t.Fatal("load must not rewrite store.json (legacy key should remain until next save)")
+	}
+	if err := SaveDatabase(path, db); err != nil {
+		t.Fatalf("save after load: %v", err)
+	}
 	if _, present := savedTopLevelKeys(t, path)["legacy_packages"]; present {
 		t.Fatal("re-saved DB still carries legacy_packages")
 	}
@@ -412,6 +420,13 @@ func TestLegacyIdenticalCollisionDedupes(t *testing.T) {
 	}
 	if got, ok := db.Artifacts[active.Dir]; !ok || got.Version != "2.0.0" {
 		t.Fatalf("identical record lost: %+v ok=%v", got, ok)
+	}
+	// Phase 3: load does not write; the purge lands at the next save.
+	if _, present := savedTopLevelKeys(t, path)["legacy_packages"]; !present {
+		t.Fatal("load must not rewrite store.json (legacy key should remain until next save)")
+	}
+	if err := SaveDatabase(path, db); err != nil {
+		t.Fatalf("save after load: %v", err)
 	}
 	if _, present := savedTopLevelKeys(t, path)["legacy_packages"]; present {
 		t.Fatal("re-saved DB still carries legacy_packages")
