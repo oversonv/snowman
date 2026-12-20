@@ -245,3 +245,46 @@ func TestQualifiedRollbackToLegacyGenerationRequalifies(t *testing.T) {
 		t.Fatalf("entries after re-qualifying update = %#v, want fixture#pkgx#1.0.0", entries)
 	}
 }
+
+// M-1 regression: a staged channel-only declaration edit must NOT be
+// applied by an unrelated env install. The installed package stays
+// put (Source/Dir unchanged, absent from Changes), the file entry
+// remains staged, and the install succeeds even when the pinned
+// channel lacks the version entirely.
+func TestQualifiedStagedChannelEditInertOnUnrelatedInstall(t *testing.T) {
+	run := func(t *testing.T, secondHasPkgx bool) {
+		fix := newQualifiedFixture(t)
+		if _, err := fix.install(t, "fixture#pkgx#1.0.0"); err != nil {
+			t.Fatalf("install via fixture: %v", err)
+		}
+		before := fix.installed(t)["pkgx"]
+		path := fix.profilePath(t)
+		declWriteRaw(t, path, []string{"second#pkgx#1.0.0"})
+		if secondHasPkgx {
+			fix.repoB.set(t, map[string][]byte{"x1b": fix.debX1B})
+		} else {
+			// Pinned channel lacks pkgx entirely: previously this
+			// hard-failed the unrelated install with version_not_found.
+			fix.repoB.set(t, map[string][]byte{"b": fix.debB})
+		}
+
+		plan, err := fix.install(t, "fixture#pkgb#1.0.0")
+		if err != nil {
+			t.Fatalf("unrelated install with staged channel edit: %v", err)
+		}
+		for _, ch := range plan.Changes {
+			if ch.Package.Name == "pkgx" {
+				t.Fatalf("unrelated install changed pkgx: %+v", ch)
+			}
+		}
+		got := fix.installed(t)["pkgx"]
+		if got.Source != before.Source || got.Dir != before.Dir || got.Version != before.Version {
+			t.Fatalf("pkgx switched on unrelated install: before %+v after %+v", before, got)
+		}
+		if entries := declRawEntries(t, path); !reflect.DeepEqual(entries, []string{"second#pkgx#1.0.0", "fixture#pkgb#1.0.0"}) {
+			t.Fatalf("entries = %#v, want staged pkgx entry untouched plus qualified pkgb delta", entries)
+		}
+	}
+	t.Run("pinned channel has different artifact", func(t *testing.T) { run(t, true) })
+	t.Run("pinned channel lacks version", func(t *testing.T) { run(t, false) })
+}

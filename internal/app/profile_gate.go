@@ -60,6 +60,14 @@ type profileGateState struct {
 	// dependencies). env install/remove must retain them.
 	retained map[string]domain.InstalledPackage
 	staged   bool
+	// channelMismatched are matchedRoots (name+version installed)
+	// whose qualified entry channel differs from the installed
+	// package's Source: a staged channel-only declaration edit.
+	// env install/remove must operate on the installed state (the
+	// root still seeds/is retained from installed state) and
+	// surface the unapplied-changes notice; only profiles update
+	// applies the re-pin.
+	channelMismatched []string
 }
 
 func (s profileGateState) notice(settings domain.Settings) {
@@ -95,13 +103,16 @@ func gateTargetProfile(settings domain.Settings, installed map[string]domain.Ins
 			return profileGateState{}, gateErrorWithPath(settings, apperrors.New("invalid_config", "enabled entry must be name#version: "+entry))
 		}
 		state.rawCanonical = append(state.rawCanonical, canonical)
-		name, version, parseErr := gversion.ParseStoredPackageVersion(canonical)
+		entryChannel, name, version, qualified, parseErr := gversion.ParseStoredSpec(canonical)
 		if parseErr != nil {
 			return profileGateState{}, gateErrorWithPath(settings, apperrors.New("invalid_config", "enabled entry must be name#version: "+entry))
 		}
 		key := gversion.NormalizePackageName(name)
 		if pkg, ok := installed[key]; ok && gversion.Equal(pkg.Version, version) {
 			state.matchedRoots = append(state.matchedRoots, canonical)
+			if qualified && pkg.Source != "" && pkg.Source != entryChannel {
+				state.channelMismatched = append(state.channelMismatched, canonical)
+			}
 		} else {
 			state.manualAdditions = append(state.manualAdditions, canonical)
 		}
@@ -112,7 +123,7 @@ func gateTargetProfile(settings domain.Settings, installed map[string]domain.Ins
 			state.retained[key] = pkg
 		}
 	}
-	state.staged = len(state.manualAdditions) > 0 || len(state.retained) > 0
+	state.staged = len(state.manualAdditions) > 0 || len(state.retained) > 0 || len(state.channelMismatched) > 0
 	return state, nil
 }
 

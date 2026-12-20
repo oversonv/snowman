@@ -238,7 +238,7 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		// differs from the installed version, artifact unverified, an
 		// explicit pin/reinstall targets them, or the installed closure
 		// cannot be walked) keep the index-resolution path below.
-		if seedInstalledRootClosureQualified(paths, settings, plan, profileDB, rootName, rootVersion, targetChannel, verified) {
+		if seedInstalledRootClosure(paths, settings, plan, profileDB, rootName, rootVersion, verified) {
 			// Phase 2: the former F1/STRAY-D7948FF concretize-on-seed
 			// write-back (latest -> concrete via SetEnabledPackage) is
 			// DELETED. A stored "latest" is refused by the P1 gate on
@@ -375,14 +375,6 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 // with version_not_found once the root version leaves the rolling
 // index, bricking unrelated installs with an error naming the root.
 func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings, plan *PackagePlan, profileDB domain.Database, rootName, rootVersion string, verified map[string]error) bool {
-	return seedInstalledRootClosureQualified(paths, settings, plan, profileDB, rootName, rootVersion, "", verified)
-}
-
-// seedInstalledRootClosureQualified is seedInstalledRootClosure with a
-// channel constraint: a non-empty channel requires the installed root's
-// Source to equal it (a qualified entry installed from another channel
-// is not seed-eligible; resolution goes through that channel's index).
-func seedInstalledRootClosureQualified(paths platform.AppPaths, settings domain.Settings, plan *PackagePlan, profileDB domain.Database, rootName, rootVersion, channel string, verified map[string]error) bool {
 	if plan == nil || plan.Resolved == nil {
 		return false
 	}
@@ -394,9 +386,15 @@ func seedInstalledRootClosureQualified(paths platform.AppPaths, settings domain.
 	if !exists || !(gversion.Equal(root.Version, rootVersion) || strings.EqualFold(rootVersion, "latest")) {
 		return false
 	}
-	if channel != "" && root.Source != channel {
-		return false
-	}
+	// Channel mismatch vs a qualified entry deliberately does NOT
+	// block seeding: env install operates on installed state, so a
+	// staged channel-only declaration edit must stay inert here
+	// (only profiles update applies it, and only an explicitly
+	// requested root may source-switch — requested roots are already
+	// resolved with the request's channel above and are additionally
+	// barred by the ExplicitRoots guard). Taking the index path on
+	// mismatch would eagerly apply the staged edit or brick the
+	// unrelated install with version_not_found.
 	if pin, pinned := plan.ExplicitPins[key]; pinned && !gversion.Equal(pin.Version, root.Version) {
 		return false
 	}
