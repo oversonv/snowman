@@ -135,6 +135,10 @@ type RepositoryVersion struct {
 	Package      string `json:"package,omitempty"`
 	Version      string `json:"version,omitempty"`
 	Architecture string `json:"architecture,omitempty"`
+	// Platform is the GOOS ("android"/"linux") for spkg entries that
+	// carry one; empty for APT entries and legacy spkg index entries
+	// without a platform field.
+	Platform     string `json:"platform,omitempty"`
 	Dependencies string `json:"dependencies,omitempty"`
 	Conflicts    string `json:"conflicts,omitempty"`
 	Description  string `json:"description,omitempty"`
