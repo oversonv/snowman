@@ -52,6 +52,12 @@ func InstallProfile(paths platform.AppPaths, name string) error {
 	if err != nil {
 		return err
 	}
+	// DERIVED-DB M-1: seal the current global freeze registry like
+	// every other post-change generation.
+	generation, err = profilefiles.WithFrozenGlobal(generation, newDB.FrozenPackages)
+	if err != nil {
+		return err
+	}
 	profileChange, err := transaction.CaptureFileChange(path, []byte(settingsformat.EncodeProfileTOML(nil)), 0o644, false)
 	if err != nil {
 		return err

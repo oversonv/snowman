@@ -156,6 +156,73 @@ func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	}
 }
 
+// DERIVED-DB M-1 multi-profile freeze semantics across cache
+// deletion: (1) global-only pin (freeze demo from default, where
+// demo is absent) survives rebuild; (2) after demo also gets a
+// per-profile pin in work, a total unfreeze via default followed by
+// cache deletion does NOT resurrect demo anywhere; (3) work's own
+// pin (other) survives the rebuild throughout.
+func TestDerivedDBFrozenGlobalMultiProfile(t *testing.T) {
+	demo := makeTestPackage(t, "demo", "1.0.0", nil, []byte("#!/bin/sh\necho demo\n"))
+	other := makeTestPackage(t, "other", "2.0.0", nil, []byte("#!/bin/sh\necho other\n"))
+	server := newTestRepository(t, map[string][]byte{"demo": demo, "other": other})
+	defer server.Close()
+	paths := sandboxPaths(t)
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.InstallProfile(paths, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"main#demo#1.0.0", "main#other#2.0.0"}, "work", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	rebuild := func() map[string]bool {
+		t.Helper()
+		if err := os.Remove(paths.Database); err != nil {
+			t.Fatal(err)
+		}
+		db, err := store.LoadDatabaseWithOptions(paths.Database, true)
+		if err != nil {
+			t.Fatalf("rebuild load: %v", err)
+		}
+		return map[string]bool{
+			"default demo":  store.IsPackageFrozen(db, "default.toml", "demo", "1.0.0"),
+			"work demo":     store.IsPackageFrozen(db, "work.toml", "demo", "1.0.0"),
+			"work other":    store.IsPackageFrozen(db, "work.toml", "other", "2.0.0"),
+			"default other": store.IsPackageFrozen(db, "default.toml", "other", "2.0.0"),
+		}
+	}
+
+	// (1) Global-only pin: freeze demo from default (demo absent there).
+	if err := app.SetFreezeForProfile(paths, "demo#1.0.0", "default", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SetFreezeForProfile(paths, "other#2.0.0", "work", true); err != nil {
+		t.Fatal(err)
+	}
+	state := rebuild()
+	if !state["default demo"] || !state["work other"] {
+		t.Fatalf("pins lost on rebuild after global+profile freeze: %#v", state)
+	}
+
+	// Give demo a per-profile pin in work too (its generation now
+	// carries demo in Frozen), then totally unfreeze demo via default.
+	if err := app.SetFreezeForProfile(paths, "demo#1.0.0", "work", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SetFreezeForProfile(paths, "demo#1.0.0", "default", false); err != nil {
+		t.Fatal(err)
+	}
+	state = rebuild()
+	if state["default demo"] || state["work demo"] {
+		t.Fatalf("unfrozen demo resurrected after cache deletion: %#v", state)
+	}
+	if !state["work other"] {
+		t.Fatalf("other pin lost after demo unfreeze+rebuild: %#v", state)
+	}
+}
+
 func reflectDeepEqualClosures(a, b map[string]map[string]string) bool {
 	if len(a) != len(b) {
 		return false

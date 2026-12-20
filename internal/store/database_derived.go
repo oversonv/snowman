@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -18,11 +19,12 @@ import (
 // Derived-database support (Phase 3, findings #4/#8): store.json is a
 // cache, not the source of truth. The source of truth is the sealed
 // generation manifests (per profile: Enabled, Closure name->Dir,
-// Frozen, Channels snapshot) plus the artifact directories on disk
-// (package.toml + checksums.sha256 + payload tree). This file
-// reconstructs the Database view from those sources when the cache is
-// missing or corrupt, and supplements a valid cache with any
-// generation-referenced pieces it lacks.
+// Frozen, FrozenGlobal registry snapshot, Channels snapshot) plus the
+// artifact directories on disk (package.toml + checksums.sha256 +
+// payload tree). This file reconstructs the Database view from those
+// sources when the cache is missing or corrupt, and reconciles a
+// valid cache against current generations (manifest-wins closures;
+// frozen filtered by the newest sealed global snapshot).
 //
 // Fields a rebuild cannot recover (not recorded in manifests or
 // package.toml): InstalledPackage.Source (resolution preference
@@ -158,6 +160,28 @@ type derivedView struct {
 	referenced map[string]string // dir -> closure name (first seen)
 	// sorted profile filenames for deterministic union order.
 	profiles []string
+	// globalFrozen is the newest sealed global freeze registry
+	// snapshot among current generations (DERIVED-DB M-1), selected
+	// by (CreatedAt, profile, ID) maximum for determinism. Valid
+	// only when hasGlobalSnapshot; absent everywhere (legacy cohort)
+	// derivation falls back to the union of per-profile Frozen pins.
+	globalFrozen      map[string]string
+	hasGlobalSnapshot bool
+}
+
+// filterFrozenByGlobal drops per-profile pins that a later sealed
+// global registry no longer carries (total unfreeze performed from
+// another profile reseals only that profile's generation; without
+// this filter the pin would resurrect from this profile's older
+// generation on rebuild).
+func filterFrozenByGlobal(frozen, global map[string]string) map[string]string {
+	filtered := map[string]string{}
+	for name, pinned := range frozen {
+		if current, ok := global[versionpkg.NormalizePackageName(name)]; ok && versionpkg.Equal(current, pinned) {
+			filtered[name] = pinned
+		}
+	}
+	return filtered
 }
 
 // generationDerivedView scans retained generation manifests. A missing
@@ -176,6 +200,8 @@ func generationDerivedView(profilesDir string) (derivedView, error) {
 		return view, nil
 	}
 	view.present = true
+	var bestSnapshotTime time.Time
+	var bestSnapshotProfile, bestSnapshotID string
 	for profile, generations := range generationsByProfile {
 		view.profiles = append(view.profiles, profile)
 		for _, generation := range generations {
@@ -191,6 +217,28 @@ func generationDerivedView(profilesDir string) (derivedView, error) {
 					frozen = map[string]string{}
 				}
 				view.frozen[profile] = frozen
+				// DERIVED-DB M-1: track the newest sealed global
+				// registry snapshot among CURRENT generations.
+				// Snapshots are cumulative registry states sealed
+				// at commit time, so the newest one is the exact
+				// registry as of the last freeze-affecting commit
+				// (or any later commit, which reseals it verbatim).
+				if generation.FrozenGlobal != nil {
+					newer := generation.CreatedAt.After(bestSnapshotTime) ||
+						(generation.CreatedAt.Equal(bestSnapshotTime) &&
+							(profile > bestSnapshotProfile ||
+								(profile == bestSnapshotProfile && generation.ID > bestSnapshotID)))
+					if !view.hasGlobalSnapshot || newer {
+						view.hasGlobalSnapshot = true
+						view.globalFrozen = cloneStringMap(*generation.FrozenGlobal)
+						if view.globalFrozen == nil {
+							view.globalFrozen = map[string]string{}
+						}
+						bestSnapshotTime = generation.CreatedAt
+						bestSnapshotProfile = profile
+						bestSnapshotID = generation.ID
+					}
+				}
 			}
 		}
 	}
@@ -198,9 +246,15 @@ func generationDerivedView(profilesDir string) (derivedView, error) {
 	return view, nil
 }
 
-// supplementFromGenerations fills cache gaps from generation manifests:
-// profiles whose closure/frozen the cache lacks entirely get the
-// current generation's values, and generation-referenced artifacts
+// supplementFromGenerations reconciles a valid cache against the
+// generation manifests (DERIVED-DB should-fix #2, manifest-wins):
+// ProfileClosures always come from the current generation when one
+// exists, so a present-but-stale cache closure can no longer mask
+// the sealed state. ProfileFrozen likewise comes from the current
+// generation filtered by the newest sealed global registry when a
+// global snapshot exists; in the legacy cohort (no snapshots) a
+// cache frozen entry wins when present and is filled from the
+// generation only when absent. Generation-referenced artifacts
 // missing from the cache are reconstructed from disk when possible.
 // Failures to inspect a missing artifact are skipped — the strict
 // closure paths still report the missing/corrupt artifact exactly as
@@ -220,13 +274,13 @@ func supplementFromGenerations(db *domain.Database, storePath string, view deriv
 		db.Artifacts = map[string]domain.InstalledPackage{}
 	}
 	for _, profile := range view.profiles {
-		if _, ok := db.ProfileClosures[profile]; !ok {
-			if closure, has := view.closures[profile]; has {
-				db.ProfileClosures[profile] = cloneStringMap(closure)
-			}
+		if closure, has := view.closures[profile]; has {
+			db.ProfileClosures[profile] = cloneStringMap(closure)
 		}
-		if _, ok := db.ProfileFrozen[profile]; !ok {
-			if frozen, has := view.frozen[profile]; has {
+		if frozen, has := view.frozen[profile]; has {
+			if view.hasGlobalSnapshot {
+				db.ProfileFrozen[profile] = filterFrozenByGlobal(frozen, view.globalFrozen)
+			} else if _, ok := db.ProfileFrozen[profile]; !ok {
 				db.ProfileFrozen[profile] = cloneStringMap(frozen)
 			}
 		}
@@ -250,8 +304,11 @@ func supplementFromGenerations(db *domain.Database, storePath string, view deriv
 
 // rebuildDatabaseFromGenerations builds a Database view from scratch:
 // current-generation closures/frozen per profile, the global frozen
-// registry as the union of current generations' frozen pins (sorted
-// profile order, first pin wins on conflict), and artifacts
+// registry from the newest sealed snapshot when one exists
+// (DERIVED-DB M-1; per-profile pins filtered against it so total
+// unfreezes from another profile cannot resurrect), else the legacy
+// union of current generations' frozen pins (sorted profile order,
+// first pin wins on conflict), and artifacts
 // reconstructed from every generation-referenced Dir plus a scan of
 // the store directory. A generation-referenced Dir that cannot be
 // inspected is fatal (store_corrupt): the cache that might have
@@ -261,17 +318,29 @@ func supplementFromGenerations(db *domain.Database, storePath string, view deriv
 // garbage-collection fodder, never part of the database view today).
 func rebuildDatabaseFromGenerations(storePath, profilesDir string, view derivedView) (domain.Database, error) {
 	db := EmptyDatabase()
+	if view.hasGlobalSnapshot {
+		db.FrozenPackages = cloneStringMap(view.globalFrozen)
+		if db.FrozenPackages == nil {
+			db.FrozenPackages = map[string]string{}
+		}
+	}
 	for _, profile := range view.profiles {
 		if closure, ok := view.closures[profile]; ok {
 			db.ProfileClosures[profile] = cloneStringMap(closure)
 		}
 		if frozen, ok := view.frozen[profile]; ok {
-			db.ProfileFrozen[profile] = cloneStringMap(frozen)
+			if view.hasGlobalSnapshot {
+				db.ProfileFrozen[profile] = filterFrozenByGlobal(frozen, view.globalFrozen)
+			} else {
+				db.ProfileFrozen[profile] = cloneStringMap(frozen)
+			}
 		}
-		for name, version := range view.frozen[profile] {
-			key := versionpkg.NormalizePackageName(name)
-			if _, exists := db.FrozenPackages[key]; !exists {
-				db.FrozenPackages[key] = version
+		if !view.hasGlobalSnapshot {
+			for name, version := range view.frozen[profile] {
+				key := versionpkg.NormalizePackageName(name)
+				if _, exists := db.FrozenPackages[key]; !exists {
+					db.FrozenPackages[key] = version
+				}
 			}
 		}
 	}

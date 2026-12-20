@@ -180,12 +180,32 @@ func validateChannelSnapshot(channels []domain.ChannelSnapshot) error {
 	return nil
 }
 
+// validateFrozenGlobal checks the sealed global freeze registry
+// snapshot shape (DERIVED-DB M-1). Absent (nil, pre-change manifests)
+// is valid. Entries are NOT checked against this profile's closure:
+// global pins legitimately name packages absent from the sealing
+// profile.
+func validateFrozenGlobal(frozenGlobal *map[string]string) error {
+	if frozenGlobal == nil {
+		return nil
+	}
+	for name, pinned := range *frozenGlobal {
+		if name == "" || !version.IsValid(pinned) {
+			return apperrors.New("invalid_database", "profile generation contains an invalid global frozen package")
+		}
+	}
+	return nil
+}
+
 // Encode validates and encodes a generation manifest.
 func Encode(generation domain.ProfileGeneration) ([]byte, error) {
 	if generation.SchemaVersion != SchemaVersion || !IDPattern.MatchString(generation.ID) || generation.Profile == "" || generation.CreatedAt.IsZero() {
 		return nil, apperrors.New("invalid_database", "profile generation metadata is incomplete")
 	}
 	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return nil, err
+	}
+	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return nil, err
 	}
 	digest, err := Digest(generation)
@@ -208,6 +228,9 @@ func ValidatePayload(raw []byte, profile, id string) error {
 		return apperrors.New("invalid_database", "profile generation identity or schema is invalid")
 	}
 	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return err
+	}
+	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return err
 	}
 	digest, err := Digest(generation)
@@ -257,6 +280,9 @@ func Validate(generation domain.ProfileGeneration, artifacts map[string]domain.I
 		return apperrors.New("invalid_database", "profile generation schema or ID is invalid")
 	}
 	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return err
+	}
+	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return err
 	}
 	digest, err := Digest(generation)

@@ -30,6 +30,25 @@ func NewGenerationWithSnapshot(enabled []string, closure, frozen map[string]stri
 	return generation, nil
 }
 
+// WithFrozenGlobal seals the store-wide freeze registry snapshot
+// into generation (DERIVED-DB M-1) and re-digests. The registry is
+// copied; a nil registry seals an explicitly empty snapshot (total
+// unfreeze), which derivation must distinguish from legacy manifests
+// that carry no snapshot at all.
+func WithFrozenGlobal(generation domain.ProfileGeneration, frozenGlobal map[string]string) (domain.ProfileGeneration, error) {
+	snapshot := map[string]string{}
+	for name, version := range frozenGlobal {
+		snapshot[name] = version
+	}
+	generation.FrozenGlobal = &snapshot
+	digest, err := Digest(generation)
+	if err != nil {
+		return domain.ProfileGeneration{}, err
+	}
+	generation.Digest = digest
+	return generation, nil
+}
+
 // NewGeneration builds a frozen profile generation snapshot for profile
 // (a profile filename such as "default.toml"), copying enabled, closure
 // and frozen.
