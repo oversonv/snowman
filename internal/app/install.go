@@ -180,13 +180,19 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		if !ok || !gversion.IsValid(root.Version) {
 			return apperrors.New("invalid_version", "resolver did not produce a concrete package version for "+request.Name)
 		}
-		if err := config.SetEnabledPackage(&newSettings, request.Name, root.Version); err != nil {
+		deltaChannel := root.Source
+		if deltaChannel == "" {
+			deltaChannel = request.ResolvedRepo
+		}
+		if err := config.SetEnabledPackageQualified(&newSettings, request.Name, root.Version, deltaChannel); err != nil {
 			return err
 		}
 		// Phase 2 named delta: this explicit request is the only
-		// declaration edit the commit may write (concrete resolved
-		// version, applied in place to the raw file entries).
-		plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: request.Name, Version: root.Version})
+		// declaration edit the commit may write. Qualified form seals
+		// the channel actually resolved from; upsert is by normalized
+		// name, so an existing legacy entry for the same package is
+		// replaced in place by the qualified form.
+		plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: request.Name, Version: root.Version, Channel: deltaChannel})
 	}
 	// PROFILE-P1 staged semantics: the seed/resolve loop below walks
 	// only roots that are enabled AND installed at the same version
@@ -215,7 +221,7 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		}
 	}
 	for _, target := range seedTargets {
-		rootName, rootVersion, parseErr := gversion.ParseStoredPackageVersion(target)
+		targetChannel, rootName, rootVersion, targetQualified, parseErr := gversion.ParseStoredSpec(target)
 		if parseErr != nil {
 			return parseErr
 		}
@@ -232,7 +238,7 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		// differs from the installed version, artifact unverified, an
 		// explicit pin/reinstall targets them, or the installed closure
 		// cannot be walked) keep the index-resolution path below.
-		if seedInstalledRootClosure(paths, settings, plan, profileDB, rootName, rootVersion, verified) {
+		if seedInstalledRootClosureQualified(paths, settings, plan, profileDB, rootName, rootVersion, targetChannel, verified) {
 			// Phase 2: the former F1/STRAY-D7948FF concretize-on-seed
 			// write-back (latest -> concrete via SetEnabledPackage) is
 			// DELETED. A stored "latest" is refused by the P1 gate on
@@ -244,7 +250,12 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 			continue
 		}
 		preferredRepo := ""
-		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(rootName)]; exists {
+		if targetQualified {
+			// Qualified entries constrain resolution to their channel
+			// (a source mismatch is an intended source switch via the
+			// index path, surfacing as a Replace/update in Changes).
+			preferredRepo = targetChannel
+		} else if installed, exists := profileDB.Packages[gversion.NormalizePackageName(rootName)]; exists {
 			preferredRepo = installed.Source
 		}
 		rootRepo, _, selectedVersion, _, selectErr := repositoryLoader.FindVersionCached(opts.context(), settings, rootName, rootVersion, preferredRepo, opts.cacheOptions(), plan.Indexes)
@@ -364,6 +375,14 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 // with version_not_found once the root version leaves the rolling
 // index, bricking unrelated installs with an error naming the root.
 func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings, plan *PackagePlan, profileDB domain.Database, rootName, rootVersion string, verified map[string]error) bool {
+	return seedInstalledRootClosureQualified(paths, settings, plan, profileDB, rootName, rootVersion, "", verified)
+}
+
+// seedInstalledRootClosureQualified is seedInstalledRootClosure with a
+// channel constraint: a non-empty channel requires the installed root's
+// Source to equal it (a qualified entry installed from another channel
+// is not seed-eligible; resolution goes through that channel's index).
+func seedInstalledRootClosureQualified(paths platform.AppPaths, settings domain.Settings, plan *PackagePlan, profileDB domain.Database, rootName, rootVersion, channel string, verified map[string]error) bool {
 	if plan == nil || plan.Resolved == nil {
 		return false
 	}
@@ -373,6 +392,9 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 	}
 	root, exists := profileDB.Packages[key]
 	if !exists || !(gversion.Equal(root.Version, rootVersion) || strings.EqualFold(rootVersion, "latest")) {
+		return false
+	}
+	if channel != "" && root.Source != channel {
 		return false
 	}
 	if pin, pinned := plan.ExplicitPins[key]; pinned && !gversion.Equal(pin.Version, root.Version) {

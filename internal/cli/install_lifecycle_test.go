@@ -156,7 +156,7 @@ func TestEnvInstallAndRemoveAcceptMultiplePackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !store.SameStrings(settings.Enabled, []string{"eza#0.20.0", "figlet#2.2.5-3"}) {
+	if !store.SameStrings(settings.Enabled, []string{"main#eza#0.20.0", "main#figlet#2.2.5-3"}) {
 		t.Fatalf("multi-package install did not enable both roots: %#v", settings.Enabled)
 	}
 	if code := runCLI(context.Background(), []string{"env", "remove", "figlet#latest", "eza#latest"}); code != 0 {
@@ -198,7 +198,7 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current.Enabled) != 1 || current.Enabled[0] != "python#3.15.2" {
+	if len(current.Enabled) != 1 || current.Enabled[0] != "fixture#python#3.15.2" {
 		t.Fatalf("expected only new Python version to be enabled, got %#v", current.Enabled)
 	}
 	db, err := store.LoadDatabase(paths.Database)
@@ -253,7 +253,7 @@ func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want && (len(got.Enabled) != 1 || got.Enabled[0] != "neofetch#1.0.0") {
+		if want && (len(got.Enabled) != 1 || got.Enabled[0] != "main#neofetch#1.0.0") {
 			t.Fatalf("package was not recorded in enabled: %#v", got.Enabled)
 		}
 		if !want && len(got.Enabled) != 0 {
@@ -380,7 +380,7 @@ func TestDependencyPackagesDoNotPublishCommandsUnlessEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "app#1.0.0" {
+	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "main#app#1.0.0" {
 		t.Fatalf("only the explicitly installed root package should be enabled: %#v", loaded.Enabled)
 	}
 	for _, name := range []string{"app", "child"} {

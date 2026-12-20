@@ -360,6 +360,14 @@ func CloneSettings(settings domain.Settings) domain.Settings {
 }
 
 func SetEnabledPackage(settings *domain.Settings, name, version string) error {
+	return SetEnabledPackageQualified(settings, name, version, "")
+}
+
+// SetEnabledPackageQualified is SetEnabledPackage with an optional
+// channel qualification: a non-empty channel stores the canonical
+// qualified entry <channel>#<name>#<version>, replacing any existing
+// entry for the same normalized name (qualified or legacy).
+func SetEnabledPackageQualified(settings *domain.Settings, name, version, channel string) error {
 	if settings == nil {
 		return apperrors.New("invalid_config", "settings are unavailable")
 	}
@@ -380,7 +388,7 @@ func SetEnabledPackage(settings *domain.Settings, name, version string) error {
 			updated = append(updated, spec)
 		}
 	}
-	updated = append(updated, pkgversion.FormatPackageVersion(name, version))
+	updated = append(updated, pkgversion.FormatStoredSpec(channel, name, version))
 	settings.Enabled = updated
 	return settingsformat.NormalizeSettings(settings)
 }

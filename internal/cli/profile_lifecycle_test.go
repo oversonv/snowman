@@ -335,10 +335,10 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current.ProfileName != "work.toml" || len(current.Enabled) != 1 || current.Enabled[0] != "alpha#1.0.0" {
+	if current.ProfileName != "work.toml" || len(current.Enabled) != 1 || current.Enabled[0] != "main#alpha#1.0.0" {
 		t.Fatalf("env install did not target current profile: %#v", current)
 	}
-	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "beta#1.0.0" {
+	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "main#beta#1.0.0" {
 		t.Fatalf("install into current profile mutated default profile: %#v", defaultSettings.Enabled)
 	}
 	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(paths, "main#all#latest", "default", app.ExecutionOptions{}, nil, nil); err != nil {
@@ -352,10 +352,10 @@ func TestEnvCommandsUseCurrentProfileAndCanTargetInactiveProfileExplicitly(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current.ProfileName != "work.toml" || len(current.Enabled) != 1 || current.Enabled[0] != "alpha#1.0.0" {
+	if current.ProfileName != "work.toml" || len(current.Enabled) != 1 || current.Enabled[0] != "main#alpha#1.0.0" {
 		t.Fatalf("updating inactive profile switched or changed current profile: %#v", current)
 	}
-	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "beta#2.0.0" {
+	if len(defaultSettings.Enabled) != 1 || defaultSettings.Enabled[0] != "main#beta#2.0.0" {
 		t.Fatalf("explicit inactive-profile update did not update default root: %#v", defaultSettings.Enabled)
 	}
 	if err := app.SetFreezeForProfile(paths, "beta#2.0.0", "default", true); err != nil {
@@ -660,7 +660,7 @@ func TestRollbackToRetainedGenerationRegeneratesLaunchersAfterPrune(t *testing.T
 	}
 	var alphaGen string
 	for _, g := range generations {
-		if len(g.Enabled) == 1 && g.Enabled[0] == "alpha#1.0.0" {
+		if len(g.Enabled) == 1 && g.Enabled[0] == "main#alpha#1.0.0" {
 			alphaGen = g.ID
 		}
 	}
@@ -733,7 +733,7 @@ func TestRollbackToLegacyEnabledSealedGeneration(t *testing.T) {
 	}
 	var alphaGen string
 	for _, g := range generations {
-		if len(g.Enabled) == 1 && g.Enabled[0] == "alpha#1.0.0" {
+		if len(g.Enabled) == 1 && g.Enabled[0] == "main#alpha#1.0.0" {
 			alphaGen = g.ID
 		}
 	}

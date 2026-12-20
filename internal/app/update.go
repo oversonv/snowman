@@ -533,6 +533,19 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 			if comparison <= 0 {
 				continue
 			}
+			// Qualified entries pin their update source: a newer
+			// version offered by a different channel is not taken
+			// for this profile.
+			pinnedChannel := ""
+			for _, enabled := range profSettings.Enabled {
+				if ch, enabledName, _, qualified, parseErr := gversion.ParseStoredSpec(enabled); parseErr == nil && qualified && gversion.NormalizePackageName(enabledName) == key {
+					pinnedChannel = ch
+					break
+				}
+			}
+			if pinnedChannel != "" && pinnedChannel != repo {
+				continue
+			}
 			if isFrozenForUpdate(db, profile, key, oldPkg.Version) {
 				addFrozen(oldPkg)
 				continue
@@ -547,21 +560,26 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 			}
 			newSettings := config.CloneSettings(profSettings)
 			for _, enabled := range profSettings.Enabled {
-				enabledName, _, parseErr := gversion.ParseStoredPackageVersion(enabled)
+				enabledChannel, enabledName, _, enabledQualified, parseErr := gversion.ParseStoredSpec(enabled)
 				if parseErr != nil {
 					return parseErr
 				}
 				if gversion.NormalizePackageName(enabledName) == key {
-					if err := config.SetEnabledPackage(&newSettings, oldPkg.Name, latest); err != nil {
+					deltaChannel := ""
+					if enabledQualified {
+						deltaChannel = enabledChannel
+					}
+					if err := config.SetEnabledPackageQualified(&newSettings, oldPkg.Name, latest, deltaChannel); err != nil {
 						return err
 					}
 					// Phase 2 env-update delta scope: ONLY the entry of
 					// a package this update actually bumped (and only
 					// when it is an enabled root here) may be rewritten
-					// to the new concrete version; every other entry —
-					// and profiles whose package was not updated —
-					// stays byte-preserved.
-					plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: oldPkg.Name, Version: latest})
+					// to the new concrete version (qualification
+					// preserved); every other entry — and profiles
+					// whose package was not updated — stays
+					// byte-preserved.
+					plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: oldPkg.Name, Version: latest, Channel: deltaChannel})
 				}
 			}
 			available := make(map[string]domain.InstalledPackage, len(profileDB.Packages)+len(plan.Resolved))
@@ -826,13 +844,12 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 		return err
 	}
 	newSettings := config.CloneSettings(settings)
-	// Phase 2: profiles update applies the declaration to the
-	// generation but must NOT rewrite the declaration file. The
-	// from-scratch resolved Enabled below is internal only (closure/
-	// generation sealing via generationEnabledRoots); plan carries no
-	// DeclarationDeltas, so commit leaves the file byte-identical on
-	// success (legacy == canonicalization aside). A stored "latest"
-	// never reaches here — the P1 gate above refuses it.
+	// Phase 2 + qualified specs: profiles update applies the
+	// declaration to the generation; the file is rewritten ONLY by
+	// qualification-migration deltas for legacy entries (below) plus
+	// legacy == canonicalization. Already-qualified files stay
+	// byte-identical. A stored "latest" never reaches here — the P1
+	// gate above refuses it.
 	newSettings.Enabled = []string{}
 	profileDB := store.DatabaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)
@@ -853,12 +870,15 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 		}
 	}
 	for _, spec := range settings.Enabled {
-		packageName, oldVersion, err := gversion.ParseStoredPackageVersion(spec)
+		entryChannel, packageName, oldVersion, qualified, err := gversion.ParseStoredSpec(spec)
 		if err != nil {
 			return err
 		}
 		preferredRepo := ""
-		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(packageName)]; exists {
+		if qualified {
+			// Qualified entries resolve ONLY via their channel.
+			preferredRepo = entryChannel
+		} else if installed, exists := profileDB.Packages[gversion.NormalizePackageName(packageName)]; exists {
 			preferredRepo = installed.Source
 		}
 		repo, _, resolvedVersion, _, err := repositoryLoader.FindVersionCached(opts.context(), settings, packageName, oldVersion, preferredRepo, opts.cacheOptions(), plan.Indexes)
@@ -871,8 +891,20 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 		if strings.EqualFold(resolvedVersion, "latest") || !gversion.IsValid(resolvedVersion) {
 			return apperrors.New("invalid_version", "resolver did not produce a concrete package version")
 		}
-		if err := config.SetEnabledPackage(&newSettings, packageName, resolvedVersion); err != nil {
+		if err := config.SetEnabledPackageQualified(&newSettings, packageName, resolvedVersion, repo); err != nil {
 			return err
+		}
+		if !qualified {
+			// Qualification migration (profiles update ONLY): rewrite
+			// the legacy entry to the qualified canonical form using
+			// the channel actually resolved from (version unchanged —
+			// profiles update resolves exact stored versions). The
+			// delta rides the same journaled commit as the generation
+			// seal, so file and generation move atomically.
+			plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: packageName, Version: resolvedVersion, Channel: repo})
+			if !opts.DryRun {
+				config.ReportWarning(fmt.Sprintf("qualified legacy entry %s to %s", spec, gversion.FormatQualifiedPackageVersion(repo, packageName, resolvedVersion)))
+			}
 		}
 	}
 	if opts.NoDeps {

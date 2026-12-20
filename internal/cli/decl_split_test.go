@@ -80,18 +80,17 @@ func TestDeclSplitInstallNamedDeltaOnly(t *testing.T) {
 	path := fix.profilePath(t)
 	before := declWriteRaw(t, path, []string{"pkgb#1.0.0", "pkgc#1.0.0", "pkga#1.0.0"})
 
-	// Reinstalling an already-installed/unrelated entry whose delta
-	// is a no-op string-wise must leave the file byte-identical.
+	// Reinstalling pkgb seals its QUALIFIED entry (named delta by
+	// normalized name replaces the legacy entry in place); every
+	// other entry stays verbatim.
 	if _, err := fix.install(t, "fixture#pkgb#1.0.0"); err != nil {
 		t.Fatalf("reinstall pkgb: %v", err)
 	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	wantAfterReinstall := []string{"fixture#pkgb#1.0.0", "pkgc#1.0.0", "pkga#1.0.0"}
+	if got := declRawEntries(t, path); !reflect.DeepEqual(got, wantAfterReinstall) {
+		t.Fatalf("after reinstall entries = %#v, want %#v", got, wantAfterReinstall)
 	}
-	if string(after) != string(before) {
-		t.Fatalf("unrelated reinstall rewrote declaration:\nbefore: %s\nafter:  %s", before, after)
-	}
+	_ = before
 	if _, present := fix.installed(t)["pkgc"]; present {
 		t.Fatal("staged manual addition pkgc was installed by env install")
 	}
@@ -99,7 +98,7 @@ func TestDeclSplitInstallNamedDeltaOnly(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkgd#1.0.0"); err != nil {
 		t.Fatalf("install pkgd: %v", err)
 	}
-	want := []string{"pkgb#1.0.0", "pkgc#1.0.0", "pkga#1.0.0", "pkgd#1.0.0"}
+	want := []string{"fixture#pkgb#1.0.0", "pkgc#1.0.0", "pkga#1.0.0", "fixture#pkgd#1.0.0"}
 	if got := declRawEntries(t, path); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after named install entries = %#v, want %#v", got, want)
 	}
@@ -127,7 +126,7 @@ func TestDeclSplitInstallNamedDeltaOnly(t *testing.T) {
 	for _, e := range current.Enabled {
 		seen[e] = true
 	}
-	for _, wantRoot := range []string{"pkga#1.0.0", "pkgb#1.0.0", "pkgd#1.0.0"} {
+	for _, wantRoot := range []string{"fixture#pkga#1.0.0", "fixture#pkgb#1.0.0", "fixture#pkgd#1.0.0"} {
 		if !seen[wantRoot] {
 			t.Fatalf("generation Enabled %#v missing resolved root %s", current.Enabled, wantRoot)
 		}
@@ -138,26 +137,39 @@ func TestDeclSplitInstallNamedDeltaOnly(t *testing.T) {
 	_ = profilefiles.ReadCurrent // (generation resolved via settings above)
 }
 
-// profiles update applies the declaration (installs staged pkgc) but
-// leaves the file byte-identical on success.
+// profiles update applies the declaration (installs staged pkgc)
+// and qualifies legacy entries in place with the channel actually
+// resolved from; a second profiles update leaves the (now qualified)
+// file byte-identical.
 func TestDeclSplitProfilesUpdateLeavesFileByteIdentical(t *testing.T) {
 	fix := newDeclFixture(t)
 	path := fix.profilePath(t)
-	before := declWriteRaw(t, path, []string{"pkgb#1.0.0", "pkgc#1.0.0", "pkga#1.0.0"})
+	declWriteRaw(t, path, []string{"pkgb#1.0.0", "pkgc#1.0.0", "pkga#1.0.0"})
 
 	opts := app.ExecutionOptions{ForceRefresh: true, Yes: true}
 	if err := app.UpdateProfileWithPlanWithOptions(fix.paths, "", true, opts, nil); err != nil {
 		t.Fatalf("profiles update: %v", err)
 	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) {
-		t.Fatalf("profiles update rewrote declaration:\nbefore: %s\nafter:  %s", before, after)
+	want := []string{"fixture#pkgb#1.0.0", "fixture#pkgc#1.0.0", "fixture#pkga#1.0.0"}
+	if got := declRawEntries(t, path); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after profiles update entries = %#v, want qualified %#v", got, want)
 	}
 	if got := fix.installed(t)["pkgc"]; got.Version != "1.0.0" {
 		t.Fatalf("profiles update did not apply manual addition pkgc: %+v", got)
+	}
+	afterFirst, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.UpdateProfileWithPlanWithOptions(fix.paths, "", true, opts, nil); err != nil {
+		t.Fatalf("second profiles update: %v", err)
+	}
+	afterSecond, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterSecond) != string(afterFirst) {
+		t.Fatalf("second profiles update rewrote qualified declaration:\nfirst: %s\nsecond: %s", afterFirst, afterSecond)
 	}
 }
 
@@ -234,8 +246,8 @@ func TestDeclSplitLegacyEntryCanonicalizedInPlace(t *testing.T) {
 	if err := app.UpdateProfileWithPlanWithOptions(fix.paths, "", true, opts, nil); err != nil {
 		t.Fatalf("profiles update with legacy entry: %v", err)
 	}
-	want := []string{"pkgb#1.0.0", "pkga#1.0.0"}
+	want := []string{"fixture#pkgb#1.0.0", "fixture#pkga#1.0.0"}
 	if got := declRawEntries(t, path); !reflect.DeepEqual(got, want) {
-		t.Fatalf("legacy canonicalization entries = %#v, want %#v (order preserved)", got, want)
+		t.Fatalf("legacy canonicalization+qualification entries = %#v, want %#v (order preserved)", got, want)
 	}
 }

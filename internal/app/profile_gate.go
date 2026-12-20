@@ -80,7 +80,11 @@ func gateTargetProfile(settings domain.Settings, installed map[string]domain.Ins
 	if err != nil {
 		return profileGateState{}, err
 	}
-	if err := settingsformat.ValidateEnabledSpecs(raw); err != nil {
+	channelNames := make(map[string]bool, len(settings.Channels))
+	for _, ch := range settings.Channels {
+		channelNames[ch.Name] = true
+	}
+	if err := settingsformat.ValidateEnabledSpecsWithChannels(raw, channelNames); err != nil {
 		return profileGateState{}, gateErrorWithPath(settings, err)
 	}
 	state := profileGateState{retained: map[string]domain.InstalledPackage{}}

@@ -73,6 +73,21 @@ func FormatPackageVersion(name, ver string) string {
 	return name + specSeparator + ver
 }
 
+// FormatQualifiedPackageVersion renders the canonical qualified stored
+// spec <channel>#<name>#<version>.
+func FormatQualifiedPackageVersion(channel, name, ver string) string {
+	return channel + specSeparator + name + specSeparator + ver
+}
+
+// FormatStoredSpec renders a stored spec from its parts: qualified when
+// channel is non-empty, legacy <name>#<version> otherwise.
+func FormatStoredSpec(channel, name, ver string) string {
+	if channel != "" {
+		return FormatQualifiedPackageVersion(channel, name, ver)
+	}
+	return FormatPackageVersion(name, ver)
+}
+
 // ParseRepoPackageSpec parses <repo>#<name>#<version>.
 func ParseRepoPackageSpec(spec string) (string, string, string, error) {
 	parts := strings.Split(spec, specSeparator)
@@ -113,55 +128,89 @@ func parsePackageVersionWithLatest(spec string, allowLatest bool) (string, strin
 	return name, ver, nil
 }
 
-// parseStoredPackageVersion parses a stored <name>#<version> spec. When
-// allowLegacy is set it also accepts the pre-1.0.1 <name>==<version> form;
-// that tolerance exists solely for CanonicalizeStoredSpec's ingest-time
-// migration and must not leak into the canonical stored grammar.
-func parseStoredPackageVersion(spec string, allowLegacy bool) (string, string, error) {
-	name, ver, found := strings.Cut(spec, specSeparator)
-	if found && !strings.Contains(ver, specSeparator) {
-		if name == "" || ver == "" {
-			return "", "", apperrors.New("invalid_env_remove_format", spec)
+// parseStoredSpec parses a stored spec in either canonical form:
+// qualified <channel>#<name>#<version> or legacy grace
+// <name>#<version>. When allowLegacy is set it also accepts the
+// pre-1.0.1 <name>==<version> form; that tolerance exists solely for
+// CanonicalizeStoredSpec's ingest-time migration and must not leak into
+// the canonical stored grammar. A "latest" version parses here (the P1
+// gate refuses it for stored specs); channel must be a valid channel
+// token when qualified.
+func parseStoredSpec(spec string, allowLegacy bool) (channel, name, ver string, qualified bool, err error) {
+	parts := strings.Split(spec, specSeparator)
+	switch len(parts) {
+	case 2:
+		name, ver = parts[0], parts[1]
+	case 3:
+		channel, name, ver = parts[0], parts[1], parts[2]
+		qualified = true
+	default:
+		if allowLegacy {
+			legacyName, legacyVer, found := strings.Cut(spec, "==")
+			if !found || legacyName == "" || legacyVer == "" || strings.Contains(legacyVer, "==") || strings.Contains(legacyVer, specSeparator) || strings.Contains(legacyName, specSeparator) {
+				return "", "", "", false, apperrors.New("invalid_env_remove_format", spec)
+			}
+			name, ver = legacyName, legacyVer
+			break
 		}
-	} else if allowLegacy {
-		name, ver, found = strings.Cut(spec, "==")
-		if !found || name == "" || ver == "" || strings.Contains(ver, "==") {
-			return "", "", apperrors.New("invalid_env_remove_format", spec)
-		}
-	} else {
-		return "", "", apperrors.New("invalid_env_remove_format", spec)
+		return "", "", "", false, apperrors.New("invalid_env_remove_format", spec)
+	}
+	if name == "" || ver == "" || qualified && channel == "" {
+		return "", "", "", false, apperrors.New("invalid_env_remove_format", spec)
+	}
+	if qualified && !isValidChannelName(channel) {
+		return "", "", "", false, apperrors.New("invalid_env_remove_format", spec)
 	}
 	if err := ValidatePackageName(name); err != nil {
-		return "", "", err
+		return "", "", "", false, err
 	}
 	if !strings.EqualFold(ver, "latest") {
 		if err := ValidateVersion(ver); err != nil {
-			return "", "", err
+			return "", "", "", false, err
 		}
 	}
-	return name, ver, nil
+	return channel, name, ver, qualified, nil
 }
 
-// ParseStoredPackageVersion parses the canonical stored <name>#<version>
-// form only. The legacy <name>==<version> form is rejected here; ingest
-// boundaries migrate it via CanonicalizeStoredSpec.
+func parseStoredPackageVersion(spec string, allowLegacy bool) (string, string, error) {
+	_, name, ver, _, err := parseStoredSpec(spec, allowLegacy)
+	return name, ver, err
+}
+
+// ParseStoredSpec parses a stored enabled spec accepting BOTH the
+// canonical qualified form <channel>#<name>#<version> and the legacy
+// grace form <name>#<version>. It returns qualified=true (and the
+// channel) only for the 3-part form. The legacy <name>==<version> form
+// is rejected here; ingest boundaries migrate it via
+// CanonicalizeStoredSpec.
+func ParseStoredSpec(spec string) (channel, name, ver string, qualified bool, err error) {
+	return parseStoredSpec(spec, false)
+}
+
+// ParseStoredPackageVersion parses a stored spec (qualified
+// <channel>#<name>#<version> or legacy <name>#<version>) and returns
+// name and version, discarding any channel qualification. Callers that
+// must honor the channel constraint use ParseStoredSpec. The legacy
+// <name>==<version> form is rejected here; ingest boundaries migrate
+// it via CanonicalizeStoredSpec.
 func ParseStoredPackageVersion(spec string) (string, string, error) {
 	return parseStoredPackageVersion(spec, false)
 }
 
-// CanonicalizeStoredSpec migrates a stored enabled spec to the canonical
-// <name>#<version> form, accepting the legacy <name>==<version> form
-// written by pre-1.0.1 Snowman releases. It reports whether the spec was
-// rewritten. Callers must confine it to ingest/migration points (profile
-// or legacy-settings load normalization, sealed generation-manifest
-// comparison); everything downstream consumes ParseStoredPackageVersion's
-// strict grammar. Removal of the legacy branch is a one-place change here.
+// CanonicalizeStoredSpec migrates a stored enabled spec to canonical
+// form: the pre-1.0.1 <name>==<version> form becomes legacy
+// <name>#<version> (unchanged semantics — qualification migration is a
+// separate, profiles-update-only rewrite); qualified and legacy #-forms
+// pass through unchanged. It reports whether the spec was rewritten.
+// Callers must confine it to ingest/migration points (profile or
+// legacy-settings load normalization, sealed generation-manifest
+// comparison); downstream consumes ParseStoredSpec/ParseStoredPackageVersion.
 func CanonicalizeStoredSpec(spec string) (string, bool, error) {
-	name, ver, err := parseStoredPackageVersion(spec, true)
+	channel, name, ver, _, err := parseStoredSpec(spec, true)
 	if err != nil {
 		return "", false, err
 	}
-	canonical := FormatPackageVersion(name, ver)
+	canonical := FormatStoredSpec(channel, name, ver)
 	return canonical, canonical != spec, nil
 }
 

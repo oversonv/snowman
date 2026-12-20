@@ -183,7 +183,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	}
 	var previousGeneration string
 	for _, generation := range generations {
-		if len(generation.Enabled) == 1 && generation.Enabled[0] == "demo#1.0.0" {
+		if len(generation.Enabled) == 1 && generation.Enabled[0] == "fixture#demo#1.0.0" {
 			previousGeneration = generation.ID
 			break
 		}
@@ -210,7 +210,7 @@ func TestCLIProfileRollbackRestoresPreviousPackageWithoutNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(profile.Enabled) != 1 || profile.Enabled[0] != "demo#1.0.0" {
+	if len(profile.Enabled) != 1 || profile.Enabled[0] != "fixture#demo#1.0.0" {
 		t.Fatalf("rollback did not restore version 1 declaration: %#v", profile.Enabled)
 	}
 	activeGeneration, err := profilefiles.ReadCurrent(paths.Profiles, profile.ProfileName)

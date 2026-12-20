@@ -128,28 +128,35 @@ func NormalizeSettings(settings *domain.Settings) error {
 			fmt.Fprintf(os.Stderr, "warning: legacy enabled entry %q migrated to %q; update the profile file to the name#version form\n", spec, canonical)
 		}
 		spec = canonical
-		name, version, err := pkgversion.ParseStoredPackageVersion(spec)
+		// Qualified entries keep their channel; dedupe is by normalized
+		// NAME across qualified+legacy mix. Read-path choice (mutating
+		// ops refuse dups at the gate): the maximum version wins, a
+		// qualified entry beats a legacy one at equal version, and the
+		// first entry wins otherwise.
+		channel, name, version, qualified, err := pkgversion.ParseStoredSpec(spec)
 		if err != nil {
 			return apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)
 		}
 		key := pkgversion.NormalizePackageName(name)
 		previous, exists := selected[key]
 		if !exists {
-			selected[key] = pkgversion.FormatPackageVersion(name, version)
+			selected[key] = pkgversion.FormatStoredSpec(channel, name, version)
 			continue
 		}
-		oldName, oldVersion, parseErr := pkgversion.ParseStoredPackageVersion(previous)
+		_, oldName, oldVersion, oldQualified, parseErr := pkgversion.ParseStoredSpec(previous)
 		if parseErr != nil {
 			return apperrors.New("invalid_config", "invalid existing enabled entry: "+previous)
 		}
 		if !pkgversion.Equal(version, oldVersion) {
 			comparison, compareErr := pkgversion.Compare(version, oldVersion)
 			if compareErr != nil {
-				return apperrors.New("invalid_config", fmt.Sprintf("cannot compare enabled versions for %s: %s and %s", name, pkgversion.FormatPackageVersion(oldName, oldVersion), pkgversion.FormatPackageVersion(name, version)))
+				return apperrors.New("invalid_config", fmt.Sprintf("cannot compare enabled versions for %s: %s and %s", name, previous, pkgversion.FormatStoredSpec(channel, name, version)))
 			}
 			if comparison > 0 {
-				selected[key] = pkgversion.FormatPackageVersion(oldName, version)
+				selected[key] = pkgversion.FormatStoredSpec(channel, oldName, version)
 			}
+		} else if qualified && !oldQualified {
+			selected[key] = pkgversion.FormatStoredSpec(channel, oldName, version)
 		}
 	}
 	keys := make([]string, 0, len(selected))
@@ -186,18 +193,29 @@ func NormalizeSettings(settings *domain.Settings) error {
 //   - duplicate normalized package name (any versions, including
 //     identical) → invalid_config naming both entries verbatim
 func ValidateEnabledSpecs(specs []string) error {
+	return ValidateEnabledSpecsWithChannels(specs, nil)
+}
+
+// ValidateEnabledSpecsWithChannels is ValidateEnabledSpecs plus a
+// channel-existence check for qualified entries: when channelNames is
+// non-nil, a qualified entry whose channel is absent from it is
+// refused. A nil channelNames skips existence (grammar-only check).
+func ValidateEnabledSpecsWithChannels(specs []string, channelNames map[string]bool) error {
 	seen := map[string]string{}
 	for _, entry := range specs {
 		canonical, _, err := pkgversion.CanonicalizeStoredSpec(entry)
 		if err != nil {
 			return apperrors.New("invalid_config", "enabled entry must be name#version: "+entry)
 		}
-		name, version, err := pkgversion.ParseStoredPackageVersion(canonical)
+		channel, name, version, qualified, err := pkgversion.ParseStoredSpec(canonical)
 		if err != nil {
 			return apperrors.New("invalid_config", "enabled entry must be name#version: "+entry)
 		}
 		if strings.EqualFold(version, "latest") {
 			return apperrors.New("invalid_config", fmt.Sprintf("stored profile entry %s must be a concrete name#version; \"latest\" is only allowed in install/remove requests, never in a profile file — replace it with a concrete version", entry))
+		}
+		if qualified && channelNames != nil && !channelNames[channel] {
+			return apperrors.New("invalid_config", fmt.Sprintf("channel %q not found for entry %s; add the channel to the profile channels or fix/remove the entry in the profile file", channel, entry))
 		}
 		key := pkgversion.NormalizePackageName(name)
 		if first, exists := seen[key]; exists {

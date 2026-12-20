@@ -70,3 +70,36 @@ func TestCanonicalizeStoredSpecMigratesLegacyForm(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStoredSpecQualifiedAndLegacy(t *testing.T) {
+	ch, name, ver, qualified, err := ParseStoredSpec("termux#uv#0.5.0")
+	if err != nil || ch != "termux" || name != "uv" || ver != "0.5.0" || !qualified {
+		t.Fatalf("qualified = (%q,%q,%q,%t,%v)", ch, name, ver, qualified, err)
+	}
+	// Legacy grace form.
+	ch, name, ver, qualified, err = ParseStoredSpec("uv#0.5.0")
+	if err != nil || ch != "" || name != "uv" || ver != "0.5.0" || qualified {
+		t.Fatalf("legacy = (%q,%q,%q,%t,%v)", ch, name, ver, qualified, err)
+	}
+	// ParseStoredPackageVersion accepts both, discarding qualification.
+	if n, v, err := ParseStoredPackageVersion("termux#uv#0.5.0"); err != nil || n != "uv" || v != "0.5.0" {
+		t.Fatalf("ParseStoredPackageVersion(qualified) = (%q,%q,%v)", n, v, err)
+	}
+	for _, spec := range []string{"#uv#0.5.0", "bad chan#uv#0.5.0", "termux##0.5.0", "termux#uv#", "a#b#c#d", "uv==0.5.0", "termux#uv#bad version"} {
+		if _, _, _, _, err := ParseStoredSpec(spec); err == nil {
+			t.Errorf("ParseStoredSpec(%q) unexpectedly succeeded", spec)
+		}
+	}
+	if got := FormatQualifiedPackageVersion("termux", "uv", "0.5.0"); got != "termux#uv#0.5.0" {
+		t.Fatalf("FormatQualifiedPackageVersion = %q", got)
+	}
+	// Canonicalize: qualified passes through unflagged; == grace unchanged.
+	canonical, migrated, err := CanonicalizeStoredSpec("termux#uv#0.5.0")
+	if err != nil || canonical != "termux#uv#0.5.0" || migrated {
+		t.Fatalf("CanonicalizeStoredSpec(qualified) = (%q,%t,%v)", canonical, migrated, err)
+	}
+	canonical, migrated, err = CanonicalizeStoredSpec("uv==0.5.0")
+	if err != nil || canonical != "uv#0.5.0" || !migrated {
+		t.Fatalf("CanonicalizeStoredSpec(==) = (%q,%t,%v)", canonical, migrated, err)
+	}
+}

@@ -311,7 +311,7 @@ func TestAndroidEnvInstallPublishesCommandIntoPrefixBin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "snowman-path-test#1.0.0" {
+	if len(loaded.Enabled) != 1 || loaded.Enabled[0] != "main#snowman-path-test#1.0.0" {
 		t.Fatalf("installed target was not persisted in enabled: %#v", loaded.Enabled)
 	}
 

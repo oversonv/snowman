@@ -162,6 +162,9 @@ type PackagePlan struct {
 type profileDeclarationDelta struct {
 	Name    string
 	Version string
+	// Channel, when non-empty, upserts the qualified canonical form
+	// <channel>#<name>#<version>; empty keeps the legacy grace form.
+	Channel string
 	Remove  bool
 }
 
@@ -461,7 +464,15 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	useInstalled := false
 	if installedExists {
 		if gversion.Equal(installed.Version, version) {
-			if verifyStoredPackageCached(paths, plan, installed) == nil {
+			// Qualified source switch: an installed artifact from a
+			// different channel with a different hash than this
+			// channel's entry is not reusable — resolution must take
+			// the pinned channel's artifact. Identical-hash artifacts
+			// and source-less (synthetic) packages keep reuse.
+			sourceMismatch := repo != "" && installed.Source != "" && installed.Source != repo && !strings.EqualFold(installed.Hash, entry.SHA256)
+			if sourceMismatch {
+				plan.putReplace(key)
+			} else if verifyStoredPackageCached(paths, plan, installed) == nil {
 				if reinstallForced {
 					// --reinstall: fall through to a fresh download and
 					// mark the stored artifact for replacement instead
@@ -983,14 +994,14 @@ func applyDeclarationDelta(entries []string, delta profileDeclarationDelta) []st
 			if replaced {
 				continue
 			}
-			result = append(result, gversion.FormatPackageVersion(name, delta.Version))
+			result = append(result, gversion.FormatStoredSpec(delta.Channel, name, delta.Version))
 			replaced = true
 			continue
 		}
 		result = append(result, entry)
 	}
 	if !replaced {
-		result = append(result, gversion.FormatPackageVersion(delta.Name, delta.Version))
+		result = append(result, gversion.FormatStoredSpec(delta.Channel, delta.Name, delta.Version))
 	}
 	return result
 }
@@ -1021,13 +1032,21 @@ func generationEnabledRoots(settings domain.Settings, plan *PackagePlan) []strin
 	}
 	roots := make([]string, 0, len(settings.Enabled))
 	for _, spec := range settings.Enabled {
-		name, version, err := gversion.ParseStoredPackageVersion(spec)
+		channel, name, version, qualified, err := gversion.ParseStoredSpec(spec)
 		if err != nil {
 			roots = append(roots, spec)
 			continue
 		}
 		if pkg, ok := plan.Resolved[gversion.NormalizePackageName(name)]; ok && gversion.Equal(pkg.Version, version) {
-			roots = append(roots, spec)
+			// Seal the qualified canonical form from the resolved
+			// package's source channel; a synthetic/legacy package
+			// with no Source falls back to the entry's channel when
+			// qualified, else the legacy grace form.
+			sealChannel := pkg.Source
+			if sealChannel == "" && qualified {
+				sealChannel = channel
+			}
+			roots = append(roots, gversion.FormatStoredSpec(sealChannel, name, version))
 		}
 	}
 	return roots

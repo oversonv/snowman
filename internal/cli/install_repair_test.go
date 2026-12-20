@@ -100,7 +100,7 @@ func TestEnvInstallLatestPersistsResolvedConcreteVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(settings.Enabled) != 1 || settings.Enabled[0] != "neofetch#1.2.3" {
+	if len(settings.Enabled) != 1 || settings.Enabled[0] != "main#neofetch#1.2.3" {
 		t.Fatalf("latest was not persisted as a concrete resolved version: %#v", settings.Enabled)
 	}
 	var repeatedInstall app.PackageInstallPlan
@@ -184,7 +184,7 @@ func TestSetUpdateRepairsMissingTransitiveDependencyForInstalledRoot(t *testing.
 	if err := store.VerifyStoredPackage(paths, currentProfileDatabase(t, paths, db).Packages["leaf"]); err != nil {
 		t.Fatalf("reinstalled transitive dependency failed store verification: %v", err)
 	}
-	if len(settings.Enabled) != 1 || settings.Enabled[0] != "app#1.0.0" {
+	if len(settings.Enabled) != 1 || settings.Enabled[0] != "main#app#1.0.0" {
 		t.Fatalf("sync unexpectedly modified enabled targets: %#v", settings.Enabled)
 	}
 }

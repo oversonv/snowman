@@ -128,7 +128,7 @@ func TestFreezeStoreOnlyArtifact(t *testing.T) {
 	if _, ok := db.ProfileFrozen[settings.ProfileName]["demo"]; ok {
 		t.Fatalf("per-profile pin written for a version the profile does not hold: %#v", db.ProfileFrozen)
 	}
-	if len(settings.Enabled) != 1 || settings.Enabled[0] != "demo#2.0.0" {
+	if len(settings.Enabled) != 1 || settings.Enabled[0] != "main#demo#2.0.0" {
 		t.Fatalf("freeze changed Enabled: %#v", settings.Enabled)
 	}
 }
@@ -264,12 +264,12 @@ func TestEnvUpdateStoreWideAcrossProfilesAndStoreOnly(t *testing.T) {
 		}
 		found := false
 		for _, enabled := range named.Enabled {
-			if enabled == "demo#2.0.0" {
+			if enabled == "main#demo#2.0.0" {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("profile %s Enabled not moved to demo#2.0.0: %#v", profile, named.Enabled)
+			t.Fatalf("profile %s Enabled not moved to main#demo#2.0.0: %#v", profile, named.Enabled)
 		}
 	}
 	for _, oldDir := range []string{mainV1Dir, altV1Dir} {
