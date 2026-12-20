@@ -555,6 +555,13 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 					if err := config.SetEnabledPackage(&newSettings, oldPkg.Name, latest); err != nil {
 						return err
 					}
+					// Phase 2 env-update delta scope: ONLY the entry of
+					// a package this update actually bumped (and only
+					// when it is an enabled root here) may be rewritten
+					// to the new concrete version; every other entry —
+					// and profiles whose package was not updated —
+					// stays byte-preserved.
+					plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: oldPkg.Name, Version: latest})
 				}
 			}
 			available := make(map[string]domain.InstalledPackage, len(profileDB.Packages)+len(plan.Resolved))
@@ -819,6 +826,13 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 		return err
 	}
 	newSettings := config.CloneSettings(settings)
+	// Phase 2: profiles update applies the declaration to the
+	// generation but must NOT rewrite the declaration file. The
+	// from-scratch resolved Enabled below is internal only (closure/
+	// generation sealing via generationEnabledRoots); plan carries no
+	// DeclarationDeltas, so commit leaves the file byte-identical on
+	// success (legacy == canonicalization aside). A stored "latest"
+	// never reaches here — the P1 gate above refuses it.
 	newSettings.Enabled = []string{}
 	profileDB := store.DatabaseForProfile(db, settings)
 	plan := newPackagePlanWithOptions(opts)

@@ -173,6 +173,12 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 	}
 	plan := newPackagePlanWithOptions(opts)
 	plan.ParallelDownload = true
+	// Phase 2 named deltas: removal deletes ONLY each target's own
+	// declaration entry; staged manual additions/removals of other
+	// packages stay byte-preserved in the file.
+	for _, installed := range targets {
+		plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: installed.Name, Remove: true})
+	}
 	plan.Resolved = closure
 	for _, installed := range targets {
 		plan.RemoveArtifacts = append(plan.RemoveArtifacts, installed)

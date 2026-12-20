@@ -263,7 +263,12 @@ func TestProfileSwitchHealReDerivesLinksFromSelectedGeneration(t *testing.T) {
 	fx := p2Setup(t)
 	oldSettings := fx.settingsWith(nil)
 	newSettings := fx.settingsWith([]string{"foo#1.0.0"})
-	if err := commitPackagePlan(fx.paths, fx.db, fx.plan(false, fx.foo), oldSettings, newSettings, oldSettings, newSettings, false); err != nil {
+	// Phase 2: direct commitPackagePlan callers must declare explicit
+	// named deltas to write the profile file (previously the internal
+	// Enabled diff was persisted wholesale by commit itself).
+	plan := fx.plan(false, fx.foo)
+	plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: "foo", Version: "1.0.0"})
+	if err := commitPackagePlan(fx.paths, fx.db, plan, oldSettings, newSettings, oldSettings, newSettings, false); err != nil {
 		t.Fatalf("commitPackagePlan: %v", err)
 	}
 	current, err := profilefiles.ReadCurrent(fx.paths.Profiles, "work.toml")

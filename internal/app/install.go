@@ -183,6 +183,10 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		if err := config.SetEnabledPackage(&newSettings, request.Name, root.Version); err != nil {
 			return err
 		}
+		// Phase 2 named delta: this explicit request is the only
+		// declaration edit the commit may write (concrete resolved
+		// version, applied in place to the raw file entries).
+		plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: request.Name, Version: root.Version})
 	}
 	// PROFILE-P1 staged semantics: the seed/resolve loop below walks
 	// only roots that are enabled AND installed at the same version
@@ -229,27 +233,14 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 		// explicit pin/reinstall targets them, or the installed closure
 		// cannot be walked) keep the index-resolution path below.
 		if seedInstalledRootClosure(paths, settings, plan, profileDB, rootName, rootVersion, verified) {
-			// F1 (STRAY-D7948FF followup): a legacy stored "latest" spec
-			// that seeded successfully concretizes to the installed
-			// concrete version in newSettings. Commit then writes the
-			// concrete version to the profile TOML and seals it into
-			// the generation manifest (both read newSettings.Enabled),
-			// and this same invocation's launcher/link generation
-			// (profileLauncherChanges/PackageLinkMap via commit) sees
-			// the concrete version instead of skipping the root.
-			// Concretize only here, after actual seed success: the
-			// explicit-pin/reinstall guards inside
-			// seedInstalledRootClosure still refuse ineligible roots,
-			// which keep the index-resolution path below unchanged.
-			if strings.EqualFold(rootVersion, "latest") {
-				installedVersion := profileDB.Packages[gversion.NormalizePackageName(rootName)].Version
-				if resolved, ok := plan.Resolved[gversion.NormalizePackageName(rootName)]; ok && resolved.Version != "" {
-					installedVersion = resolved.Version
-				}
-				if err := config.SetEnabledPackage(&newSettings, rootName, installedVersion); err != nil {
-					return err
-				}
-			}
+			// Phase 2: the former F1/STRAY-D7948FF concretize-on-seed
+			// write-back (latest -> concrete via SetEnabledPackage) is
+			// DELETED. A stored "latest" is refused by the P1 gate on
+			// every mutating op before this loop runs, so that path was
+			// unreachable; and a seed of an untouched root is not a
+			// named delta, so it must never rewrite the declaration.
+			// seedInstalledRootClosure's latest tolerance stays as
+			// defense in depth for non-gated internal callers.
 			continue
 		}
 		preferredRepo := ""

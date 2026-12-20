@@ -432,6 +432,14 @@ func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan fu
 		}
 		enabled = append(enabled, canonical)
 	}
+	// Phase 2 exception: rollback's explicit purpose is restoring
+	// the sealed generation, declaration included — existing
+	// rollback tests pin the file returning to generation.Enabled.
+	// It is the ONLY wholesale declaration replacement
+	// (plan.DeclarationReplacement); newSettings.Enabled stays the
+	// internal canonical copy for link computation.
+	plan.DeclarationReplacement = append([]string(nil), enabled...)
+	plan.HasDeclarationReplacement = true
 	newSettings.Enabled = enabled
 	newActive := active
 	if active.ProfileName == filename {

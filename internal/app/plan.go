@@ -111,16 +111,36 @@ type PackagePlan struct {
 	FrozenGlobal       map[string]string
 	FrozenProfiles     map[string]map[string]string
 	ActivateGeneration string
-	Resolving          map[string]bool
-	Replace            map[string]bool
-	Indexes            map[string]domain.RepositoryIndex
-	DownloadSizes      map[string]int64
-	PendingDownloads   map[string]pendingPackageDownload
-	RemoveArtifacts    []domain.InstalledPackage
-	VerifiedDirs       map[string]error
-	ParallelDownload   bool
-	Opts               ExecutionOptions
-	resolveStartOnce   *sync.Once
+	// DeclarationDeltas (Phase 2 declaration/state split) are the ONLY
+	// caller-sanctioned edits to the user-owned profiles/<name>.toml
+	// `enabled` declaration that commitPackagePlan may write: explicit
+	// named-package deltas from env install/remove (add/refresh/remove
+	// that one entry) and env update version bumps for packages it
+	// actually updated. Each delta is applied in place to the RAW file
+	// entries (untouched entries preserved verbatim, in file order);
+	// a nil/empty list means the commit must not rewrite the declaration
+	// at all (other than the in-place legacy name==version
+	// canonicalization, the pre-existing migration write). Internal
+	// normalized Enabled on Settings still drives closure/link/generation
+	// computation and is never itself persisted wholesale any more.
+	DeclarationDeltas []profileDeclarationDelta
+	// DeclarationReplacement, when HasDeclarationReplacement, replaces
+	// the whole declaration entry list. Set ONLY by rollback, whose
+	// explicit purpose is restoring the sealed generation's Enabled
+	// to the file (existing rollback tests pin this); every other op
+	// leaves it unset and may write only named deltas.
+	DeclarationReplacement    []string
+	HasDeclarationReplacement bool
+	Resolving                 map[string]bool
+	Replace                   map[string]bool
+	Indexes                   map[string]domain.RepositoryIndex
+	DownloadSizes             map[string]int64
+	PendingDownloads          map[string]pendingPackageDownload
+	RemoveArtifacts           []domain.InstalledPackage
+	VerifiedDirs              map[string]error
+	ParallelDownload          bool
+	Opts                      ExecutionOptions
+	resolveStartOnce          *sync.Once
 	// undo is the PERF-09 rollback journal: non-nil only while a
 	// dependency-alternative attempt is in flight (see planUndoJournal).
 	undo *planUndoJournal
@@ -133,6 +153,16 @@ type PackagePlan struct {
 	artifactIndexMapPtr uintptr
 	artifactIndexMapLen int
 	artifactIndexBuilt  bool
+}
+
+// profileDeclarationDelta is one explicit named-package edit to the
+// user-owned profile declaration file. Remove=true deletes that
+// package's entry (Version ignored); otherwise the entry is upserted
+// in place (position preserved) or appended with the concrete Version.
+type profileDeclarationDelta struct {
+	Name    string
+	Version string
+	Remove  bool
 }
 
 func NewPackagePlan() *PackagePlan {
@@ -869,6 +899,140 @@ func ensureInstalledDependencies(paths platform.AppPaths, settings domain.Settin
 	return nil
 }
 
+// declarationFileContent computes the profile declaration file content
+// for this commit under the Phase 2 split: the RAW file entries with
+// only (a) in-place legacy name==version canonicalization (the
+// pre-existing ingest migration, preserving order and duplicates) and
+// (b) plan.DeclarationDeltas applied. NormalizeSettings' sorted /
+// deduped / max-picked view (oldSettings/newSettings.Enabled) is NEVER
+// persisted: when neither (a) nor (b) changes an entry, changed=false
+// and the caller must not touch the file at all (byte-identical, file
+// formatting included). A missing file falls back to oldSettings.Enabled
+// as the entry list so a named delta can still create it; an empty
+// ProfilePath yields changed=false (hand-built Settings in tests).
+func declarationFileContent(oldSettings domain.Settings, plan *PackagePlan) ([]byte, bool, error) {
+	if oldSettings.ProfilePath == "" {
+		return nil, false, nil
+	}
+	rawEntries, err := readRawProfileEntries(oldSettings)
+	if err != nil {
+		return nil, false, err
+	}
+	source := rawEntries
+	if plan != nil && plan.HasDeclarationReplacement {
+		source = plan.DeclarationReplacement
+	}
+	desired := make([]string, 0, len(source))
+	for _, entry := range source {
+		canonical, migrated, canonErr := gversion.CanonicalizeStoredSpec(entry)
+		if canonErr == nil && migrated {
+			desired = append(desired, canonical)
+		} else {
+			desired = append(desired, entry)
+		}
+	}
+	if plan != nil {
+		for _, delta := range plan.DeclarationDeltas {
+			desired = applyDeclarationDelta(desired, delta)
+		}
+	}
+	if store.SameStrings(rawEntries, desired) {
+		return nil, false, nil
+	}
+	return []byte(settingsformat.EncodeProfileTOML(desired)), true, nil
+}
+
+func readRawProfileEntries(settings domain.Settings) ([]string, error) {
+	rawBytes, err := os.ReadFile(settings.ProfilePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return append([]string(nil), settings.Enabled...), nil
+		}
+		return nil, apperrors.New("io_error", err.Error())
+	}
+	enabled, err := settingsformat.ParseProfileTOML(string(rawBytes))
+	if err != nil {
+		return nil, apperrors.New("invalid_config", settings.ProfilePath+": "+err.Error())
+	}
+	return enabled, nil
+}
+
+// applyDeclarationDelta applies one named delta in place: removals drop
+// every entry for the (normalized) name; upserts replace the first
+// matching entry at its existing position (keeping its name spelling)
+// and drop later duplicates of that same name, or append when absent.
+func applyDeclarationDelta(entries []string, delta profileDeclarationDelta) []string {
+	key := gversion.NormalizePackageName(delta.Name)
+	out := entries[:0:0]
+	out = append(out, entries...)
+	if delta.Remove {
+		filtered := out[:0]
+		for _, entry := range out {
+			if name, ok := declarationEntryName(entry); ok && gversion.NormalizePackageName(name) == key {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+		return filtered
+	}
+	replaced := false
+	result := make([]string, 0, len(out)+1)
+	for _, entry := range out {
+		name, ok := declarationEntryName(entry)
+		if ok && gversion.NormalizePackageName(name) == key {
+			if replaced {
+				continue
+			}
+			result = append(result, gversion.FormatPackageVersion(name, delta.Version))
+			replaced = true
+			continue
+		}
+		result = append(result, entry)
+	}
+	if !replaced {
+		result = append(result, gversion.FormatPackageVersion(delta.Name, delta.Version))
+	}
+	return result
+}
+
+func declarationEntryName(entry string) (string, bool) {
+	canonical, _, err := gversion.CanonicalizeStoredSpec(entry)
+	if err != nil {
+		return "", false
+	}
+	name, _, err := gversion.ParseStoredPackageVersion(canonical)
+	if err != nil {
+		return "", false
+	}
+	return name, true
+}
+
+// generationEnabledRoots derives the generation manifest's Enabled
+// from the RESOLVED plan: settings.Enabled (internal, normalized)
+// entries that resolved at exactly the same concrete version. Manual
+// additions not installed by this op and manually-removed retained
+// packages therefore never leak into a sealed generation; profiles
+// update seeds exactly these resolved roots. With no resolved set
+// (artifact-only commits) the internal list is used unchanged as the
+// fallback — such commits seal no generation in practice.
+func generationEnabledRoots(settings domain.Settings, plan *PackagePlan) []string {
+	if plan == nil || plan.Resolved == nil {
+		return append([]string(nil), settings.Enabled...)
+	}
+	roots := make([]string, 0, len(settings.Enabled))
+	for _, spec := range settings.Enabled {
+		name, version, err := gversion.ParseStoredPackageVersion(spec)
+		if err != nil {
+			roots = append(roots, spec)
+			continue
+		}
+		if pkg, ok := plan.Resolved[gversion.NormalizePackageName(name)]; ok && gversion.Equal(pkg.Version, version) {
+			roots = append(roots, spec)
+		}
+	}
+	return roots
+}
+
 func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *PackagePlan, oldSettings, newSettings, oldActive, newActive domain.Settings, switchLoaded bool) error {
 	// Plan artifacts own their RawPath temp files. Remove them on every
 	// exit: skipped extraction, extraction/validation failures, and
@@ -887,7 +1051,18 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if err := settingsformat.NormalizeSettings(&newSettings); err != nil {
 		return err
 	}
-	profileChanged := oldSettings.EnabledNeedsNormalization || settingsformat.EncodeProfileTOML(oldSettings.Enabled) != settingsformat.EncodeProfileTOML(newSettings.Enabled)
+	// Internal normalized-Enabled diff: drives generation sealing and
+	// the no-op early exit only. It must NEVER be persisted to the
+	// profile file (Phase 2): EnabledNeedsNormalization (sort/dedupe/
+	// max-pick/legacy at load) no longer triggers a file rewrite.
+	profileChanged := settingsformat.EncodeProfileTOML(oldSettings.Enabled) != settingsformat.EncodeProfileTOML(newSettings.Enabled)
+	// User-owned declaration file: written only for explicit named
+	// deltas (plan.DeclarationDeltas) plus in-place legacy
+	// canonicalization — see declarationFileContent.
+	declarationContent, declarationChanged, declarationErr := declarationFileContent(oldSettings, plan)
+	if declarationErr != nil {
+		return declarationErr
+	}
 	loadedChanged := switchLoaded && oldActive.ProfileName != newActive.ProfileName
 	activeChanged := settingsformat.EncodeProfileTOML(oldActive.Enabled) != settingsformat.EncodeProfileTOML(newActive.Enabled) || oldActive.ProfileName != newActive.ProfileName
 	closureChanged := db.SchemaVersion < store.SchemaVersion
@@ -969,7 +1144,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if plan.ActivateGeneration != "" && plan.ActivateGeneration != activeGeneration {
 		closureChanged = true
 	}
-	if len(plan.Artifacts) == 0 && !profileChanged && !closureChanged && !metadataChanged && !frozenChanged && !loadedChanged && !activeChanged {
+	if len(plan.Artifacts) == 0 && !profileChanged && !declarationChanged && !closureChanged && !metadataChanged && !frozenChanged && !loadedChanged && !activeChanged {
 		return nil
 	}
 	// PROFILE-P3 Phase A validation: refuse destination collisions in
@@ -1197,8 +1372,10 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 			return changeErr
 		}
 		pointerChange = &change
-	} else if newSettings.ProfileName != "" && (profileChanged || closureChanged || frozenChanged) {
-		generation, generationErr := profilefiles.NewGenerationWithSnapshot(newSettings.Enabled, newDB.ProfileClosures[newSettings.ProfileName], newDB.ProfileFrozen[newSettings.ProfileName], newSettings.ProfileName, channelSnapshotForPlan(plan, newSettings))
+	} else if newSettings.ProfileName != "" && (profileChanged || declarationChanged || closureChanged || frozenChanged) {
+		// Sealed Enabled = resolved concrete roots (see
+		// generationEnabledRoots), never the raw declaration verbatim.
+		generation, generationErr := profilefiles.NewGenerationWithSnapshot(generationEnabledRoots(newSettings, plan), newDB.ProfileClosures[newSettings.ProfileName], newDB.ProfileFrozen[newSettings.ProfileName], newSettings.ProfileName, channelSnapshotForPlan(plan, newSettings))
 		if generationErr != nil {
 			return generationErr
 		}
@@ -1241,7 +1418,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		return apperrors.New("io_error", err.Error())
 	}
 	journal := transaction.Journal{StageRoot: stageRoot, DatabaseExisted: exists, DatabaseBackup: backup, Moves: moves, Links: links, Files: fileChanges}
-	if profileChanged {
+	if declarationChanged {
 		profileExisted, profileBackup, profileErr := transaction.DatabaseBackup(newSettings.ProfilePath)
 		if profileErr != nil {
 			return apperrors.New("io_error", profileErr.Error())
@@ -1250,7 +1427,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		journal.ProfileName = newSettings.ProfileName
 		journal.ProfileExisted = profileExisted
 		journal.ProfileBackup = profileBackup
-		journal.ProfileContent = []byte(settingsformat.EncodeProfileTOML(newSettings.Enabled))
+		journal.ProfileContent = declarationContent
 	}
 	if loadedChanged {
 		currentExisted, currentBackup, currentErr := transaction.DatabaseBackup(paths.CurrentProfile)
