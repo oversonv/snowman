@@ -66,11 +66,17 @@ func loadLegacyFlatDatabase(path string, raw []byte, readOnly bool) (domain.Data
 			return domain.Database{}, err
 		}
 	}
-	if !readOnly {
-		if err := SaveDatabase(path, db); err != nil {
-			return domain.Database{}, err
+	// Mirror the current-schema load's Packages->Artifacts copy (the
+	// removed save used to perform it as a side effect).
+	for _, pkg := range db.Packages {
+		if pkg.Dir != "" {
+			db.Artifacts[pkg.Dir] = pkg
 		}
 	}
+	// Phase 3: loads never write. The converted current-schema view
+	// reaches disk at the next commit's journaled DB write; until
+	// then the flat file is re-converted identically on every load.
+	_ = readOnly
 	return db, nil
 }
 

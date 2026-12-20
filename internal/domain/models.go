@@ -108,6 +108,17 @@ type ProfileGeneration struct {
 	Enabled       []string          `json:"enabled"`
 	Closure       map[string]string `json:"closure"`
 	Frozen        map[string]string `json:"frozen"`
+	// FrozenGlobal is the store-wide freeze registry snapshot as of
+	// this generation's seal (DERIVED-DB M-1): normalized name ->
+	// pinned version, including pins for packages absent from this
+	// profile. A pointer distinguishes "sealed snapshot" (non-nil,
+	// possibly empty after a total unfreeze) from pre-change
+	// manifests (nil, field absent). omitempty+nil keeps old
+	// manifests byte-identical under the digest; derivation takes
+	// the newest current generation's snapshot when any sealed
+	// snapshot exists, else falls back to the union of per-profile
+	// Frozen pins (legacy cohort only).
+	FrozenGlobal *map[string]string `json:"frozen_global,omitempty"`
 	// Channels is the lock snapshot (PROFILE-P2): per-channel
 	// identity of the indexes consulted during THIS resolution.
 	// omitempty keeps pre-P2 manifests byte-identical under the

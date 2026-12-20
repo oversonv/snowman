@@ -1398,6 +1398,13 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		if generationErr != nil {
 			return generationErr
 		}
+		// DERIVED-DB M-1: seal the post-commit global freeze registry
+		// so cache-less derivation regenerates it exactly (global-only
+		// pins included; newest snapshot wins on rebuild).
+		generation, generationErr = profilefiles.WithFrozenGlobal(generation, newDB.FrozenPackages)
+		if generationErr != nil {
+			return generationErr
+		}
 		newSettings.GenerationID = generation.ID
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = generation.ID

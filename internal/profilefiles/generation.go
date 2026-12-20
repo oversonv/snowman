@@ -180,12 +180,32 @@ func validateChannelSnapshot(channels []domain.ChannelSnapshot) error {
 	return nil
 }
 
+// validateFrozenGlobal checks the sealed global freeze registry
+// snapshot shape (DERIVED-DB M-1). Absent (nil, pre-change manifests)
+// is valid. Entries are NOT checked against this profile's closure:
+// global pins legitimately name packages absent from the sealing
+// profile.
+func validateFrozenGlobal(frozenGlobal *map[string]string) error {
+	if frozenGlobal == nil {
+		return nil
+	}
+	for name, pinned := range *frozenGlobal {
+		if name == "" || !version.IsValid(pinned) {
+			return apperrors.New("invalid_database", "profile generation contains an invalid global frozen package")
+		}
+	}
+	return nil
+}
+
 // Encode validates and encodes a generation manifest.
 func Encode(generation domain.ProfileGeneration) ([]byte, error) {
 	if generation.SchemaVersion != SchemaVersion || !IDPattern.MatchString(generation.ID) || generation.Profile == "" || generation.CreatedAt.IsZero() {
 		return nil, apperrors.New("invalid_database", "profile generation metadata is incomplete")
 	}
 	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return nil, err
+	}
+	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return nil, err
 	}
 	digest, err := Digest(generation)
@@ -208,6 +228,9 @@ func ValidatePayload(raw []byte, profile, id string) error {
 		return apperrors.New("invalid_database", "profile generation identity or schema is invalid")
 	}
 	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return err
+	}
+	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return err
 	}
 	digest, err := Digest(generation)
@@ -257,6 +280,9 @@ func Validate(generation domain.ProfileGeneration, artifacts map[string]domain.I
 		return apperrors.New("invalid_database", "profile generation schema or ID is invalid")
 	}
 	if err := validateChannelSnapshot(generation.Channels); err != nil {
+		return err
+	}
+	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return err
 	}
 	digest, err := Digest(generation)
@@ -365,6 +391,35 @@ func listProfileFilenames(profilesDir string) ([]string, error) {
 	}
 	sort.Strings(filenames)
 	return filenames, nil
+}
+
+// ListAll returns every profile's retained generations keyed by profile
+// filename ("name.toml"), plus each profile's current generation ID
+// ("" when the profile has no generations). A missing profiles
+// directory yields empty maps (fresh install). Profiles are visited in
+// sorted filename order (map insertion is irrelevant to callers, but
+// error precedence is deterministic). Any broken profile surfaces as
+// an error, matching List.
+func ListAll(profilesDir string) (map[string][]domain.ProfileGeneration, map[string]string, error) {
+	generationsByProfile := map[string][]domain.ProfileGeneration{}
+	currentByProfile := map[string]string{}
+	profiles, err := listProfileFilenames(profilesDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return generationsByProfile, currentByProfile, nil
+		}
+		return nil, nil, apperrors.Wrap("io_error", "list profiles", err)
+	}
+	for _, profile := range profiles {
+		name := strings.TrimSuffix(profile, ".toml")
+		generations, current, err := List(profilesDir, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		generationsByProfile[profile] = generations
+		currentByProfile[profile] = current
+	}
+	return generationsByProfile, currentByProfile, nil
 }
 
 // ReferencedArtifactIDs returns the set of artifact IDs referenced by the

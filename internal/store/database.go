@@ -38,13 +38,49 @@ func LoadDatabase(path string) (domain.Database, error) {
 	return LoadDatabaseWithOptions(path, false)
 }
 
-// loadDatabaseWithOptions validates database state without repairing or
-// migrating files when readOnly is true. Read-only CLI commands must not
-// mutate package metadata as a side effect of inspecting it.
+// loadDatabaseWithOptions loads the store database view. store.json is
+// a derived cache (Phase 3): loads NEVER write the file. Legacy
+// promotion and stale-record cleaning happen in memory only and reach
+// disk at the next commit's journaled DB write. A missing or corrupt
+// (unparseable / failing validation) cache is rebuilt from generation
+// manifests + store artifacts with a warning, instead of bricking.
+// Deliberately still fatal: a newer schema_version, an unknown
+// top-level field (both signal a newer binary's format, where silent
+// rebuild would downgrade data), a JSON null tombstone, and legacy
+// promotion conflicts (differing same-Dir records would lose data).
+// readOnly is retained for caller compatibility; every load is now
+// read-only with respect to the filesystem.
 func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error) {
+	_ = readOnly
+	root := filepath.Dir(filepath.Dir(path))
+	storePath := filepath.Join(root, "store")
+	profilesDir := filepath.Join(root, "profiles")
+
+	rebuild := func(reason string, warn bool) (domain.Database, error) {
+		view, viewErr := generationDerivedView(profilesDir)
+		if viewErr != nil {
+			return domain.Database{}, viewErr
+		}
+		db, rebuildErr := rebuildDatabaseFromGenerations(storePath, profilesDir, view)
+		if rebuildErr != nil {
+			return domain.Database{}, rebuildErr
+		}
+		if err := validateDatabase(db, storePath); err != nil {
+			return domain.Database{}, apperrors.New("invalid_database", err.Error())
+		}
+		if warn || (reason == "missing" && view.present) {
+			warnRebuild(path, reason)
+		}
+		return db, nil
+	}
+
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return EmptyDatabase(), nil
+		// Missing cache: semantically a no-op. Derivation from
+		// generations/store yields the identical view; with no
+		// evidence on disk it is simply the empty database. Only
+		// warn when there was something to rebuild from.
+		return rebuild("missing", false)
 	}
 	if err != nil {
 		return domain.Database{}, apperrors.New("io_error", err.Error())
@@ -54,7 +90,8 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 	}
 	// Probe schema_version alone, before any content-based fallthrough:
 	// a newer-schema file must be rejected as too new even when its
-	// content maps are absent/null, instead of reaching the legacy loader.
+	// content maps are absent/null, instead of reaching the legacy loader
+	// or the rebuild path (rebuilding would silently downgrade it).
 	var probe struct {
 		SchemaVersion *int `json:"schema_version"`
 	}
@@ -62,94 +99,110 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 	if probeErr == nil && probe.SchemaVersion != nil && *probe.SchemaVersion > databaseSchemaVersion {
 		return domain.Database{}, apperrors.New("invalid_database", fmt.Sprintf("database schema %d is newer than supported schema %d", *probe.SchemaVersion, databaseSchemaVersion))
 	}
+	var topLevel map[string]json.RawMessage
+	topLevelErr := json.Unmarshal(raw, &topLevel)
 	// Current-schema files are identified by schema_version or any known
 	// top-level Database key. Legacy flat files (arbitrary package-name
 	// keys) are not current-schema and keep the legacy loader below.
 	isCurrentSchema := probeErr == nil && probe.SchemaVersion != nil
+	if !isCurrentSchema && topLevelErr == nil {
+		for key := range topLevel {
+			switch key {
+			case "schema_version", "packages", "legacy_packages", "artifacts", "profile_closures", "profile_frozen", "frozen_packages":
+				isCurrentSchema = true
+			}
+		}
+	}
 	if !isCurrentSchema {
-		var topLevel map[string]json.RawMessage
-		if json.Unmarshal(raw, &topLevel) == nil {
-			for key := range topLevel {
-				switch key {
-				case "schema_version", "packages", "legacy_packages", "artifacts", "profile_closures", "profile_frozen", "frozen_packages":
-					isCurrentSchema = true
-				}
-			}
+		// Not a current-schema file. If it is not even a JSON object
+		// (garbage/truncated), the cache is corrupt: rebuild. A valid
+		// flat legacy object keeps the legacy loader.
+		if topLevelErr != nil {
+			return rebuild(topLevelErr.Error(), true)
+		}
+		return loadLegacyFlatDatabase(path, raw, readOnly)
+	}
+	// Strict decoding: unknown fields (e.g. written by a newer
+	// snowman) must fail loudly instead of being silently dropped
+	// by the struct re-marshal in SaveDatabase.
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var db domain.Database
+	if err := decoder.Decode(&db); err != nil {
+		if isUnknownFieldError(err) {
+			return domain.Database{}, apperrors.New("invalid_database", err.Error())
+		}
+		// Syntax/type corruption: the cache is rebuildable by design.
+		return rebuild(err.Error(), true)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("trailing data after database JSON value")
+		}
+		return rebuild(err.Error(), true)
+	}
+	if db.SchemaVersion > databaseSchemaVersion {
+		return domain.Database{}, apperrors.New("invalid_database", fmt.Sprintf("database schema %d is newer than supported schema %d", db.SchemaVersion, databaseSchemaVersion))
+	}
+	if db.SchemaVersion == 0 {
+		db.SchemaVersion = databaseSchemaVersion
+	}
+	if db.LegacyPackages == nil {
+		db.LegacyPackages = map[string]domain.InstalledPackage{}
+	}
+	if db.Packages == nil {
+		db.Packages = map[string]domain.InstalledPackage{}
+	}
+	if db.Artifacts == nil {
+		db.Artifacts = map[string]domain.InstalledPackage{}
+	}
+	if db.ProfileClosures == nil {
+		db.ProfileClosures = map[string]map[string]string{}
+	}
+	if db.ProfileFrozen == nil {
+		db.ProfileFrozen = map[string]map[string]string{}
+	}
+	if db.FrozenPackages == nil {
+		db.FrozenPackages = map[string]string{}
+	}
+	for _, pkg := range db.Packages {
+		if pkg.Dir != "" {
+			db.Artifacts[pkg.Dir] = pkg
 		}
 	}
-	if isCurrentSchema {
-		// Strict decoding: unknown fields (e.g. written by a newer
-		// snowman) must fail loudly instead of being silently dropped
-		// by the struct re-marshal in SaveDatabase.
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.DisallowUnknownFields()
-		var db domain.Database
-		if err := decoder.Decode(&db); err != nil {
-			return domain.Database{}, apperrors.New("invalid_database", err.Error())
-		}
-		var extra any
-		if err := decoder.Decode(&extra); err != io.EOF {
-			if err == nil {
-				err = fmt.Errorf("trailing data after database JSON value")
-			}
-			return domain.Database{}, apperrors.New("invalid_database", err.Error())
-		}
-		if db.SchemaVersion > databaseSchemaVersion {
-			return domain.Database{}, apperrors.New("invalid_database", fmt.Sprintf("database schema %d is newer than supported schema %d", db.SchemaVersion, databaseSchemaVersion))
-		}
-		if db.SchemaVersion == 0 {
-			db.SchemaVersion = databaseSchemaVersion
-		}
-		if db.LegacyPackages == nil {
-			db.LegacyPackages = map[string]domain.InstalledPackage{}
-		}
-		if db.Packages == nil {
-			db.Packages = map[string]domain.InstalledPackage{}
-		}
-		if db.Artifacts == nil {
-			db.Artifacts = map[string]domain.InstalledPackage{}
-		}
-		if db.ProfileClosures == nil {
-			db.ProfileClosures = map[string]map[string]string{}
-		}
-		if db.ProfileFrozen == nil {
-			db.ProfileFrozen = map[string]map[string]string{}
-		}
-		if db.FrozenPackages == nil {
-			db.FrozenPackages = map[string]string{}
-		}
-		for _, pkg := range db.Packages {
-			if pkg.Dir != "" {
-				db.Artifacts[pkg.Dir] = pkg
-			}
-		}
-		// LEG-02: promote any legacy_packages records into Artifacts and
-		// clear the map before validation, so validation sees them as
-		// ordinary artifacts and the next save purges the legacy key. A
-		// promotion error (empty/unsafe Dir, differing same-Dir collision)
-		// fails the load loudly on every path incl. readOnly — restoring
-		// the pre-fix legacy sweep's rejection — and leaves the file and
-		// db untouched (two-phase promotion, see legacy.go).
-		promotedLegacy, promoteErr := promoteLegacyPackages(&db)
-		if promoteErr != nil {
-			return domain.Database{}, promoteErr
-		}
-		storePath := filepath.Join(filepath.Dir(filepath.Dir(path)), "store")
-		if err := validateDatabase(db, storePath); err != nil {
-			return domain.Database{}, apperrors.New("invalid_database", err.Error())
-		}
-		changed := promotedLegacy
-		if !readOnly && cleanMissingUnreferencedArtifacts(storePath, &db) {
-			changed = true
-		}
-		if changed && !readOnly {
-			if err := SaveDatabase(path, db); err != nil {
-				return domain.Database{}, err
-			}
-		}
-		return db, nil
+	// LEG-02: promote any legacy_packages records into Artifacts and
+	// clear the map before validation, so validation sees them as
+	// ordinary artifacts and the next save purges the legacy key. A
+	// promotion error (empty/unsafe Dir, differing same-Dir collision)
+	// fails the load loudly on every path incl. readOnly — restoring
+	// the pre-fix legacy sweep's rejection — and leaves the file and
+	// db untouched (two-phase promotion, see legacy.go).
+	if _, promoteErr := promoteLegacyPackages(&db); promoteErr != nil {
+		return domain.Database{}, promoteErr
 	}
-	return loadLegacyFlatDatabase(path, raw, readOnly)
+	if err := validateDatabase(db, storePath); err != nil {
+		// Corrupt cache content (invalid records, dangling closure
+		// references): rebuild from generations/store rather than
+		// bricking every command. Artifact *content* corruption is
+		// untouched here — VerifyStoredPackage paths still fail.
+		return rebuild(err.Error(), true)
+	}
+	// Valid cache: supplement any generation-derived gaps (profiles
+	// the cache has no closure for, generation-referenced artifacts
+	// it lacks), then clean stale records in memory only. The file
+	// is never written by a load; the next commit persists the view.
+	if view, viewErr := generationDerivedView(profilesDir); viewErr == nil {
+		supplementFromGenerations(&db, storePath, view)
+	}
+	cleanMissingUnreferencedArtifacts(storePath, &db)
+	return db, nil
+}
+
+// isUnknownFieldError reports whether a strict-decode error is an
+// unknown-field rejection (newer-format signal, kept fatal).
+func isUnknownFieldError(err error) bool {
+	return strings.Contains(err.Error(), "unknown field")
 }
 
 // cleanMissingUnreferencedArtifacts removes stale database records only when
