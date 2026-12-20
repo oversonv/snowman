@@ -100,7 +100,9 @@ func (f lockFixture) snapshotPath(identity string) string {
 }
 
 // Seal at v1, mutate to v2-only: locked profiles update keeps the
-// v1 closure exactly (Dirs unchanged); --refresh moves to 2.0.
+// v1 closure exactly (Dirs unchanged); --refresh bypasses the lock
+// but resolves the same exact 1.0.0 from the live index (and fails
+// when 1.0.0 has left the live index).
 func TestLockProfilesUpdateUsesSnapshotUntilRefresh(t *testing.T) {
 	fix := newLockFixture(t)
 	fix.install(t, "fixture#pkga#1.0.0")
@@ -131,13 +133,34 @@ func TestLockProfilesUpdateUsesSnapshotUntilRefresh(t *testing.T) {
 		t.Fatalf("locked update moved pkglib: %+v (was %+v)", after["pkglib"], before["pkglib"])
 	}
 
-	// Explicit refresh resolves live newest.
+	// --refresh bypasses the lock (live index) but keeps EXACT stored
+	// versions: with 1.0.0 and 2.0.0 both live, refresh must stay at
+	// 1.0.0 (a latest-bump would pick 2.0.0 — this leg discriminates).
+	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "lib1": fix.debLib1, "lib2": fix.debLib2})
 	if err := fix.update(t, app.ExecutionOptions{ForceRefresh: true}); err != nil {
 		t.Fatalf("refresh profiles update: %v", err)
 	}
 	after = fix.installed(t)
-	if after["pkga"].Version != "2.0.0" || after["pkglib"].Version != "2.0.0" {
-		t.Fatalf("refresh update = pkga %q pkglib %q, want 2.0.0/2.0.0", after["pkga"].Version, after["pkglib"].Version)
+	if after["pkga"].Version != "1.0.0" || after["pkga"].Dir != before["pkga"].Dir {
+		t.Fatalf("refresh (exact) moved pkga: %+v, want exact 1.0.0 %+v", after["pkga"], before["pkga"])
+	}
+	if after["pkglib"].Version != "1.0.0" || after["pkglib"].Dir != before["pkglib"].Dir {
+		t.Fatalf("refresh (exact) moved pkglib: %+v, want exact 1.0.0 %+v", after["pkglib"], before["pkglib"])
+	}
+
+	// --refresh against a v2-only live index: exact 1.0.0 is gone, so
+	// refresh must FAIL (version_not_found) rather than bump to 2.0.0,
+	// and the locked closure stays untouched.
+	fix.repo.set(t, map[string][]byte{"a2": fix.debA2, "lib2": fix.debLib2})
+	err := fix.update(t, app.ExecutionOptions{ForceRefresh: true})
+	if err == nil {
+		t.Fatal("refresh profiles update against v2-only index succeeded, want exact-version failure")
+	}
+	if !strings.Contains(err.Error(), "pkga 1.0.0") {
+		t.Fatalf("refresh failure must name exact pkga 1.0.0: %v", err)
+	}
+	if got := fix.installed(t); got["pkga"].Version != "1.0.0" || got["pkglib"].Version != "1.0.0" {
+		t.Fatalf("failed refresh changed closure: %+v", got)
 	}
 }
 

@@ -776,15 +776,18 @@ func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, op
 	}
 	for _, locked := range generation.Channels {
 		if locked.IndexIdentity == "" {
+			config.ReportWarning(fmt.Sprintf("lock snapshot for channel %s has no index identity; resolving against live index", locked.Name))
 			continue
 		}
 		channel, ok := apt.RepositoryChannel(settings, locked.Name)
 		if !ok {
+			config.ReportWarning(fmt.Sprintf("locked channel %s is not configured; resolving against live indexes", locked.Name))
 			continue
 		}
 		if locked.URL != "" && channel.URL != locked.URL {
 			// The channel moved since the lock was sealed; the
 			// locked identity belongs to another URL. Resolve live.
+			config.ReportWarning(fmt.Sprintf("channel %s URL changed since generation %s was sealed; lock snapshot not applied, resolving against live index", locked.Name, generation.ID))
 			continue
 		}
 		index, found, err := apt.LoadIndexSnapshot(cacheDir, channel, locked.IndexIdentity)
@@ -823,8 +826,10 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 	// LOCK-P1: profiles update re-resolves the profile's EXISTING
 	// closure, so by default it resolves against the lock snapshot
 	// of the current generation (identity-verified at load; mismatch
-	// is a hard error). --refresh (ForceRefresh) is the explicit
-	// live intent: no lock preload, and roots resolve to latest.
+	// is a hard error). --refresh (ForceRefresh) only skips the lock
+	// preload (and bypasses the disk index cache via cacheOptions):
+	// roots still resolve at their EXACT stored concrete versions,
+	// now against the live index. Newest-bumping remains env update.
 	// A missing snapshot falls back to the live index with a
 	// warning; a pre-P2 generation (no Channels) resolves live with
 	// no warning.
@@ -837,9 +842,6 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 		packageName, oldVersion, err := gversion.ParseStoredPackageVersion(spec)
 		if err != nil {
 			return err
-		}
-		if opts.ForceRefresh {
-			oldVersion = "latest"
 		}
 		preferredRepo := ""
 		if installed, exists := profileDB.Packages[gversion.NormalizePackageName(packageName)]; exists {
