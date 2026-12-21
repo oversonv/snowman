@@ -43,7 +43,8 @@ func LoadDatabase(path string) (domain.Database, error) {
 // promotion and stale-record cleaning happen in memory only and reach
 // disk at the next commit's journaled DB write. A missing or corrupt
 // (unparseable / failing validation) cache is rebuilt from generation
-// manifests + store artifacts with a warning, instead of bricking.
+// manifests + store artifacts; corrupt existing caches warn, while a
+// cache that has never been created is a normal state and stays silent.
 // Deliberately still fatal: a newer schema_version, an unknown
 // top-level field (both signal a newer binary's format, where silent
 // rebuild would downgrade data), a JSON null tombstone, and legacy
@@ -68,7 +69,7 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 		if err := validateDatabase(db, storePath); err != nil {
 			return domain.Database{}, apperrors.New("invalid_database", err.Error())
 		}
-		if warn || (reason == "missing" && view.present) {
+		if warn {
 			warnRebuild(path, reason)
 		}
 		return db, nil

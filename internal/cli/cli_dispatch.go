@@ -3,13 +3,16 @@ package cli
 import (
 	"context"
 	"fmt"
-	"github.com/oversonv/snowman/internal/app"
-	"github.com/oversonv/snowman/internal/config"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/oversonv/snowman/internal/app"
+	"github.com/oversonv/snowman/internal/config"
+	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/repository/apt"
 )
 
 func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat string, jsonOutput bool) int {
@@ -85,29 +88,44 @@ func dispatchChannelCommandWithFlags(ctx context.Context, command string, args [
 			targets = append(targets, channel)
 		}
 		type channelFetchJSON struct {
-			Channel Channel       `json:"channel"`
-			Status  ChannelStatus `json:"status"`
+			Channel Channel                `json:"channel"`
+			Status  ChannelStatus          `json:"status"`
+			Error   *channelFetchErrorJSON `json:"error,omitempty"`
 		}
-		var jsonResults []channelFetchJSON
+		var successes, failures int
+		jsonResults := make([]channelFetchJSON, 0, len(targets))
 		for _, channel := range targets {
+			fetchErr := channelFetchKeyringError(channel)
 			var progress *operationProgress
-			if !jsonOutput {
+			if !jsonOutput && fetchErr == nil {
 				progress = startOperationProgress("Checking channel")
 			}
-			status, err := app.FetchChannelStatus(ctx, channel)
+			status := ChannelStatus{}
+			if fetchErr == nil {
+				status, fetchErr = app.FetchChannelStatus(ctx, channel)
+			}
 			if progress != nil {
-				if err == nil {
+				if fetchErr == nil {
 					progress.complete()
 				} else {
 					progress.abort()
 				}
 			}
-			if err != nil {
-				return reportError(ctx, err)
+			result := channelFetchJSON{Channel: channel, Status: status}
+			if fetchErr != nil {
+				failures++
+				fetchErr = channelFetchErrorWithContext(channel, fetchErr)
+				if jsonOutput {
+					result.Error = channelFetchErrorDetails(fetchErr)
+				} else {
+					renderChannelFetchFailure(ctx, channel, fetchErr, channelFetchKeyringErrorCorrection(fetchErr))
+				}
+			} else {
+				successes++
 			}
 			if jsonOutput {
-				jsonResults = append(jsonResults, channelFetchJSON{Channel: channel, Status: status})
-			} else {
+				jsonResults = append(jsonResults, result)
+			} else if fetchErr == nil {
 				renderChannelFetch(channel, status)
 			}
 		}
@@ -116,8 +134,80 @@ func dispatchChannelCommandWithFlags(ctx context.Context, command string, args [
 				return reportError(ctx, err)
 			}
 		}
+		if len(targets) > 1 && !jsonOutput {
+			fmt.Printf("%s %s\n", uvSummaryLabel("Fetched:"), uvBright(fmt.Sprintf("%d succeeded, %d failed", successes, failures)))
+		}
+		if failures > 0 {
+			return 1
+		}
 	}
 	return 0
+}
+
+type channelFetchErrorJSON struct {
+	Code     string `json:"code"`
+	Headline string `json:"headline"`
+	Detail   string `json:"detail"`
+}
+
+func channelFetchKeyringError(channel Channel) error {
+	path := apt.ChannelKeyringPath(channel)
+	if !apt.IsSnowpkgChannel(channel) && path == "" {
+		return nil
+	}
+	if path == "" {
+		return apperrors.New("repository_signature", fmt.Sprintf("channel %q: repository keyring %q is unavailable: no keyring path is configured", channel.Name, path))
+	}
+	if _, err := os.Stat(path); err != nil {
+		return apperrors.New("repository_signature", fmt.Sprintf("channel %q: repository keyring %q is unavailable: %v", channel.Name, path, err))
+	}
+	return nil
+}
+
+func channelFetchKeyringErrorCorrection(err error) string {
+	if appErr, ok := apperrors.As(err); ok && strings.Contains(appErr.Detail, "repository keyring") {
+		return "install the channel keyring (re-run Snowman install, or use 'snowman channel install --keyring <path> ...')"
+	}
+	return ""
+}
+
+func channelFetchErrorWithContext(channel Channel, err error) error {
+	if appErr, ok := apperrors.As(err); ok {
+		if strings.Contains(appErr.Detail, fmt.Sprintf("channel %q", channel.Name)) {
+			return err
+		}
+		return &apperrors.AppError{
+			Code:   appErr.Code,
+			Detail: fmt.Sprintf("channel %q: %s", channel.Name, appErr.Detail),
+			Cause:  appErr.Cause,
+		}
+	}
+	return &apperrors.AppError{
+		Code:   apperrors.CodeInternalError,
+		Detail: fmt.Sprintf("channel %q: %v", channel.Name, err),
+		Cause:  err,
+	}
+}
+
+func channelFetchErrorDetails(err error) *channelFetchErrorJSON {
+	appErr, ok := apperrors.As(err)
+	if !ok {
+		appErr = &apperrors.AppError{Code: apperrors.CodeInternalError, Detail: err.Error()}
+	}
+	return &channelFetchErrorJSON{
+		Code:     appErr.Code,
+		Headline: appErr.Headline(),
+		Detail:   appErr.Detail,
+	}
+}
+
+func renderChannelFetchFailure(ctx context.Context, channel Channel, err error, correction string) {
+	colored := uvColorsEnabled()
+	fmt.Println(styleUsage("Channel: "+channel.Name, colorUsageHeading, colored))
+	if channel.URL != "" {
+		fmt.Printf("  %s %s\n", styleUsage("URL:", colorUsageHeading, colored), styleUsage(channel.URL, colorUsageBright, colored))
+	}
+	reportErrorWithCorrection(ctx, err, correction)
 }
 
 func dispatchProfileCommand(ctx context.Context, command string, args []string, paths AppPaths, db Database, settings Settings, execOpts app.ExecutionOptions, readOnly bool, gc bool) int {

@@ -74,9 +74,36 @@ func envListOutput(t *testing.T) (int, string) {
 	})
 }
 
+func envListOutputWithStderr(t *testing.T) (int, string, string) {
+	t.Helper()
+	var code int
+	var stderr string
+	_, stdout := captureOutputFile(t, &os.Stdout, func() int {
+		code, stderr = captureOutputFile(t, &os.Stderr, func() int {
+			return runCLI(context.Background(), []string{"env", "list"})
+		})
+		return code
+	})
+	return code, stdout, stderr
+}
+
+func TestFreshEnvListHasNoStoreWarning(t *testing.T) {
+	paths := sandboxPaths(t)
+	code, stdout, stderr := envListOutputWithStderr(t)
+	if code != 0 || stdout != "No packages are installed.\n" {
+		t.Fatalf("fresh env list code=%d stdout=%q", code, stdout)
+	}
+	if stderr != "" {
+		t.Fatalf("fresh env list stderr = %q, want empty", stderr)
+	}
+	if _, err := os.Stat(paths.Database); !os.IsNotExist(err) {
+		t.Fatalf("read-only env list created store.json, stat err=%v", err)
+	}
+}
+
 // Phase 3 end-to-end: freeze survives cache deletion, read-only env
-// list performs zero writes, and a corrupt cache rebuilds silently
-// into an identical view with flows still working.
+// list performs zero writes, a missing cache stays silent, and a corrupt
+// cache warns while rebuilding an identical view with flows still working.
 func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	paths := derivedInstallDemo(t)
 
@@ -112,9 +139,12 @@ func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	if err := os.Remove(paths.Database); err != nil {
 		t.Fatal(err)
 	}
-	code, afterDelete := envListOutput(t)
+	code, afterDelete, stderr := envListOutputWithStderr(t)
 	if code != 0 || afterDelete != before {
 		t.Fatalf("post-delete env list code=%d\nbefore %q\nafter  %q", code, before, afterDelete)
+	}
+	if stderr != "" {
+		t.Fatalf("env list after deleting store.json warned: %q", stderr)
 	}
 	if _, err := os.Stat(paths.Database); !os.IsNotExist(err) {
 		t.Fatalf("read-only load recreated store.json, stat err=%v", err)
@@ -134,9 +164,12 @@ func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	if err := os.WriteFile(paths.Database, []byte("garbage{{{truncated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, afterCorrupt := envListOutput(t)
+	code, afterCorrupt, stderr := envListOutputWithStderr(t)
 	if code != 0 || afterCorrupt != before {
 		t.Fatalf("post-corrupt env list code=%d\nbefore %q\nafter  %q", code, before, afterCorrupt)
+	}
+	if !strings.Contains(stderr, "Warning: store database ") || !strings.Contains(stderr, " is corrupt (") {
+		t.Fatalf("corrupt store.json warning missing or inaccurate: %q", stderr)
 	}
 
 	// Mutating flow still works on the rebuilt view (unfreeze), and
