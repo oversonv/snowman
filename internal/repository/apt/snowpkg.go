@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -114,7 +115,7 @@ func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, op
 			// LOCK-P1: snapshot the verified cached raw bytes too.
 			if !opts.DryRun {
 				if err := persistSpkgIndexSnapshot(opts.CacheDir, index, raw); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+					console.RenderWarningTree(os.Stderr, fmt.Sprintf("could not save index snapshot for %s: %v", channel.Name, err), "", "", console.ColorsEnabled(os.Stderr))
 				}
 			}
 			return index, nil
@@ -139,11 +140,11 @@ func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, op
 	}
 	if opts.CacheDir != "" && !opts.DryRun {
 		if err := saveSnowpkgToDiskCache(opts.CacheDir, channel, indexRaw, sigRaw); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not save repository cache for %s: %v\n", channel.Name, err)
+			console.RenderWarningTree(os.Stderr, fmt.Sprintf("could not save repository cache for %s: %v", channel.Name, err), "", "", console.ColorsEnabled(os.Stderr))
 		}
 		// LOCK-P1: persist the content-addressed index snapshot.
 		if err := persistSpkgIndexSnapshot(opts.CacheDir, result, indexRaw); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+			console.RenderWarningTree(os.Stderr, fmt.Sprintf("could not save index snapshot for %s: %v", channel.Name, err), "", "", console.ColorsEnabled(os.Stderr))
 		}
 	}
 	return result, nil

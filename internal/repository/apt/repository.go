@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/debuglog"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -1121,7 +1122,7 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 			// lands in the content-addressed snapshot store.
 			if !opts.DryRun {
 				if err := persistAPTIndexSnapshot(opts.CacheDir, index, decoded); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+					console.RenderWarningTree(os.Stderr, fmt.Sprintf("could not save index snapshot for %s: %v", channel.Name, err), "", "", console.ColorsEnabled(os.Stderr))
 				}
 			}
 			return index, nil
@@ -1143,14 +1144,14 @@ func LoadRepositoryIndex(ctx context.Context, channel domain.Channel, opts Cache
 		// apt must not import cli (cycle). The "single renderer"
 		// claim in internal/config applies to the config layer only.
 		if err := saveVerifiedRepositoryIndexToDiskCache(opts.CacheDir, channel, index, material); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not save repository cache for %s: %v\n", channel.Name, err)
+			console.RenderWarningTree(os.Stderr, fmt.Sprintf("could not save repository cache for %s: %v", channel.Name, err), "", "", console.ColorsEnabled(os.Stderr))
 		}
 		// LOCK-P1: persist the content-addressed index snapshot at
 		// load time (same gating), so every consulted index is
 		// available for locked resolution by identity.
 		if material != nil {
 			if err := persistAPTIndexSnapshot(opts.CacheDir, index, material.Decoded); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not save index snapshot for %s: %v\n", channel.Name, err)
+				console.RenderWarningTree(os.Stderr, fmt.Sprintf("could not save index snapshot for %s: %v", channel.Name, err), "", "", console.ColorsEnabled(os.Stderr))
 			}
 		}
 	}

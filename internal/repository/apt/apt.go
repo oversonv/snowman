@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/oversonv/snowman/internal/archive/deb"
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/version"
@@ -282,7 +283,7 @@ func loadAPTIndexVerified(ctx context.Context, channel domain.Channel) (domain.R
 			return domain.RepositoryIndex{}, nil, apperrors.New("invalid_repository", "invalid Packages index: "+err.Error())
 		}
 		for _, stanza := range skipped {
-			fmt.Fprintf(os.Stderr, "Warning: skipping APT Packages stanza with invalid Package or Version %s\n", stanza)
+			console.RenderWarningTree(os.Stderr, fmt.Sprintf("Skipping APT Packages stanza with invalid Package or Version %s", stanza), "", "", console.ColorsEnabled(os.Stderr))
 		}
 		if err := mergeAPTEntries(&result, entries, channel.Architecture); err != nil {
 			return domain.RepositoryIndex{}, nil, err

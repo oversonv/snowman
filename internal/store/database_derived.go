@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/profilefiles"
@@ -386,5 +387,7 @@ func rebuildDatabaseFromGenerations(storePath, profilesDir string, view derivedV
 // signal that store.json was treated as corrupt/missing evidence and
 // the view was derived instead.
 func warnRebuild(path, reason string) {
-	fmt.Fprintf(os.Stderr, "warning: store database %s is unreadable (%s); rebuilt cache from generation manifests and store artifacts\n", path, reason)
+	console.RenderWarningTree(os.Stderr,
+		fmt.Sprintf("store database %s is unreadable (%s); rebuilt cache from generation manifests and store artifacts", path, reason),
+		"", "", console.ColorsEnabled(os.Stderr))
 }

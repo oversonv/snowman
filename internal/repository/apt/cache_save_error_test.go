@@ -87,7 +87,7 @@ func TestLoadRepositoryIndexCacheSaveFailureWarnsAndReturnsIndex(t *testing.T) {
 	if got.File != "pool/main/d/demo/demo_1.0-1_aarch64.deb" || got.SHA256 != strings.Repeat("a", 64) {
 		t.Fatalf("fetched index not returned usable after cache-save failure: %#v", got)
 	}
-	if !strings.Contains(string(stderrText), "warning: could not save repository cache for termux:") {
+	if !strings.Contains(string(stderrText), "Warning: could not save repository cache for termux:") {
 		t.Fatalf("expected channel-named cache-save warning on stderr, got %q", stderrText)
 	}
 }

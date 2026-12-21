@@ -49,7 +49,7 @@ func TestWarningSinkCapturesProfileConflictWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("post-restore ReportWarning: %v", err)
 	}
-	if !strings.Contains(warning, "warning: post-restore probe\n") {
+	if !strings.Contains(warning, "Warning: post-restore probe\n") {
 		t.Fatalf("default stderr sink not restored: %q", warning)
 	}
 }
@@ -95,7 +95,7 @@ func TestWarningSinkOutOfOrderAndDoubleRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("post-restoreB ReportWarning: %v", err)
 	}
-	if !strings.Contains(warning, "warning: post-out-of-order probe\n") {
+	if !strings.Contains(warning, "Warning: post-out-of-order probe\n") {
 		t.Fatalf("expected default stderr writer after restoreB, got stderr=%q a=%q b=%q", warning, aMsgs, bMsgs)
 	}
 	if len(aMsgs) != 0 || len(bMsgs) != 2 {
@@ -111,7 +111,7 @@ func TestWarningSinkOutOfOrderAndDoubleRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("double restoreB ReportWarning: %v", err)
 	}
-	if !strings.Contains(warning, "warning: double-restore-b probe\n") {
+	if !strings.Contains(warning, "Warning: double-restore-b probe\n") {
 		t.Fatalf("expected default stderr writer after double restoreB, got %q", warning)
 	}
 }

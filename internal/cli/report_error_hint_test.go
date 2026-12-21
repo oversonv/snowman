@@ -27,18 +27,18 @@ func captureReportError(t *testing.T, err error) (int, string) {
 // TestReportErrorHints (A28): each hinted code renders error+hint, exit 1.
 func TestReportErrorHints(t *testing.T) {
 	cases := []struct{ code, headline, hint string }{
-		{"network_error", "Could not reach GitHub.", "hint: check your internet connection, then try again"},
-		{"timeout", "The request timed out.", "hint: your connection may be slow; try again in a few minutes"},
-		{"not_found", "The requested resource was not found.", "hint: check the name and version, or try again later"},
-		{"http_error", "The server returned an error.", "hint: wait a few minutes, then try again"},
-		{"redirect_rejected", "The update was stopped for safety.", "hint: do not retry on this network; try again on a trusted connection"},
-		{"checksum_mismatch", "The downloaded file failed its integrity check.", "hint: the download may have been corrupted; try again"},
-		{"invalid_json", "Failed to parse JSON response.", "hint: try again in a few minutes"},
+		{"network_error", "Could not reach GitHub.", "check your internet connection, then try again"},
+		{"timeout", "The request timed out.", "your connection may be slow; try again in a few minutes"},
+		{"not_found", "The requested resource was not found.", "check the name and version, or try again later"},
+		{"http_error", "The server returned an error.", "wait a few minutes, then try again"},
+		{"redirect_rejected", "The update was stopped for safety.", "do not retry on this network; try again on a trusted connection"},
+		{"checksum_mismatch", "The downloaded file failed its integrity check.", "the download may have been corrupted; try again"},
+		{"invalid_json", "Failed to parse JSON response.", "try again in a few minutes"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.code, func(t *testing.T) {
 			code, stderr := captureReportError(t, appError(tc.code, "detail"))
-			want := "error: " + tc.headline + " (detail)\n" + tc.hint + "\n"
+			want := "Error: " + tc.headline + "\n  Cause: detail\n    Correction: " + tc.hint + "\n"
 			if stderr != want {
 				t.Fatalf("stderr = %q, want %q", stderr, want)
 			}
@@ -54,13 +54,14 @@ func TestReportErrorHints(t *testing.T) {
 // remove/fix hint; bare-name foreign-file conflicts keep no hint.
 func TestReportErrorBinaryConflictHint(t *testing.T) {
 	code, stderr := captureReportError(t, appError("binary_conflict", "bin/tool owned by bar#1.0.0, foo#1.0.0"))
-	want := "error: A binary with this name is already owned by another file or package. (bin/tool owned by bar#1.0.0, foo#1.0.0)\n" +
-		"hint: remove one of the conflicting packages from the profile, or fix the package that ships the same file\n"
+	want := "Error: A binary with this name is already owned by another file or package.\n" +
+		"  Cause: bin/tool owned by bar#1.0.0, foo#1.0.0\n" +
+		"    Correction: remove one of the conflicting packages from the profile, or fix the package that ships the same file\n"
 	if stderr != want || code != 1 {
 		t.Fatalf("collision stderr = %q code=%d, want %q code=1", stderr, code, want)
 	}
 	code, stderr = captureReportError(t, appError("binary_conflict", "tool"))
-	want = "error: A binary with this name is already owned by another file or package. (tool)\n"
+	want = "Error: A binary with this name is already owned by another file or package.\n  Cause: tool\n"
 	if stderr != want || code != 1 {
 		t.Fatalf("foreign-file stderr = %q code=%d, want %q code=1", stderr, code, want)
 	}
@@ -76,7 +77,7 @@ func TestReportErrorNoHint(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.code, func(t *testing.T) {
 			code, stderr := captureReportError(t, appError(tc.code, "detail"))
-			want := "error: " + tc.headline + " (detail)\n"
+			want := "Error: " + tc.headline + "\n  Cause: detail\n"
 			if stderr != want {
 				t.Fatalf("stderr = %q, want %q", stderr, want)
 			}
@@ -90,14 +91,14 @@ func TestReportErrorNoHint(t *testing.T) {
 // TestReportErrorUsageUnchanged (A30/A32): usage branch precedence, exit 2.
 func TestReportErrorUsageUnchanged(t *testing.T) {
 	code, stderr := captureReportError(t, appError("missing_args", "detail"))
-	if want := "error: Missing required CLI arguments. (detail)\nhint: run 'snowman help' for usage\n"; stderr != want {
+	if want := "Error: Missing required CLI arguments.\n  Cause: detail\n    Correction: run 'snowman help' for usage\n"; stderr != want {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
 	}
 	if code != 2 {
 		t.Fatalf("exit = %d, want 2", code)
 	}
 	code, stderr = captureReportError(t, appError("invalid_package_spec", "detail"))
-	if want := "error: Package must be specified as <package>#<version>. (detail)\nhint: expected format: package#version\n"; stderr != want {
+	if want := "Error: Package must be specified as <package>#<version>.\n  Cause: detail\n    Correction: expected format: package#version\n"; stderr != want {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
 	}
 	if code != 2 {
@@ -108,7 +109,7 @@ func TestReportErrorUsageUnchanged(t *testing.T) {
 // TestReportErrorCancelled (A32): context.Canceled -> Interrupted + 130.
 func TestReportErrorCancelled(t *testing.T) {
 	code, stderr := captureReportError(t, context.Canceled)
-	if stderr != "Interrupted.\n" {
+	if stderr != "Error: Interrupted.\n" {
 		t.Fatalf("stderr = %q, want Interrupted.", stderr)
 	}
 	if code != 130 {
@@ -116,7 +117,7 @@ func TestReportErrorCancelled(t *testing.T) {
 	}
 	// Wrapped cancel also passes through.
 	code, stderr = captureReportError(t, fmt.Errorf("download: %w", context.Canceled))
-	if code != 130 || stderr != "Interrupted.\n" {
+	if code != 130 || stderr != "Error: Interrupted.\n" {
 		t.Fatalf("wrapped cancel = (%d, %q)", code, stderr)
 	}
 }
@@ -139,10 +140,10 @@ func TestJSONSelfUpdateErrorPurity(t *testing.T) {
 	if stdout != "" {
 		t.Fatalf("stdout = %q, want empty on --json error", stdout)
 	}
-	if !strings.Contains(stderr, "error: Could not reach GitHub. (") {
+	if !strings.Contains(stderr, "Error: Could not reach GitHub.") {
 		t.Fatalf("stderr = %q, want network error line", stderr)
 	}
-	if !strings.Contains(stderr, "hint: check your internet connection, then try again\n") {
+	if !strings.Contains(stderr, "Correction: check your internet connection, then try again\n") {
 		t.Fatalf("stderr = %q, want hint line", stderr)
 	}
 	if strings.Contains(stdout+stderr, "\"error\"") {
@@ -182,8 +183,9 @@ func TestOriginalPasteRegression(t *testing.T) {
 		t.Fatalf("raw cause not preserved for debug log")
 	}
 	code, stderr := captureReportError(t, classified)
-	want := "error: Could not reach GitHub. (DNS lookup for api.github.com failed)\n" +
-		"hint: check your internet connection, then try again\n"
+	want := "Error: Could not reach GitHub.\n" +
+		"  Cause: DNS lookup for api.github.com failed\n" +
+		"    Correction: check your internet connection, then try again\n"
 	if stderr != want {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
 	}
@@ -218,11 +220,11 @@ func TestOriginalPasteRegression(t *testing.T) {
 		t.Fatalf("fetch error = %#v, want network_error (category coherence)", fapp)
 	}
 	code, stderr = captureReportError(t, ferr)
-	if !strings.HasPrefix(stderr, "error: Could not reach GitHub. (") {
+	if !strings.HasPrefix(stderr, "Error: Could not reach GitHub.\n") {
 		t.Fatalf("fetch stderr headline is not the network headline: %q", stderr)
 	}
-	if !strings.Contains(stderr, "hint: check your internet connection, then try again\n") {
-		t.Fatalf("fetch stderr missing network hint: %q", stderr)
+	if !strings.Contains(stderr, "Correction: check your internet connection, then try again\n") {
+		t.Fatalf("fetch stderr missing network correction: %q", stderr)
 	}
 	for _, bad := range []string{"files or directories", "dial tcp", "lookup", "Get \"http"} {
 		if strings.Contains(stderr, bad) {
