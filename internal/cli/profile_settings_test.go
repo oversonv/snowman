@@ -110,7 +110,7 @@ func TestProfileLoadWarnsForConflictingAndDuplicateEnabledVersions(t *testing.T)
 	if len(conflict.Enabled) != 1 || conflict.Enabled[0] != "python#3.15" {
 		t.Fatalf("profile did not keep the newer version: %#v", conflict.Enabled)
 	}
-	if !strings.Contains(conflictWarning, "warning: profile conflict.toml contains conflicting versions for python") || !strings.Contains(conflictWarning, "newer version python#3.15 takes priority") {
+	if !strings.Contains(conflictWarning, "Warning: profile conflict.toml contains conflicting versions for python") || !strings.Contains(conflictWarning, "newer version python#3.15 takes priority") {
 		t.Fatalf("missing conflict priority warning: %q", conflictWarning)
 	}
 
@@ -121,7 +121,7 @@ func TestProfileLoadWarnsForConflictingAndDuplicateEnabledVersions(t *testing.T)
 	if len(duplicate.Enabled) != 1 || duplicate.Enabled[0] != "python#3.14" {
 		t.Fatalf("duplicate enabled version was not deduplicated: %#v", duplicate.Enabled)
 	}
-	if !strings.Contains(duplicateWarning, "warning: profile duplicate.toml repeats python#3.14; duplicate entry will be ignored") {
+	if !strings.Contains(duplicateWarning, "Warning: profile duplicate.toml repeats python#3.14; duplicate entry will be ignored") {
 		t.Fatalf("missing duplicate warning: %q", duplicateWarning)
 	}
 }

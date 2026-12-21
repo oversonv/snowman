@@ -15,6 +15,7 @@ import (
 
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/console"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 )
 
@@ -83,6 +84,14 @@ func terminalColorsEnabled(file *os.File) bool {
 	}
 	info, err := file.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func renderErrorTree(w io.Writer, headline, cause, correction string, colored bool) {
+	console.RenderErrorTree(w, headline, cause, correction, colored)
+}
+
+func renderWarningTree(w io.Writer, headline, cause, correction string, colored bool) {
+	console.RenderWarningTree(w, headline, cause, correction, colored)
 }
 
 // uvHeading is the canonical heading/label style: installer truecolor
@@ -386,12 +395,7 @@ func renderChannelFetch(entry Channel, status ChannelStatus) {
 }
 
 func reportWarning(message string) {
-	if terminalColorsEnabled(os.Stderr) {
-		// Canonical dim-gray (2) wordmark like `error:` — no yellow.
-		fmt.Fprintf(os.Stderr, "\033[%smwarning:%s %s\n", colorErrorPrefix, resetColor, message)
-		return
-	}
-	fmt.Fprintf(os.Stderr, "warning: %s\n", message)
+	renderWarningTree(os.Stderr, message, "", "", terminalColorsEnabled(os.Stderr))
 }
 
 // closestKnownFlag suggests a known flag for an unknown_flag error
@@ -482,7 +486,7 @@ func reportError(ctx context.Context, err error) int {
 	}
 	logDebugError(debugLoggerFromContext(ctx), err)
 	if errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, uvDim("Interrupted."))
+		renderErrorTree(os.Stderr, "Interrupted.", "", "", terminalColorsEnabled(os.Stderr))
 		return 130
 	}
 	appErr, ok := apperrors.As(err)
@@ -492,38 +496,23 @@ func reportError(ctx context.Context, err error) int {
 		// of discarding it (it was previously only in the debug log).
 		appErr = &apperrors.AppError{Code: apperrors.CodeInternalError, Detail: err.Error()}
 	}
-	if terminalColorsEnabled(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "\033[%smerror:%s \033[%sm%s%s\n", colorErrorPrefix, resetColor, colorUsageGray, appErr.UserMessage(), resetColor)
-	} else {
-		fmt.Fprintf(os.Stderr, "error: %s\n", appErr.UserMessage())
-	}
+	colored := terminalColorsEnabled(os.Stderr)
 	if apperrors.IsUsageCode(appErr.Code) {
-		hint := "hint: run 'snowman help' for usage"
+		hint := "run 'snowman help' for usage"
 		switch appErr.Code {
 		case "invalid_env_install_format":
-			hint = "hint: expected format: repo#package#version"
+			hint = "expected format: repo#package#version"
 		case "invalid_env_update_format":
-			hint = "hint: expected format: repo#package#latest"
+			hint = "expected format: repo#package#latest"
 		case "invalid_env_remove_format":
-			hint = "hint: expected format: package#version or package#latest"
+			hint = "expected format: package#version or package#latest"
 		case "invalid_package_spec":
-			hint = "hint: expected format: package#version"
+			hint = "expected format: package#version"
 		}
-		if terminalColorsEnabled(os.Stderr) {
-			fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageGray, hint, resetColor)
-		} else {
-			fmt.Fprintln(os.Stderr, hint)
-		}
-		// Spec 02 §B.5: an extra suggestion line for near-miss unknown
-		// flags; far tokens keep the byte-identical output above.
 		if suggestion := closestKnownFlag(appErr.Code, appErr.Detail); suggestion != "" {
-			line := "hint: did you mean " + suggestion + "?"
-			if terminalColorsEnabled(os.Stderr) {
-				fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageGray, line, resetColor)
-			} else {
-				fmt.Fprintln(os.Stderr, line)
-			}
+			hint = "did you mean " + suggestion + "? (run 'snowman help' for usage)"
 		}
+		renderErrorTree(os.Stderr, appErr.Headline(), appErr.Detail, hint, colored)
 		return 2
 	}
 	// Post-usage hints for non-usage codes (D4): same whole-line-gray
@@ -534,25 +523,25 @@ func reportError(ctx context.Context, err error) int {
 	var hint string
 	switch appErr.Code {
 	case "network_error":
-		hint = "hint: check your internet connection, then try again"
+		hint = "check your internet connection, then try again"
 	case "timeout":
-		hint = "hint: your connection may be slow; try again in a few minutes"
+		hint = "your connection may be slow; try again in a few minutes"
 	case "not_found":
-		hint = "hint: check the name and version, or try again later"
+		hint = "check the name and version, or try again later"
 	case "http_error":
-		hint = "hint: wait a few minutes, then try again"
+		hint = "wait a few minutes, then try again"
 	case "redirect_rejected":
-		hint = "hint: do not retry on this network; try again on a trusted connection"
+		hint = "do not retry on this network; try again on a trusted connection"
 	case "checksum_mismatch":
-		hint = "hint: the download may have been corrupted; try again"
+		hint = "the download may have been corrupted; try again"
 	case "invalid_json":
-		hint = "hint: try again in a few minutes"
+		hint = "try again in a few minutes"
 	case "binary_conflict":
 		// PROFILE-P3 package-vs-package destination collisions name
 		// both owners in the detail ("bin/x owned by a#p, b#v");
 		// foreign-file conflicts keep the bare-name detail, no hint.
 		if strings.Contains(appErr.Detail, " owned by ") {
-			hint = "hint: remove one of the conflicting packages from the profile, or fix the package that ships the same file"
+			hint = "remove one of the conflicting packages from the profile, or fix the package that ships the same file"
 		}
 	case "invalid_config":
 		// PROFILE-P1 profile-gate refusals name the offending
@@ -561,16 +550,10 @@ func reportError(ctx context.Context, err error) int {
 		if strings.Contains(appErr.Detail, "duplicate package in profile") ||
 			strings.Contains(appErr.Detail, "enabled entry must be name#version") ||
 			strings.Contains(appErr.Detail, "must be a concrete name#version") {
-			hint = "hint: edit the profile file named above to fix the enabled entries, then try again"
+			hint = "edit the profile file named above to fix the enabled entries, then try again"
 		}
 	}
-	if hint != "" {
-		if terminalColorsEnabled(os.Stderr) {
-			fmt.Fprintf(os.Stderr, "\033[%sm%s%s\n", colorUsageGray, hint, resetColor)
-		} else {
-			fmt.Fprintln(os.Stderr, hint)
-		}
-	}
+	renderErrorTree(os.Stderr, appErr.Headline(), appErr.Detail, hint, colored)
 	return 1
 }
 

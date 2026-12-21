@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -57,7 +58,9 @@ func warnPlainHTTPChannelOnce(channel domain.Channel) {
 	}
 	plainHTTPChannelWarned.seen[channel.URL] = true
 	plainHTTPChannelWarned.Unlock()
-	fmt.Fprintf(os.Stderr, "warning: channel %q uses plain HTTP (%s); repository metadata and package downloads are not encrypted — use HTTPS where possible; package integrity is still verified via the signed Release and package hashes\n", channel.Name, channel.URL)
+	console.RenderWarningTree(os.Stderr,
+		fmt.Sprintf("channel %q uses plain HTTP (%s); repository metadata and package downloads are not encrypted — use HTTPS where possible; package integrity is still verified via the signed Release and package hashes", channel.Name, channel.URL),
+		"", "", console.ColorsEnabled(os.Stderr))
 }
 
 // resetPlainHTTPChannelWarnings clears the warn-once dedupe set.
@@ -102,7 +105,9 @@ func NormalizeSettings(settings *domain.Settings) error {
 			channel.Keyring = filepath.Clean(channel.Keyring)
 		}
 		if kept, exists := seenChannels[channel.Name]; exists {
-			fmt.Fprintf(os.Stderr, "warning: duplicate channel %q (%s) ignored; keeping first channel %q (%s)\n", channel.Name, channel.URL, kept.Name, kept.URL)
+			console.RenderWarningTree(os.Stderr,
+				fmt.Sprintf("duplicate channel %q (%s) ignored; keeping first channel %q (%s)", channel.Name, channel.URL, kept.Name, kept.URL),
+				"", "", console.ColorsEnabled(os.Stderr))
 			continue
 		}
 		if parsedURL.Scheme == "http" && !isLoopbackChannelHost(parsedURL.Hostname()) {
@@ -125,7 +130,9 @@ func NormalizeSettings(settings *domain.Settings) error {
 			return apperrors.New("invalid_config", "enabled entry must be name#version: "+spec)
 		}
 		if migrated {
-			fmt.Fprintf(os.Stderr, "warning: legacy enabled entry %q migrated to %q; update the profile file to the name#version form\n", spec, canonical)
+			console.RenderWarningTree(os.Stderr,
+				fmt.Sprintf("legacy enabled entry %q migrated to %q; update the profile file to the name#version form", spec, canonical),
+				"", "", console.ColorsEnabled(os.Stderr))
 		}
 		spec = canonical
 		// Qualified entries keep their channel; dedupe is by normalized
@@ -380,7 +387,9 @@ func tomlWarnUnknownKeys(values map[string]any, context string, allowed ...strin
 	}
 	sort.Strings(unknown)
 	for _, key := range unknown {
-		fmt.Fprintf(os.Stderr, "warning: unknown TOML field %q in %s ignored; it may be from a newer snowman or a typo\n", key, context)
+		console.RenderWarningTree(os.Stderr,
+			fmt.Sprintf("unknown TOML field %q in %s ignored; it may be from a newer snowman or a typo", key, context),
+			"", "", console.ColorsEnabled(os.Stderr))
 	}
 }
 

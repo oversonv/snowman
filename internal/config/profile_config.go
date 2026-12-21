@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -85,11 +86,7 @@ func reportWarning(message string) {
 		sink(message)
 		return
 	}
-	if stderrColorsEnabled() {
-		_, _ = os.Stderr.WriteString("\033[33mwarning\033[0m: " + message + "\n")
-		return
-	}
-	_, _ = os.Stderr.WriteString("warning: " + message + "\n")
+	console.RenderWarningTree(os.Stderr, message, "", "", console.ColorsEnabled(os.Stderr))
 }
 
 // ReportWarning writes a user-facing warning to stderr. Exported for

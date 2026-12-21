@@ -212,3 +212,12 @@ func (e *AppError) UserMessage() string {
 	}
 	return message
 }
+
+// Headline returns the registry headline without appending Detail.
+func (e *AppError) Headline() string {
+	message, ok := errorMessages[e.Code]
+	if !ok {
+		return errorMessages[CodeInternalError]
+	}
+	return message
+}

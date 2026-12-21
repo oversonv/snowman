@@ -43,26 +43,26 @@ func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 		argv       []string
 		wantStderr string
 	}{
-		{"single letter action argument", []string{"env", "install", "f"}, "error: Package must be specified as <repo>#<package>#<version>. (f)\nhint: expected format: repo#package#version\n"},
-		{"repo only", []string{"env", "install", "termux"}, "error: Package must be specified as <repo>#<package>#<version>. (termux)\nhint: expected format: repo#package#version\n"},
-		{"repo and version only", []string{"env", "install", "termux#latest"}, "error: Package must be specified as <repo>#<package>#<version>. (termux#latest)\nhint: expected format: repo#package#version\n"},
-		{"package and version only", []string{"env", "install", "package#latest"}, "error: Package must be specified as <repo>#<package>#<version>. (package#latest)\nhint: expected format: repo#package#version\n"},
-		{"empty install spec", []string{"env", "install", ""}, "error: Package must be specified as <repo>#<package>#<version>.\nhint: expected format: repo#package#version\n"},
-		{"empty update spec", []string{"env", "update", ""}, "error: Updates must be specified as <repo>#<package|all>#latest.\nhint: expected format: repo#package#latest\n"},
-		{"too many info arguments", []string{"env", "info", "main#package#latest", "extra"}, "error: Package must be specified as <repo>#<package>#<version>. (extra)\nhint: expected format: repo#package#version\n"},
-		{"missing install argument", []string{"env", "install"}, "error: Package must be specified as <repo>#<package>#<version>.\nhint: expected format: repo#package#version\n"},
-		{"empty remove spec", []string{"env", "remove", ""}, "error: Package must be specified as <package>#<version|latest>.\nhint: expected format: package#version or package#latest\n"},
-		{"invalid freeze version", []string{"env", "freeze", "package#latest"}, "error: Package must be specified as <package>#<version>. (package#latest)\nhint: expected format: package#version\n"},
-		{"empty files spec", []string{"env", "files", ""}, "error: Package must be specified as <package>#<version>.\nhint: expected format: package#version\n"},
-		{"bad profile", []string{"--profile", "bad/name", "env", "list"}, "error: Invalid CLI argument. (profile name must contain only letters, numbers, underscores, and hyphens)\nhint: run 'snowman help' for usage\n"},
-		{"bad channel remove name", []string{"channel", "remove", "bad/name"}, "error: Invalid CLI argument. (invalid channel name)\nhint: run 'snowman help' for usage\n"},
-		{"bad channel fetch name", []string{"channel", "fetch", "bad/name"}, "error: Invalid CLI argument. (invalid channel name)\nhint: run 'snowman help' for usage\n"},
-		{"bad shell", []string{"env", "shellenv", "powershell"}, "error: Invalid CLI argument. (shell must be bash, zsh, or fish)\nhint: run 'snowman help' for usage\n"},
-		{"empty profile name", []string{"profiles", "install", ""}, "error: Invalid CLI argument. (profile name must contain only letters, numbers, underscores, and hyphens)\nhint: run 'snowman help' for usage\n"},
-		{"empty channel selector", []string{"channel", "fetch", ""}, "error: Invalid CLI argument. (invalid channel name)\nhint: run 'snowman help' for usage\n"},
-		{"empty owner query", []string{"env", "owns", ""}, "error: Invalid CLI argument. (command or path cannot be empty)\nhint: run 'snowman help' for usage\n"},
-		{"malformed channel URL", []string{"channel", "install", "not-a-url"}, "error: Invalid CLI argument. (channel URL must be a clean HTTP(S) URL)\nhint: run 'snowman help' for usage\n"},
-		{"relative keyring path", []string{"--keyring", "relative.gpg", "channel", "install", "https://example.org/repo"}, "error: Invalid CLI argument. (--keyring must be an absolute path)\nhint: run 'snowman help' for usage\n"},
+		{"single letter action argument", []string{"env", "install", "f"}, "Error: Package must be specified as <repo>#<package>#<version>.\n  Cause: f\n    Correction: expected format: repo#package#version\n"},
+		{"repo only", []string{"env", "install", "termux"}, "Error: Package must be specified as <repo>#<package>#<version>.\n  Cause: termux\n    Correction: expected format: repo#package#version\n"},
+		{"repo and version only", []string{"env", "install", "termux#latest"}, "Error: Package must be specified as <repo>#<package>#<version>.\n  Cause: termux#latest\n    Correction: expected format: repo#package#version\n"},
+		{"package and version only", []string{"env", "install", "package#latest"}, "Error: Package must be specified as <repo>#<package>#<version>.\n  Cause: package#latest\n    Correction: expected format: repo#package#version\n"},
+		{"empty install spec", []string{"env", "install", ""}, "Error: Package must be specified as <repo>#<package>#<version>.\n    Correction: expected format: repo#package#version\n"},
+		{"empty update spec", []string{"env", "update", ""}, "Error: Updates must be specified as <repo>#<package|all>#latest.\n    Correction: expected format: repo#package#latest\n"},
+		{"too many info arguments", []string{"env", "info", "main#package#latest", "extra"}, "Error: Package must be specified as <repo>#<package>#<version>.\n  Cause: extra\n    Correction: expected format: repo#package#version\n"},
+		{"missing install argument", []string{"env", "install"}, "Error: Package must be specified as <repo>#<package>#<version>.\n    Correction: expected format: repo#package#version\n"},
+		{"empty remove spec", []string{"env", "remove", ""}, "Error: Package must be specified as <package>#<version|latest>.\n    Correction: expected format: package#version or package#latest\n"},
+		{"invalid freeze version", []string{"env", "freeze", "package#latest"}, "Error: Package must be specified as <package>#<version>.\n  Cause: package#latest\n    Correction: expected format: package#version\n"},
+		{"empty files spec", []string{"env", "files", ""}, "Error: Package must be specified as <package>#<version>.\n    Correction: expected format: package#version\n"},
+		{"bad profile", []string{"--profile", "bad/name", "env", "list"}, "Error: Invalid CLI argument.\n  Cause: profile name must contain only letters, numbers, underscores, and hyphens\n    Correction: run 'snowman help' for usage\n"},
+		{"bad channel remove name", []string{"channel", "remove", "bad/name"}, "Error: Invalid CLI argument.\n  Cause: invalid channel name\n    Correction: run 'snowman help' for usage\n"},
+		{"bad channel fetch name", []string{"channel", "fetch", "bad/name"}, "Error: Invalid CLI argument.\n  Cause: invalid channel name\n    Correction: run 'snowman help' for usage\n"},
+		{"bad shell", []string{"env", "shellenv", "powershell"}, "Error: Invalid CLI argument.\n  Cause: shell must be bash, zsh, or fish\n    Correction: run 'snowman help' for usage\n"},
+		{"empty profile name", []string{"profiles", "install", ""}, "Error: Invalid CLI argument.\n  Cause: profile name must contain only letters, numbers, underscores, and hyphens\n    Correction: run 'snowman help' for usage\n"},
+		{"empty channel selector", []string{"channel", "fetch", ""}, "Error: Invalid CLI argument.\n  Cause: invalid channel name\n    Correction: run 'snowman help' for usage\n"},
+		{"empty owner query", []string{"env", "owns", ""}, "Error: Invalid CLI argument.\n  Cause: command or path cannot be empty\n    Correction: run 'snowman help' for usage\n"},
+		{"malformed channel URL", []string{"channel", "install", "not-a-url"}, "Error: Invalid CLI argument.\n  Cause: channel URL must be a clean HTTP(S) URL\n    Correction: run 'snowman help' for usage\n"},
+		{"relative keyring path", []string{"--keyring", "relative.gpg", "channel", "install", "https://example.org/repo"}, "Error: Invalid CLI argument.\n  Cause: --keyring must be an absolute path\n    Correction: run 'snowman help' for usage\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,7 +100,7 @@ func TestChannelNotFoundIsSeparatedFromRepositoryLookup(t *testing.T) {
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"env", "install", "missing#pkg#latest"})
 	})
-	if code != 1 || stderr != "error: Channel was not found in channels.json. (missing)\n" {
+	if code != 1 || stderr != "Error: Channel was not found in channels.json.\n  Cause: missing\n" {
 		t.Fatalf("channel_not_found response mismatch: code=%d stderr=%q", code, stderr)
 	}
 	if got := requests.Load(); got != 0 {
@@ -229,7 +229,7 @@ func TestUnsupportedFlagCombinationsAreRejected(t *testing.T) {
 		if code != 2 {
 			t.Errorf("%v exit code=%d, want 2; stderr=%s", argv, code, stderr)
 		}
-		if !strings.Contains(stderr, "error:") {
+		if !strings.Contains(stderr, "Error:") {
 			t.Errorf("%v did not report a CLI error: %s", argv, stderr)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
@@ -269,14 +270,17 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	// authoritative on the success path.
 	outputQuiet = false
 	outputNoColor = false
+	console.SetNoColor(false)
 	for _, token := range argv {
 		if token == "--no-color" {
 			outputNoColor = true
+			console.SetNoColor(true)
 		}
 	}
 	options, err := parseArguments(argv)
 	outputQuiet = options.quiet
 	outputNoColor = options.noColor
+	console.SetNoColor(options.noColor)
 	if err != nil {
 		return reportError(ctx, err)
 	}
