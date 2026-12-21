@@ -75,7 +75,8 @@ var quietCommandNames = map[string]bool{
 	"profiles list": true, "profiles install": true, "profiles default": true,
 	"profiles remove": true, "profiles use": true, "profiles switch": true,
 	"profiles generations": true, "profiles show": true, "profiles rollback": true,
-	"profiles prune": true, "profiles update": true,
+	"profiles prune": true, "profiles update": true, "profiles diff": true,
+	"profiles clone": true, "profiles edit": true, "env autoremove": true,
 	"store gc": true, "system clean": true, "system self-update": true,
 }
 
@@ -96,6 +97,7 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "env frozen", Group: "env", Action: "frozen", MinArgs: 0, MaxArgs: 0, JSON: true, Profile: true},
 	{Name: "env catalogs", Group: "env", Action: "catalogs", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "env update", Group: "env", Action: "update", Args: "<repo>#<package|all>#latest", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true},
+	{Name: "env autoremove", Group: "env", Action: "autoremove", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true, Profile: true, Example: "snowman env autoremove"},
 
 	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] [--format apt|spkg] <url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Keyring: true, ChannelName: true, Format: true, Force: true, Example: "snowman channel install https://packages.example.org/apt/stable"},
 	{Name: "channel remove", Group: "channel", Action: "remove", Args: "<name>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Force: true, Example: "snowman channel remove example"},
@@ -113,6 +115,9 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "profiles rollback", Group: "profiles", Action: "rollback", Args: "<name> [generation-number|id]", MinArgs: 1, MaxArgs: 2, Mutating: true, DryRun: true, Yes: true},
 	{Name: "profiles prune", Group: "profiles", Action: "prune", Args: "<name> [keep-count>=1] [--gc]", MinArgs: 1, MaxArgs: 2, Mutating: true, DryRun: true, Yes: true, GC: true},
 	{Name: "profiles update", Group: "profiles", Action: "update", Args: "[name]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Refresh: true, NoDeps: true},
+	{Name: "profiles diff", Group: "profiles", Action: "diff", Args: "<name> [genA] [genB] (defaults: genA=current genB=previous, or current with one selector)", MinArgs: 1, MaxArgs: 3, JSON: true, Example: "snowman profiles diff work 1 2"},
+	{Name: "profiles clone", Group: "profiles", Action: "clone", Args: "<src> <dst>", MinArgs: 2, MaxArgs: 2, Mutating: true, DryRun: true, Yes: true, Example: "snowman profiles clone work play"},
+	{Name: "profiles edit", Group: "profiles", Action: "edit", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, Example: "snowman profiles edit work"},
 
 	{Name: "store gc", Group: "store", Action: "gc", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true},
 	{Name: "system doctor", Group: "system", Action: "doctor", MinArgs: 0, MaxArgs: 0, JSON: true},

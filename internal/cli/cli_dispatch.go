@@ -237,6 +237,42 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			return reportError(ctx, err)
 		}
 		renderProfileGeneration(generation, generation.ID == current)
+	case "profiles diff":
+		selectorA, selectorB := "", ""
+		if len(args) > 1 {
+			selectorA = args[1]
+		}
+		if len(args) > 2 {
+			selectorB = args[2]
+		}
+		diff, err := app.DiffProfileGenerations(paths, arg, selectorA, selectorB)
+		if err != nil {
+			return reportError(ctx, err)
+		}
+		renderProfileGenerationDiff(diff)
+	case "profiles clone":
+		dst := args[1]
+		if execOpts.DryRun {
+			if err := app.PreviewCloneProfileDeclaration(paths, arg, dst); err != nil {
+				return reportError(ctx, err)
+			}
+			renderActionSuccess("[dry-run] Would copy profile declaration", arg+" -> "+dst, "")
+			fmt.Println(uvDim("[dry-run] No changes were made."))
+			break
+		}
+		if err := app.CloneProfileDeclaration(paths, arg, dst); err != nil {
+			return reportError(ctx, err)
+		}
+		renderActionSuccess("Cloned profile", arg+" -> "+dst, "")
+	case "profiles edit":
+		changed, err := app.EditProfileWithEditor(ctx, paths, arg, os.Getenv("EDITOR"), os.Stdin, os.Stdout, os.Stderr)
+		if err != nil {
+			return reportError(ctx, err)
+		}
+		renderActionSuccess("Edited profile", arg, "")
+		if changed {
+			fmt.Printf("%s %s %s\n", uvDim("Profile"), uvBold(arg), uvDim("changed; run 'profiles update "+arg+"' to apply."))
+		}
 	case "profiles generations":
 		if err := renderProfileGenerations(paths, arg); err != nil {
 			return reportError(ctx, err)
@@ -448,6 +484,28 @@ func renderProfileGeneration(generation ProfileGeneration, current bool) {
 	printSortedGenerationMap(generation.Frozen)
 }
 
+func renderProfileGenerationDiff(diff app.ProfileGenerationDiff) {
+	if len(diff.Added) == 0 && len(diff.Removed) == 0 && len(diff.Changed) == 0 {
+		fmt.Printf("%s between generation %s and %s (%d unchanged).\n", uvDim("No differences"), diff.From, diff.To, diff.Unchanged)
+		return
+	}
+	fmt.Printf("%s %s -> %s\n", uvDim("Generation diff:"), diff.From, diff.To)
+	for _, pkg := range diff.Added {
+		fmt.Println(uvPackageChange("Install", InstalledPackage{Name: pkg.Name, Version: pkg.Version}))
+	}
+	for _, pkg := range diff.Removed {
+		fmt.Println(uvPackageChange("Remove", InstalledPackage{Name: pkg.Name, Version: pkg.Version}))
+	}
+	for _, pkg := range diff.Changed {
+		marker := "~"
+		if uvColorsEnabled() {
+			marker = fmt.Sprintf("\033[%sm~%s", colorUsageBright, colorResetFg)
+		}
+		fmt.Printf(" %s %s -> %s\n", marker, uvPackageRef(pkg.Name, pkg.OldVersion), uvPackageRef(pkg.Name, pkg.NewVersion))
+	}
+	fmt.Printf("%s %d added, %d removed, %d changed, %d unchanged\n", uvDim("Summary:"), len(diff.Added), len(diff.Removed), len(diff.Changed), diff.Unchanged)
+}
+
 func printSortedGenerationMap(values map[string]string) {
 	if len(values) == 0 {
 		fmt.Printf("  %s\n", uvDim("(none)"))
@@ -510,6 +568,23 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 				Current     string `json:"current_generation"`
 				Generations any    `json:"generations"`
 			}{arg, currentGen, items}); err != nil {
+				return reportError(ctx, err)
+			}
+			return 0
+		}
+		if command == "profiles diff" && options.jsonOutput {
+			selectorA, selectorB := "", ""
+			if len(args) > 1 {
+				selectorA = args[1]
+			}
+			if len(args) > 2 {
+				selectorB = args[2]
+			}
+			diff, err := app.DiffProfileGenerations(paths, arg, selectorA, selectorB)
+			if err != nil {
+				return reportError(ctx, err)
+			}
+			if err := renderJSONOutput(diff); err != nil {
 				return reportError(ctx, err)
 			}
 			return 0

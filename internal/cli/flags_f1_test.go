@@ -154,17 +154,18 @@ func TestContractFlagPlacement(t *testing.T) {
 	for _, name := range []string{
 		"env install", "env remove", "env update", "env freeze", "env unfreeze",
 		"env list", "env search", "env info", "env show", "env files", "env owns",
-		"env why", "env rdepends", "env frozen",
+		"env why", "env rdepends", "env frozen", "env autoremove",
 		"channel install", "channel remove", "channel list", "channel fetch",
 		"profiles list", "profiles install", "profiles default", "profiles remove",
 		"profiles use", "profiles switch", "profiles generations", "profiles show",
-		"profiles rollback", "profiles prune", "profiles update",
+		"profiles rollback", "profiles prune", "profiles update", "profiles diff",
+		"profiles clone", "profiles edit",
 		"store gc", "system clean", "system self-update",
 	} {
 		wantQuiet[name] = true
 	}
-	if len(cliCommandDefinitions) != 35 {
-		t.Fatalf("command catalog = %d definitions, want 35", len(cliCommandDefinitions))
+	if len(cliCommandDefinitions) != 39 {
+		t.Fatalf("command catalog = %d definitions, want 39", len(cliCommandDefinitions))
 	}
 	for _, definition := range cliCommandDefinitions {
 		name := definition.Name
@@ -199,13 +200,13 @@ func TestContractFlagPlacement(t *testing.T) {
 	}
 }
 
-// TestPerCommandHelp covers spec §D: every one of the 35 definitions
+// TestPerCommandHelp covers spec §D: every one of the 39 definitions
 // renders command help, and the help entry points route to it.
 func TestPerCommandHelp(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 
-	if len(cliCommandDefinitions) != 35 {
-		t.Fatalf("command catalog = %d definitions, want 35", len(cliCommandDefinitions))
+	if len(cliCommandDefinitions) != 39 {
+		t.Fatalf("command catalog = %d definitions, want 39", len(cliCommandDefinitions))
 	}
 	for _, definition := range cliCommandDefinitions {
 		help := formatCommandHelp(definition, false)

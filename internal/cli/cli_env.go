@@ -244,6 +244,39 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		} else {
 			fmt.Print(removeOut.String())
 		}
+	case "env autoremove":
+		targetProfile, profileErr := environmentSettings(paths, profile, settings, options.dryRun)
+		if profileErr != nil {
+			return reportError(cliCtx, profileErr)
+		}
+		var resolvedItems []PackageTransactionItem
+		operationStarted := time.Now()
+		result, autoErr := app.EnvAutoremoveLoaded(paths, execOpts, nil, func(resolved []PackageTransactionItem) {
+			resolvedItems = resolved
+		}, targetProfile, settings, db)
+		if autoErr != nil {
+			return reportError(cliCtx, autoErr)
+		}
+		if len(resolvedItems) == 0 {
+			for _, pkg := range result.Removed {
+				resolvedItems = append(resolvedItems, PackageTransactionItem{Package: pkg, Action: "Remove"})
+			}
+		}
+		var autoOut strings.Builder
+		if len(result.Removed) == 0 {
+			fmt.Fprintln(&autoOut, uvDim("Nothing to remove."))
+		} else if options.dryRun {
+			renderDryRunChangesTo(&autoOut, resolvedItems)
+		} else {
+			renderPackageChangesTo(&autoOut, resolvedItems, time.Since(operationStarted))
+		}
+		for _, pkg := range result.SkippedFrozen {
+			fmt.Fprintf(&autoOut, "%s %s\n", uvDim("Skipped (frozen):"), uvPackageRef(pkg.Name, pkg.Version))
+		}
+		if options.dryRun {
+			fmt.Fprintln(&autoOut, uvDim("[dry-run] No changes were made."))
+		}
+		fmt.Print(autoOut.String())
 	case "env catalogs":
 		// Single catalog-creation mechanism (platform.EnsureCatalogs):
 		// manual `env catalogs`, first install (install.sh invokes the

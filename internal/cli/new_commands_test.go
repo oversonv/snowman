@@ -1,0 +1,498 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/oversonv/snowman/internal/app"
+	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/settingsformat"
+	"github.com/oversonv/snowman/internal/store"
+)
+
+func diffClosureDir(name, version string) string {
+	sum := sha256.Sum256([]byte(name + "-" + version))
+	return store.PackageDirectory(hex.EncodeToString(sum[:]), name, version)
+}
+
+func setupDiffHome(t *testing.T) AppPaths {
+	t.Helper()
+	t.Setenv("NO_COLOR", "1")
+	home := t.TempDir()
+	paths := sandboxPathsForHome(t, home)
+	if _, err := config.LoadSettings(paths); err != nil {
+		t.Fatalf("initialize profile configuration: %v", err)
+	}
+	if err := app.InstallProfile(paths, "work"); err != nil {
+		t.Fatalf("create work profile: %v", err)
+	}
+	base := time.Date(2026, 2, 2, 2, 2, 2, 0, time.UTC)
+	writeShowGenerationFixture(t, paths, "diffgen1", base.Add(time.Minute),
+		[]string{"alpha#1.0.0", "beta#1.0.0", "gone#1.0.0"},
+		map[string]string{
+			"alpha": diffClosureDir("alpha", "1.0.0"),
+			"beta":  diffClosureDir("beta", "1.0.0"),
+			"gone":  diffClosureDir("gone", "1.0.0"),
+		}, map[string]string{})
+	writeShowGenerationFixture(t, paths, "diffgen2", base.Add(2*time.Minute),
+		[]string{"alpha#1.0.0", "beta#2.0.0", "newpkg#1.0.0"},
+		map[string]string{
+			"alpha":  diffClosureDir("alpha", "1.0.0"),
+			"beta":   diffClosureDir("beta", "2.0.0"),
+			"newpkg": diffClosureDir("newpkg", "1.0.0"),
+		}, map[string]string{})
+	if err := platform.AtomicWriteFile(filepath.Join(paths.Profiles, "work", ".generation"), []byte("diffgen2\n"), 0o600); err != nil {
+		t.Fatalf("select current generation: %v", err)
+	}
+	return paths
+}
+
+func runCaptureStdout(t *testing.T, argv []string) (int, string) {
+	t.Helper()
+	return captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI(context.Background(), argv)
+	})
+}
+
+func TestProfilesDiffBothDirectionsDefaultsAndIdentical(t *testing.T) {
+	setupDiffHome(t)
+
+	code, stdout := runCaptureStdout(t, []string{"profiles", "diff", "work", "1", "2"})
+	if code != 0 {
+		t.Fatalf("profiles diff 1 2 exit=%d stdout=%q", code, stdout)
+	}
+	for _, want := range []string{
+		"+ newpkg#1.0.0",
+		"- gone#1.0.0",
+		"~ beta#1.0.0 -> beta#2.0.0",
+		"1 added, 1 removed, 1 changed, 1 unchanged",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("diff 1->2 output missing %q:\n%s", want, stdout)
+		}
+	}
+
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "2", "1"})
+	if code != 0 {
+		t.Fatalf("profiles diff 2 1 exit=%d stdout=%q", code, stdout)
+	}
+	for _, want := range []string{
+		"+ gone#1.0.0",
+		"- newpkg#1.0.0",
+		"~ beta#2.0.0 -> beta#1.0.0",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("diff 2->1 output missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// Defaults: genA=current (diffgen2), genB=previous (diffgen1).
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work"})
+	if code != 0 {
+		t.Fatalf("profiles diff (defaults) exit=%d stdout=%q", code, stdout)
+	}
+	for _, want := range []string{"Generation diff: diffgen2 -> diffgen1", "+ gone#1.0.0", "- newpkg#1.0.0"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("diff defaults output missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// One selector: that generation vs current.
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "1"})
+	if code != 0 || !strings.Contains(stdout, "Generation diff: diffgen1 -> diffgen2") {
+		t.Fatalf("profiles diff 1 exit=%d stdout=%q; want diffgen1 -> diffgen2", code, stdout)
+	}
+
+	// Identical generations.
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "1", "1"})
+	if code != 0 || !strings.Contains(stdout, "No differences between generation diffgen1 and diffgen1") {
+		t.Fatalf("profiles diff identical exit=%d stdout=%q", code, stdout)
+	}
+
+	// JSON shape.
+	code, stdout = runCaptureStdout(t, []string{"--json", "profiles", "diff", "work", "1", "2"})
+	if code != 0 {
+		t.Fatalf("profiles diff --json exit=%d stdout=%q", code, stdout)
+	}
+	for _, want := range []string{
+		`"from": "diffgen1"`, `"to": "diffgen2"`,
+		`"name": "newpkg"`, `"name": "gone"`,
+		`"old_version": "1.0.0"`, `"new_version": "2.0.0"`,
+		`"unchanged": 1`,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("diff --json output missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func setupCloneEditHome(t *testing.T) AppPaths {
+	t.Helper()
+	t.Setenv("NO_COLOR", "1")
+	paths := setupProfilesShowHome(t)
+	return paths
+}
+
+func TestProfilesCloneDeclarationOnlyAndErrors(t *testing.T) {
+	paths := setupCloneEditHome(t)
+	workPath := filepath.Join(paths.Profiles, "work.toml")
+	srcBytes := []byte("enabled = [\n  \"main#alpha#9.9.9\",\n]\n# staged comment\n")
+	if err := os.WriteFile(workPath, srcBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout := runCaptureStdout(t, []string{"profiles", "clone", "work", "play"})
+	if code != 0 {
+		t.Fatalf("profiles clone exit=%d stdout=%q", code, stdout)
+	}
+	if !strings.Contains(stdout, "Cloned profile") || !strings.Contains(stdout, "work -> play") {
+		t.Errorf("clone output = %q", stdout)
+	}
+	got, err := os.ReadFile(filepath.Join(paths.Profiles, "play.toml"))
+	if err != nil {
+		t.Fatalf("read cloned profile: %v", err)
+	}
+	if string(got) != string(srcBytes) {
+		t.Fatalf("cloned declaration = %q, want byte-identical %q", got, srcBytes)
+	}
+	gens, current, err := config.ListProfileGenerations(paths, "play")
+	if err != nil || len(gens) != 0 || current != "" {
+		t.Fatalf("cloned profile generations=%d current=%q err=%v; want none", len(gens), current, err)
+	}
+	after, err := config.LoadSettings(paths)
+	if err != nil || after.ProfileName != before.ProfileName {
+		t.Fatalf("clone switched current profile: before=%q after=%q err=%v", before.ProfileName, after.ProfileName, err)
+	}
+
+	// Dry-run previews without writing.
+	code, stdout = runCaptureStdout(t, []string{"profiles", "clone", "work", "dryclone", "--dry-run"})
+	if code != 0 || !strings.Contains(stdout, "Would copy profile declaration") {
+		t.Fatalf("clone --dry-run exit=%d stdout=%q", code, stdout)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Profiles, "dryclone.toml")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run clone wrote destination: stat err=%v", err)
+	}
+
+	for _, argv := range [][]string{
+		{"profiles", "clone", "missingprof", "another"},
+		{"profiles", "clone", "work", "play"},
+		{"profiles", "clone", "work", "bad/name"},
+	} {
+		code, _ := captureOutputFile(t, &os.Stderr, func() int {
+			return runCLI(context.Background(), argv)
+		})
+		if code == 0 {
+			t.Errorf("%v succeeded, want failure", argv)
+		}
+	}
+}
+
+func hashTreeExcluding(t *testing.T, root, excludeRel string) string {
+	t.Helper()
+	h := sha256.New()
+	var files []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		if rel == "debug.log" || strings.HasSuffix(rel, ".lock") || rel == excludeRel {
+			return nil
+		}
+		files = append(files, rel)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	sort.Strings(files)
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		sum := sha256.Sum256(data)
+		h.Write([]byte(rel + "\x00" + hex.EncodeToString(sum[:]) + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeFakeEditor(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fake-editor.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestProfilesEditFakeEditorAndFailure(t *testing.T) {
+	paths := setupCloneEditHome(t)
+	workPath := filepath.Join(paths.Profiles, "work.toml")
+	original := []byte("enabled = []\n")
+	if err := os.WriteFile(workPath, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Warm up writable-mode bootstrap so the tree snapshot isolates
+	// the editor invocation itself.
+	if code, _ := runCaptureStdout(t, []string{"profiles", "list"}); code != 0 {
+		t.Fatalf("warmup profiles list exit=%d", code)
+	}
+	excludeRel, err := filepath.Rel(paths.Root, workPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := hashTreeExcluding(t, paths.Root, excludeRel)
+
+	editor := writeFakeEditor(t, "printf 'edited-entry = true\\n' >> \"$1\"\n")
+	t.Setenv("EDITOR", editor)
+	code, stdout := runCaptureStdout(t, []string{"profiles", "edit", "work"})
+	if code != 0 {
+		t.Fatalf("profiles edit exit=%d stdout=%q", code, stdout)
+	}
+	got, err := os.ReadFile(workPath)
+	if err != nil || !strings.Contains(string(got), "edited-entry = true") {
+		t.Fatalf("profile after fake editor = %q err=%v", got, err)
+	}
+	if !strings.Contains(stdout, "run 'profiles update work' to apply") {
+		t.Errorf("edit output missing apply notice:\n%s", stdout)
+	}
+	if after := hashTreeExcluding(t, paths.Root, excludeRel); after != before {
+		t.Fatal("profiles edit changed files other than the profile declaration")
+	}
+
+	// Editor failure propagates.
+	failing := writeFakeEditor(t, "exit 3\n")
+	t.Setenv("EDITOR", failing)
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"profiles", "edit", "work"})
+	})
+	if code == 0 || !strings.Contains(stderr, "editor") {
+		t.Fatalf("failing editor exit=%d stderr=%q; want propagated editor error", code, stderr)
+	}
+
+	// Missing profile refuses before launching an editor.
+	t.Setenv("EDITOR", editor)
+	code, _ = captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"profiles", "edit", "nosuchprof"})
+	})
+	if code == 0 {
+		t.Fatal("profiles edit of missing profile succeeded")
+	}
+}
+
+func TestProfilesEditNoEditorAvailableHint(t *testing.T) {
+	setupCloneEditHome(t)
+	t.Setenv("EDITOR", "")
+	t.Setenv("PATH", t.TempDir())
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"profiles", "edit", "work"})
+	})
+	if code == 0 || !strings.Contains(stderr, "set EDITOR") {
+		t.Fatalf("edit with no editor exit=%d stderr=%q; want EDITOR hint", code, stderr)
+	}
+}
+
+func writeEnabledForProfile(t *testing.T, paths AppPaths, profile string, specs []string) {
+	t.Helper()
+	filename, err := config.ProfileFilename(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := config.ProfilePath(paths, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(settingsformat.EncodeProfileTOML(specs)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnvAutoremoveOrphanRemoval(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#toppkg#1.0.0"); code != 0 {
+		t.Fatalf("install toppkg exit=%d", code)
+	}
+	if pkgs := f2ProfilePackages(t, paths); len(pkgs) != 3 {
+		t.Fatalf("installed = %v, want toppkg+rootpkg+libpkg", pkgs)
+	}
+	// Leave rootpkg/libpkg as orphans via --no-deps removal.
+	if code := runCLI(context.Background(), []string{"env", "remove", "toppkg#1.0.0", "--no-deps"}); code != 0 {
+		t.Fatalf("env remove --no-deps toppkg exit=%d", code)
+	}
+	code, stdout := runCaptureStdout(t, []string{"env", "autoremove"})
+	if code != 0 {
+		t.Fatalf("env autoremove exit=%d stdout=%q", code, stdout)
+	}
+	for _, want := range []string{"- rootpkg#1.0.0", "- libpkg#1.0.0"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("autoremove output missing %q:\n%s", want, stdout)
+		}
+	}
+	if pkgs := f2ProfilePackages(t, paths); len(pkgs) != 0 {
+		t.Fatalf("after autoremove installed = %v, want empty", pkgs)
+	}
+}
+
+func TestEnvAutoremoveFrozenSkipped(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#toppkg#1.0.0"); code != 0 {
+		t.Fatalf("install toppkg exit=%d", code)
+	}
+	if err := app.SetFreezeForProfile(paths, "libpkg#1.0.0", "", true); err != nil {
+		t.Fatalf("freeze libpkg: %v", err)
+	}
+	// Staged removal of the whole chain.
+	writeEnabledForProfile(t, paths, "default", nil)
+	code, stdout := runCaptureStdout(t, []string{"env", "autoremove"})
+	if code != 0 {
+		t.Fatalf("env autoremove exit=%d stdout=%q", code, stdout)
+	}
+	if !strings.Contains(stdout, "Skipped (frozen):") || !strings.Contains(stdout, "libpkg#1.0.0") {
+		t.Errorf("autoremove output missing skipped-frozen libpkg:\n%s", stdout)
+	}
+	pkgs := f2ProfilePackages(t, paths)
+	if _, present := pkgs["libpkg"]; !present {
+		t.Fatalf("frozen libpkg removed by autoremove: %v", pkgs)
+	}
+	if _, present := pkgs["toppkg"]; present {
+		t.Fatalf("toppkg still installed: %v", pkgs)
+	}
+	if _, present := pkgs["rootpkg"]; present {
+		t.Fatalf("rootpkg (dep of removed toppkg, not of frozen libpkg) still installed: %v", pkgs)
+	}
+}
+
+func TestEnvAutoremoveStagedAdditionNotInstalledAndNoop(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#demo#1.0.0"); code != 0 {
+		t.Fatalf("install demo exit=%d", code)
+	}
+	// No-op on a clean profile.
+	code, stdout := runCaptureStdout(t, []string{"env", "autoremove"})
+	if code != 0 || !strings.Contains(stdout, "Nothing to remove") {
+		t.Fatalf("autoremove no-op exit=%d stdout=%q", code, stdout)
+	}
+	// Staged addition: enabled but not installed; autoremove must
+	// not install it.
+	writeEnabledForProfile(t, paths, "default", []string{"fixture#demo#1.0.0", "fixture#toppkg#1.0.0"})
+	code, stdout = runCaptureStdout(t, []string{"env", "autoremove"})
+	if code != 0 || !strings.Contains(stdout, "Nothing to remove") {
+		t.Fatalf("autoremove staged-addition exit=%d stdout=%q", code, stdout)
+	}
+	pkgs := f2ProfilePackages(t, paths)
+	if _, present := pkgs["toppkg"]; present {
+		t.Fatalf("staged addition toppkg installed by autoremove: %v", pkgs)
+	}
+	if _, present := pkgs["demo"]; !present {
+		t.Fatalf("demo missing after autoremove: %v", pkgs)
+	}
+}
+
+func TestEnvAutoremoveDryRunNoWrites(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#toppkg#1.0.0"); code != 0 {
+		t.Fatalf("install toppkg exit=%d", code)
+	}
+	if code := runCLI(context.Background(), []string{"env", "remove", "toppkg#1.0.0", "--no-deps"}); code != 0 {
+		t.Fatalf("env remove --no-deps toppkg exit=%d", code)
+	}
+	before := profileGateHashTree(t, paths.Root)
+	code, stdout := runCaptureStdout(t, []string{"env", "autoremove", "--dry-run"})
+	if code != 0 {
+		t.Fatalf("autoremove --dry-run exit=%d stdout=%q", code, stdout)
+	}
+	if !strings.Contains(stdout, "[dry-run]") || !strings.Contains(stdout, "- rootpkg#1.0.0") {
+		t.Errorf("dry-run autoremove output:\n%s", stdout)
+	}
+	if after := profileGateHashTree(t, paths.Root); after != before {
+		t.Fatal("dry-run autoremove changed the tree")
+	}
+	if pkgs := f2ProfilePackages(t, paths); len(pkgs) != 2 {
+		t.Fatalf("dry-run autoremove removed packages: %v", pkgs)
+	}
+}
+
+func TestEnvAutoremoveGateRefusalOnDuplicateProfile(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#demo#1.0.0"); code != 0 {
+		t.Fatalf("install demo exit=%d", code)
+	}
+	writeEnabledForProfile(t, paths, "default", []string{"demo#1.0.0", "demo#2.0.0"})
+	before := profileGateHashTree(t, paths.Root)
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"env", "autoremove"})
+	})
+	if code == 0 || !strings.Contains(stderr, "duplicate package in profile") {
+		t.Fatalf("autoremove on duplicate profile exit=%d stderr=%q; want gate refusal", code, stderr)
+	}
+	if after := profileGateHashTree(t, paths.Root); after != before {
+		t.Fatal("gate-refused autoremove changed the tree")
+	}
+}
+
+func TestEnvAutoremoveKeepsArtifactReferencedByOtherProfile(t *testing.T) {
+	url := f2Server(t)
+	paths := f2SetupHome(t, url)
+	if code := f2Install(t, "fixture#demo#1.0.0"); code != 0 {
+		t.Fatalf("install demo into default exit=%d", code)
+	}
+	if err := app.InstallProfile(paths, "work"); err != nil {
+		t.Fatalf("create work profile: %v", err)
+	}
+	opts := app.ExecutionOptions{ForceRefresh: true, Yes: true}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"fixture#demo#1.0.0"}, "work", opts, nil, nil); err != nil {
+		t.Fatalf("install demo into work: %v", err)
+	}
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := db.ProfileClosures["default.toml"]["demo"]
+	if dir == "" {
+		t.Fatalf("no demo artifact dir in default closure: %v", db.ProfileClosures)
+	}
+	// Staged-remove demo from default only; work still enables it.
+	writeEnabledForProfile(t, paths, "default", nil)
+	code, stdout := runCaptureStdout(t, []string{"env", "autoremove", "--profile", "default"})
+	if code != 0 {
+		t.Fatalf("autoremove --profile default exit=%d stdout=%q", code, stdout)
+	}
+	db, err = store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := store.PackagesForProfile(db, "default.toml")["demo"]; present {
+		t.Fatal("demo still in default closure after autoremove")
+	}
+	if _, present := store.PackagesForProfile(db, "work.toml")["demo"]; !present {
+		t.Fatal("demo missing from work closure after default autoremove")
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
+		t.Fatalf("artifact %s removed while work still references it: %v", dir, err)
+	}
+}

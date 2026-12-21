@@ -590,7 +590,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			}
 		},
 	}
-	isMutatingEnv := command == "env remove" || command == "env update" || command == "env freeze" || command == "env unfreeze"
+	isMutatingEnv := command == "env remove" || command == "env update" || command == "env freeze" || command == "env unfreeze" || command == "env autoremove"
 	boot, err := app.Bootstrap(cliCtx, paths, app.BootstrapOptions{
 		ReadOnly:      readOnly,
 		DryRun:        options.dryRun,
