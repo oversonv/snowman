@@ -19,22 +19,19 @@ func styleUsage(value, color string, colored bool) string {
 	return "\033[" + color + "m" + value + resetColor
 }
 
-func formatUsageLine(name, args, desc string, padWidth int, colored bool) string {
+// formatUsageLine renders one help entry at column zero with a fixed
+// two-space gap before the description — no indent, no fixed
+// description column (canonical info.py layout); Commands and Flags
+// blocks therefore align identically.
+func formatUsageLine(name, args, desc string, colored bool) string {
 	var b strings.Builder
-	b.WriteString("  ")
 	b.WriteString(styleUsage(name, colorUsageCyan, colored))
-	plainLen := len(name)
 	if args != "" {
 		b.WriteByte(' ')
 		b.WriteString(styleUsage(args, colorUsageGray, colored))
-		plainLen += 1 + len(args)
 	}
 	if desc != "" {
-		gap := 2
-		if padWidth > plainLen {
-			gap = padWidth - plainLen
-		}
-		b.WriteString(strings.Repeat(" ", gap))
+		b.WriteString("  ")
 		b.WriteString(styleUsage(desc, colorUsageGray, colored))
 	}
 	b.WriteByte('\n')
@@ -75,20 +72,20 @@ func formatUsage(colored bool) string {
 	b.WriteString(styleUsage("Commands:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, entry := range commands {
-		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 0, colored))
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
 	}
 	b.WriteByte('\n')
 
 	b.WriteString(styleUsage("Options:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	profileEntry := flagHelpEntries["--profile"]
-	b.WriteString(formatUsageLine(profileEntry.name, profileEntry.args, profileEntry.desc, 16, colored))
+	b.WriteString(formatUsageLine(profileEntry.name, profileEntry.args, profileEntry.desc, colored))
 	b.WriteByte('\n')
 	b.WriteString(styleUsage("Flags:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, token := range globalFlagOrder {
 		entry := flagHelpEntries[token]
-		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 16, colored))
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
 	}
 	b.WriteString("\n")
 	b.WriteString(styleUsage("Use 'snowman help' for more details.", colorUsageGray, colored))
@@ -168,11 +165,11 @@ func formatGroupUsage(topic string, colored bool) string {
 	b.WriteString(styleUsage("Commands:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	for _, definition := range cliGroupDefinitions(group) {
-		b.WriteString(formatUsageLine(definition.Name, definition.Args, "", 0, colored))
+		b.WriteString(formatUsageLine(definition.Name, definition.Args, "", colored))
 	}
 	if group == "system" {
-		b.WriteString(formatUsageLine("doctor", "", "", 0, colored))
-		b.WriteString(formatUsageLine("clean", "", "", 0, colored))
+		b.WriteString(formatUsageLine("doctor", "", "", colored))
+		b.WriteString(formatUsageLine("clean", "", "", colored))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
@@ -260,13 +257,13 @@ func formatCommandHelp(definition cliCommandDefinition, colored bool) string {
 	b.WriteByte('\n')
 	for _, token := range commandFlagTokens(definition) {
 		entry := flagHelpEntries[token]
-		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, 16, colored))
+		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
 	}
 	if definition.Example != "" {
 		b.WriteString("\n")
 		b.WriteString(styleUsage("Example:", colorUsageHeading, colored))
 		b.WriteString("\n")
-		b.WriteString(formatUsageLine(definition.Example, "", "", 0, colored))
+		b.WriteString(formatUsageLine(definition.Example, "", "", colored))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }

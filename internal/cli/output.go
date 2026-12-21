@@ -22,21 +22,17 @@ const resetColor = "\033[0m"
 
 const (
 	colorProgressWhite  = "37"
-	colorUsageBlue      = "38;5;75"
-	colorUsageBlueBold  = "1;38;5;75"
-	colorUsageWhiteBold = "1"
 	colorUsageLightGray = "2"
 	// colorErrorPrefix is the dim gray (ANSI 2) used for the "error:"
 	// prefix and summary labels — same gray as the "Resolved" verb in
 	// operation summaries (single canonical gray for status text).
-	colorErrorPrefix    = "2"
-	colorUsageHeading   = "38;2;138;178;204"
-	colorUsageCyan      = "96"
-	colorUsageCyanPlain = "36"
-	colorUsageBright    = "97"
-	colorUsageGray      = "37"
-	colorTrackMuted     = "30;2"
-	colorResetFg        = "\033[39m"
+	colorErrorPrefix  = "2"
+	colorUsageHeading = "38;2;138;178;204"
+	colorUsageCyan    = "96"
+	colorUsageBright  = "97"
+	colorUsageGray    = "37"
+	colorTrackMuted   = "30;2"
+	colorResetFg      = "\033[39m"
 	// C-6: tick aligned with the 80ms spinner frame interval. At 40ms
 	// half the ticks drew byte-identical (coalesced) frames while still
 	// contending on progress.mu; 80ms halves that lock churn with no
@@ -89,8 +85,16 @@ func terminalColorsEnabled(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func uvAccent(value string) string { return styleUsage(value, colorUsageBlue, uvColorsEnabled()) }
-func uvBold(value string) string   { return styleUsage(value, colorUsageWhiteBold, uvColorsEnabled()) }
+// uvHeading is the canonical heading/label style: installer truecolor
+// blue (138,178,204) via colorUsageHeading, no bold.
+func uvHeading(value string) string {
+	return styleUsage(value, colorUsageHeading, uvColorsEnabled())
+}
+
+// uvBright is the canonical value style: bright white (97), no bold.
+func uvBright(value string) string {
+	return styleUsage(value, colorUsageBright, uvColorsEnabled())
+}
 
 func uvDim(value string) string {
 	return styleUsage(value, colorUsageLightGray, uvColorsEnabled())
@@ -150,18 +154,38 @@ func formatSummaryLine(verb string, count int, duration time.Duration) string {
 	return fmt.Sprintf("%s %s in %s", verb, label, spent)
 }
 
-func uvErrorLabel(value string) string {
-	if uvColorsEnabled() {
-		return "\033[38;5;203m" + value + resetColor
-	}
-	return value
+// statusCodeStyle maps an HTTP/channel status code onto the canonical
+// B/W ladder (never green/red): 2xx bright white (97), 3xx gray (37),
+// everything else dim (2) — the same dim as the `error:` prefix.
+func statusCodeStyle(code string, status int) string {
+	return statusCodeStyleColored(code, status, uvColorsEnabled())
 }
 
-func uvStatusLabel(value string) string {
-	if uvColorsEnabled() {
-		return "\033[38;5;114m" + value + resetColor
+func statusCodeStyleColored(code string, status int, colored bool) string {
+	color := colorErrorPrefix
+	switch {
+	case status >= 200 && status < 300:
+		color = colorUsageBright
+	case status >= 300 && status < 400:
+		color = colorUsageGray
 	}
-	return value
+	return styleUsage(code, color, colored)
+}
+
+// formatPackageRefList renders name#version strings with uvPackageRef
+// (parity between the declares/depends-on branches); entries without a
+// "#" separator stay verbatim bright so qualified three-part refs are
+// preserved untouched.
+func formatPackageRefList(refs []string) string {
+	formatted := make([]string, 0, len(refs))
+	for _, dep := range refs {
+		if n, v, ok := strings.Cut(dep, "#"); ok && !strings.Contains(v, "#") {
+			formatted = append(formatted, uvPackageRef(n, v))
+		} else {
+			formatted = append(formatted, uvBright(dep))
+		}
+	}
+	return strings.Join(formatted, ", ")
 }
 
 func renderResolved(count int, elapsed time.Duration) {
@@ -193,13 +217,13 @@ func renderDryRunChangesTo(writer io.Writer, packages []PackageTransactionItem) 
 	sort.Slice(ordered, func(i, j int) bool {
 		return strings.ToLower(ordered[i].Package.Name) < strings.ToLower(ordered[j].Package.Name)
 	})
-	fmt.Fprintf(writer, "%s %s:\n", uvDim("Would apply changes to"), uvBold(packageCountLabel(len(ordered))))
+	fmt.Fprintf(writer, "%s %s:\n", uvDim("Would apply changes to"), uvBright(packageCountLabel(len(ordered))))
 	for _, item := range ordered {
 		fmt.Fprintln(writer, uvPackageChange(item.Action, item.Package))
 		renderMaintainerScriptNoticeTo(writer, item)
 	}
 	if dl := app.TotalDownloadSize(ordered); dl > 0 {
-		fmt.Fprintf(writer, "%s %s\n", uvDim("Download size:"), uvBold(formatHumanBytes(dl)))
+		fmt.Fprintf(writer, "%s %s\n", uvDim("Download size:"), uvBright(formatHumanBytes(dl)))
 	}
 }
 
@@ -288,7 +312,7 @@ func renderEnvironmentUpdateResultTo(writer io.Writer, plan app.EnvUpdatePlan, e
 	// env update is store-wide: it applies in every referencing
 	// profile, not just the loaded one.
 	if plan.TargetCount == 0 {
-		fmt.Fprintf(writer, "%s %s in the store.\n", uvDim("No packages from channel"), uvBold(plan.Channel))
+		fmt.Fprintf(writer, "%s %s in the store.\n", uvDim("No packages from channel"), uvBright(plan.Channel))
 	} else if len(plan.Changes) > 0 {
 		renderPackageChangesTo(writer, plan.Changes, elapsed)
 	} else if len(plan.Frozen) > 0 || len(plan.Unavailable) > 0 {
@@ -313,18 +337,29 @@ func renderSimpleSuccess(action, name, version string) {
 }
 
 func renderActionSuccess(action, subject, detail string) {
+	// Canonical success line mirroring renderSimpleSuccess (the
+	// freeze/unfreeze style): dim summary label, bright-white subject,
+	// dim detail. This also resolves the dry-run split personality:
+	// "[dry-run] Would ..." actions now render dim like the
+	// "[dry-run] No changes were made." trailer beneath them.
 	if detail == "" {
-		fmt.Printf("%s %s\n", uvAccent(action), uvBold(subject))
+		fmt.Printf("%s %s\n", uvSummaryLabel(action), uvBright(subject))
 		return
 	}
-	fmt.Printf("%s %s %s\n", uvAccent(action), uvBold(subject), uvDim(detail))
+	fmt.Printf("%s %s %s\n", uvSummaryLabel(action), uvBright(subject), uvDim(detail))
 }
 
 func renderPackageListing(lines []string) {
 	// Package listings are plain `name#version` lines in bright white;
-	// any suffix (e.g. [frozen]) stays part of the same white line.
+	// the ` [frozen]` suffix is a separately gray (37) token, mirroring
+	// the gray `[installed]` suffix in search results.
+	colored := uvColorsEnabled()
 	for _, line := range lines {
-		fmt.Println(styleUsage(line, colorUsageBright, uvColorsEnabled()))
+		if base, suffix, ok := strings.Cut(line, " [frozen]"); ok && suffix == "" {
+			fmt.Println(styleUsage(base, colorUsageBright, colored) + " " + styleUsage("[frozen]", colorUsageGray, colored))
+			continue
+		}
+		fmt.Println(styleUsage(line, colorUsageBright, colored))
 	}
 }
 
@@ -333,26 +368,27 @@ func renderChannelFetch(entry Channel, status ChannelStatus) {
 	if finalURL == "" {
 		finalURL = entry.URL
 	}
-	fmt.Printf("%s %s\n", uvDim("Channel"), uvBold(entry.Name))
-	fmt.Printf("%s %s\n", uvDim("URL"), entry.URL)
-	statusCode := fmt.Sprintf("%d", status.Status)
-	if status.Status >= 200 && status.Status < 400 {
-		statusCode = uvStatusLabel(statusCode)
-	} else {
-		statusCode = uvErrorLabel(statusCode)
+	// Canonical info.py-style field lines: heading-color label+colon,
+	// single space, bright-white value, column zero. The numeric
+	// status code uses the B/W ladder (97/37/2), never green/red.
+	field := func(label, value string) {
+		fmt.Printf("%s %s\n", uvHeading(label+":"), uvBright(value))
 	}
-	fmt.Printf("%s %s %s\n", uvDim("Status"), statusCode, status.Reason)
-	fmt.Printf("%s %s\n", uvDim("Type"), status.ContentType)
-	fmt.Printf("%s %s\n", uvDim("Packages"), uvBold(fmt.Sprintf("%d", status.PackageCount)))
-	fmt.Printf("%s %s\n", uvDim("Fetched in"), formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond))
+	field("Channel", entry.Name)
+	field("URL", entry.URL)
+	fmt.Printf("%s %s %s\n", uvHeading("Status:"), statusCodeStyle(fmt.Sprintf("%d", status.Status), status.Status), uvBright(status.Reason))
+	field("Type", status.ContentType)
+	field("Packages", fmt.Sprintf("%d", status.PackageCount))
+	field("Fetched in", formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond))
 	if finalURL != entry.URL {
-		fmt.Printf("%s %s\n", uvDim("Final URL"), finalURL)
+		field("Final URL", finalURL)
 	}
 }
 
 func reportWarning(message string) {
 	if terminalColorsEnabled(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "\033[33mwarning\033[0m: %s\n", message)
+		// Canonical dim-gray (2) wordmark like `error:` — no yellow.
+		fmt.Fprintf(os.Stderr, "\033[%smwarning:%s %s\n", colorErrorPrefix, resetColor, message)
 		return
 	}
 	fmt.Fprintf(os.Stderr, "warning: %s\n", message)
@@ -662,8 +698,8 @@ func confirmStoreGC(report app.StoreGCReport, opts app.ExecutionOptions) error {
 	if opts.DryRun || opts.Yes || report.RemovedItems == 0 || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
 		return nil
 	}
-	fmt.Printf("%s %d items (%s)\n", uvDim("Would clean"), report.RemovedItems, uvBold(formatHumanBytes(report.ReclaimedBytes)))
-	fmt.Printf("%s ", uvAccent("Proceed? [Y/n]"))
+	fmt.Printf("%s %d items (%s)\n", uvDim("Would clean"), report.RemovedItems, uvBright(formatHumanBytes(report.ReclaimedBytes)))
+	fmt.Printf("%s ", uvHeading("Proceed? [Y/n]"))
 	reader := bufio.NewReader(os.Stdin)
 	line, _ := reader.ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))
@@ -689,7 +725,8 @@ func renderPackageFilesReport(report PackageFilesReport) {
 		styleUsage(report.StoreDir, colorUsageLightGray, colored),
 	)
 	for _, f := range report.Files {
-		fmt.Printf("  %s\n", styleUsage(f, colorUsageLightGray, colored))
+		// Column-zero bright-cyan list items, like env info lists.
+		fmt.Println(styleUsage(f, colorUsageCyan, colored))
 	}
 }
 
@@ -697,16 +734,16 @@ func renderPackageOwnerMatches(matches []PackageOwnerMatch) {
 	colored := uvColorsEnabled()
 	for _, m := range matches {
 		fmt.Printf("%s is owned by %s (profile: %s)\n",
-			styleUsage(m.Query, colorUsageWhiteBold, colored),
+			styleUsage(m.Query, colorUsageBright, colored),
 			uvPackageRef(m.Package, m.Version),
-			styleUsage(m.Profile, colorUsageLightGray, colored),
+			styleUsage(m.Profile, colorUsageGray, colored),
 		)
-		fmt.Printf("  %s\n", styleUsage(m.MatchedFile, colorUsageLightGray, colored))
+		fmt.Println(styleUsage(m.MatchedFile, colorUsageCyan, colored))
 		if m.Launcher != "" {
-			fmt.Printf("  launcher: %s\n", styleUsage(m.Launcher, colorUsageLightGray, colored))
+			fmt.Printf("%s %s\n", styleUsage("launcher:", colorUsageHeading, colored), styleUsage(m.Launcher, colorUsageBright, colored))
 		}
 		if m.ProfileLauncher != "" {
-			fmt.Printf("  profile launcher: %s\n", styleUsage(m.ProfileLauncher, colorUsageLightGray, colored))
+			fmt.Printf("%s %s\n", styleUsage("profile launcher:", colorUsageHeading, colored), styleUsage(m.ProfileLauncher, colorUsageBright, colored))
 		}
 	}
 }
@@ -718,23 +755,15 @@ func renderPackageWhyReport(report PackageWhyReport) {
 		styleUsage(report.ProfileName, colorUsageLightGray, colored),
 	)
 	if report.Explicit {
-		fmt.Printf("  %s\n", styleUsage("explicitly requested in profile", colorUsageBlue, colored))
+		fmt.Println(styleUsage("explicitly requested in profile", colorErrorPrefix, colored))
 	}
 	if len(report.DeclaredBy) > 0 {
-		formatted := make([]string, 0, len(report.DeclaredBy))
-		for _, dep := range report.DeclaredBy {
-			if n, v, ok := strings.Cut(dep, "#"); ok {
-				formatted = append(formatted, uvPackageRef(n, v))
-			} else {
-				formatted = append(formatted, dep)
-			}
-		}
-		fmt.Printf("  %s %s\n", styleUsage("declares dependency on:", colorUsageBlueBold, colored), strings.Join(formatted, ", "))
+		fmt.Printf("%s %s\n", styleUsage("declares dependency on:", colorUsageHeading, colored), formatPackageRefList(report.DeclaredBy))
 	} else if !report.Explicit {
-		fmt.Printf("  %s\n", styleUsage("no installed packages declare a dependency on it", colorUsageLightGray, colored))
+		fmt.Println(styleUsage("no installed packages declare a dependency on it", colorUsageLightGray, colored))
 	}
 	if len(report.DependsOn) > 0 {
-		fmt.Printf("  %s %s\n", styleUsage("depends on:", colorUsageBlueBold, colored), strings.Join(report.DependsOn, ", "))
+		fmt.Printf("%s %s\n", styleUsage("depends on:", colorUsageHeading, colored), formatPackageRefList(report.DependsOn))
 	}
 }
 
@@ -747,6 +776,13 @@ func renderProfileGenerations(paths AppPaths, name string) error {
 		fmt.Println(uvDim("No generations."))
 		return nil
 	}
+	// Canonical field lines per generation (channel-list style):
+	// heading-color label+colon, single space, bright value, column
+	// zero, no padding. The 1-based index stays the selector number.
+	colored := uvColorsEnabled()
+	field := func(label, value string) {
+		fmt.Printf("%s %s\n", styleUsage(label+":", colorUsageHeading, colored), styleUsage(value, colorUsageBright, colored))
+	}
 	for index, generation := range generations {
 		marker := ""
 		if generation.ID == current {
@@ -756,7 +792,10 @@ func renderProfileGenerations(paths AppPaths, name string) error {
 		if len(generation.Enabled) == 1 {
 			rootLabel = "root"
 		}
-		fmt.Printf("%s  %s  %s  %s %s%s\n", uvAccent(fmt.Sprintf("%3d", index+1)), uvBold(generation.ID), uvDim(generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST")), uvBold(fmt.Sprintf("%d", len(generation.Enabled))), uvDim(rootLabel), uvAccent(marker))
+		field("Generation", fmt.Sprintf("%d", index+1))
+		field("ID", generation.ID+marker)
+		field("Created", generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST"))
+		field("Roots", fmt.Sprintf("%d %s", len(generation.Enabled), rootLabel))
 	}
 	return nil
 }
@@ -781,31 +820,39 @@ func renderProfiles(paths AppPaths, readOnly ...bool) error {
 			markers = append(markers, "default")
 		}
 		if len(markers) > 0 {
-			fmt.Printf("%s %s\n", uvBold(name), uvAccent("("+strings.Join(markers, ", ")+")"))
+			fmt.Printf("%s %s\n", uvBright(name), styleUsage("("+strings.Join(markers, ", ")+")", colorUsageGray, uvColorsEnabled()))
 		} else {
-			fmt.Println(uvBold(name))
+			fmt.Println(uvBright(name))
 		}
 	}
 	return nil
 }
 
+// doctorTag renders one doctor status tag on the B/W ladder:
+// ok bright (97), warn gray (37), fail dim (2, same as `error:`).
+func doctorTag(status app.DoctorCheckStatus, colored bool) string {
+	switch status {
+	case app.DoctorWarn:
+		return styleUsage("[warn]", colorUsageGray, colored)
+	case app.DoctorFail:
+		return styleUsage("[fail]", colorErrorPrefix, colored)
+	default:
+		return styleUsage("[ok]", colorUsageBright, colored)
+	}
+}
+
 func renderDoctorReport(report app.DoctorReport) int {
 	colored := uvColorsEnabled()
-	okTag := styleUsage("[ok]  ", colorUsageBlueBold, colored)
-	warnTag := styleUsage("[warn]", "33", colored)
-	failTag := styleUsage("[fail]", "38;5;203", colored)
+	// B/W ladder, tags at column zero with a single-space separator
+	// (no fake padding column): ok bright (97), warn gray (37),
+	// fail dim (2) — the same dim as `error:`. No red/green/yellow.
 	for _, item := range report.Items {
-		tag := okTag
-		switch item.Status {
-		case app.DoctorWarn:
-			tag = warnTag
-		case app.DoctorFail:
-			tag = failTag
-		}
+		tag := doctorTag(item.Status, colored)
+		label := styleUsage(item.Label, colorUsageBright, colored)
 		if item.Detail != "" {
-			fmt.Printf("%s %s (%s)\n", tag, item.Label, styleUsage(item.Detail, colorUsageLightGray, colored))
+			fmt.Printf("%s %s (%s)\n", tag, label, styleUsage(item.Detail, colorUsageLightGray, colored))
 		} else {
-			fmt.Printf("%s %s\n", tag, item.Label)
+			fmt.Printf("%s %s\n", tag, label)
 		}
 	}
 	if report.Failures > 0 {
@@ -820,9 +867,11 @@ func renderStoreGCReport(report app.StoreGCReport) {
 	if report.DryRun {
 		prefix = "Would clean"
 	}
-	fmt.Printf("%s %d items (%s)\n",
-		styleUsage(prefix, colorUsageBlueBold, colored),
-		report.RemovedItems,
-		styleUsage(formatHumanBytes(report.ReclaimedBytes), colorUsageWhiteBold, colored),
+	// Canonical summary style (formatSummaryLine): dim verb, bright
+	// count and size — no blue-bold, no bold.
+	fmt.Printf("%s %s items (%s)\n",
+		styleUsage(prefix, colorErrorPrefix, colored),
+		styleUsage(fmt.Sprintf("%d", report.RemovedItems), colorUsageBright, colored),
+		styleUsage(formatHumanBytes(report.ReclaimedBytes), colorUsageBright, colored),
 	)
 }
