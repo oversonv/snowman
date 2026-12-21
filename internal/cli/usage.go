@@ -216,6 +216,7 @@ var flagHelpEntries = map[string]usageEntry{
 	"--keyring":   {name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
 	"--name":      {name: "--name name", desc: "set custom channel name (channel install)"},
 	"--format":    {name: "--format apt|spkg", desc: "set channel format (channel install; default apt)"},
+	"--suite":     {name: "--suite suite", desc: "set APT distribution/suite (channel install; default stable)"},
 	"--installed": {name: "--installed", desc: "filter search results to installed packages"},
 	"--gc":        {name: "--gc", desc: "run store garbage collection after profiles prune"},
 	"--json":      {name: "--json", desc: "emit JSON for supported queries"},
@@ -315,6 +316,9 @@ func commandFlagTokens(definition cliCommandDefinition) []string {
 	}
 	if definition.Format {
 		tokens = append(tokens, "--format")
+	}
+	if definition.Suite {
+		tokens = append(tokens, "--suite")
 	}
 	if definition.NoDeps {
 		tokens = append(tokens, "--no-deps")

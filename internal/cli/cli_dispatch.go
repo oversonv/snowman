@@ -16,17 +16,17 @@ import (
 )
 
 func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat string, jsonOutput bool) int {
-	return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, keyring, channelName, channelFormat, jsonOutput, false, false)
+	return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, keyring, channelName, channelFormat, "", jsonOutput, false, false)
 }
 
-func dispatchChannelCommandWithFlags(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat string, jsonOutput bool, dryRun bool, force bool) int {
+func dispatchChannelCommandWithFlags(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat, channelSuite string, jsonOutput bool, dryRun bool, force bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
 	}
 	switch command {
 	case "channel install":
-		added, overwritten, err := config.ChannelInstallManyWithForceDryRun(paths, args, keyring, channelName, channelFormat, force, dryRun)
+		added, overwritten, err := config.ChannelInstallManyWithSuiteForceDryRun(paths, args, keyring, channelName, channelFormat, channelSuite, force, dryRun)
 		if err != nil {
 			return reportError(ctx, err)
 		}
@@ -652,7 +652,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			}
 			return 0
 		}
-		return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, options.keyring, options.channelName, options.channelFormat, options.jsonOutput, options.dryRun, options.force)
+		return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, options.keyring, options.channelName, options.channelFormat, options.channelSuite, options.jsonOutput, options.dryRun, options.force)
 	case "profiles":
 		if command == "profiles list" && options.jsonOutput {
 			profiles, defaultProf, currentProf, err := config.ListProfilesWithOptions(paths, readOnly)

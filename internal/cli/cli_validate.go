@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/settingsformat"
 	versionpkg "github.com/oversonv/snowman/internal/version"
@@ -63,6 +64,9 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 	case "channel install":
 		if options.channelFormat != "" && options.channelFormat != "apt" && options.channelFormat != "spkg" {
 			return reportError(ctx, appError("invalid_args", "--format must be apt or spkg"))
+		}
+		if options.channelSuite != "" && !domain.ValidToken(options.channelSuite) {
+			return reportError(ctx, appError("invalid_args", "invalid --suite value"))
 		}
 		if options.keyring != "" {
 			keyring := os.ExpandEnv(options.keyring)
