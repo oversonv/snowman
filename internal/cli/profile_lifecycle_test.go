@@ -172,18 +172,35 @@ func TestProfilesShowRendersGeneration(t *testing.T) {
 		"beta",
 		"alpha",
 		"Closure:",
-		"alpha -> alpha-dir",
-		"beta -> beta-dir",
 		"Frozen:",
-		"alpha -> 1.0.0",
-		"beta -> 2.0.0",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("profiles show output missing %q:\n%s", want, stdout)
 		}
 	}
-	if strings.Index(stdout, "alpha -> alpha-dir") > strings.Index(stdout, "beta -> beta-dir") {
+	if strings.Contains(stdout, "alpha-dir") || strings.Contains(stdout, "beta-dir") {
+		t.Errorf("profiles show output should hide closure hashes without --debug:\n%s", stdout)
+	}
+	closureSection := stdout[strings.Index(stdout, "Closure:"):strings.Index(stdout, "Frozen:")]
+	if strings.Index(closureSection, "alpha") > strings.Index(closureSection, "beta") {
 		t.Errorf("closure entries are not sorted by name:\n%s", stdout)
+	}
+
+	code, stdoutDebug := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI(context.Background(), []string{"--debug", "profiles", "show", "work"})
+	})
+	if code != 0 {
+		t.Fatalf("--debug profiles show work exit code=%d, want 0; stdout=%q", code, stdoutDebug)
+	}
+	for _, want := range []string{
+		"alpha -> alpha-dir",
+		"beta -> beta-dir",
+		"alpha -> 1.0.0",
+		"beta -> 2.0.0",
+	} {
+		if !strings.Contains(stdoutDebug, want) {
+			t.Errorf("--debug profiles show output missing %q:\n%s", want, stdoutDebug)
+		}
 	}
 
 	// Numeric selector is 1-based chronological; exact ID also works.
