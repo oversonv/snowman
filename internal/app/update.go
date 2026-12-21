@@ -261,12 +261,14 @@ type envUpdateJob struct {
 // and finally physically deletes replaced artifacts that no current
 // closure references (deleteUnreferencedRemovedArtifacts).
 //
-// Commit route: planning for all profiles happens first against the
-// original snapshot (so the aggregated plan and DryRun are write-free);
-// commits then run sequentially per profile via commitPackagePlan,
-// reloading the DB from disk between jobs. Each job is journal-atomic;
-// a failure in job N leaves jobs <N committed and consistent, job N
-// uncommitted, and jobs >N unattempted.
+// Commit route (ATOMIC-P4): planning, resolution AND downloads for
+// all profiles happen first against the original snapshot (so the
+// aggregated plan and DryRun are write-free, and a prepare-phase
+// failure switches zero profiles); commits then run sequentially per
+// profile via commitPackagePlan, reloading the DB from disk between
+// jobs. Each job is journal-atomic; a failure during the switch phase
+// rolls every already-committed profile back to its pre-update
+// generation (see rollbackCommitted below), best effort per profile.
 func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts ExecutionOptions, onStart func(), onPlan func(EnvUpdatePlan), settings domain.Settings, db domain.Database, loadActive func() (domain.Settings, error)) error {
 	repo, selector, err := gversion.ParseUpdateSpec(spec)
 	if err != nil {
@@ -699,10 +701,70 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	if err != nil {
 		return err
 	}
-	currentDB := db
+	// ATOMIC-P4 prepare-all phase: every job's downloads complete
+	// BEFORE any profile switches, so a download failure leaves zero
+	// profiles switched. Resolution for all jobs already happened
+	// against the original snapshot above; per-job extraction still
+	// runs inside commitPackagePlan's Phase A (staging only, no
+	// visible writes), and a failure there during the switch phase is
+	// covered by the rollback loop below.
 	for _, job := range jobs {
 		if err := downloadPendingPackages(job.plan); err != nil {
 			return err
+		}
+	}
+	// Pre-switch generation per affected profile (first job wins; a
+	// profile may appear in several jobs). Recorded before any commit
+	// so a mid-switch failure can reactivate the exact previous
+	// generation for every already-committed profile.
+	previousGeneration := map[string]string{}
+	for _, job := range jobs {
+		if job.storeOnly {
+			continue
+		}
+		if _, seen := previousGeneration[job.settings.ProfileName]; !seen {
+			prevID, prevErr := profilefiles.ReadCurrent(paths.Profiles, job.settings.ProfileName)
+			if prevErr != nil {
+				return prevErr
+			}
+			previousGeneration[job.settings.ProfileName] = prevID
+		}
+	}
+	// rollbackCommitted reactivates each already-switched profile's
+	// previous generation (reverse commit order) through the regular
+	// journaled generation-rollback commit, which also recomputes
+	// links/DB closure/declaration for that profile. Best effort: a
+	// profile with no previous generation (legacy cohort) or a failed
+	// rollback commit is reported in the returned error; the affected
+	// profile then needs `profiles rollback` to its retained prior
+	// generation (or a repair reconcile) to converge.
+	var committedProfiles []string
+	committedSet := map[string]bool{}
+	rollbackCommitted := func(cause error) error {
+		var failures []string
+		for i := len(committedProfiles) - 1; i >= 0; i-- {
+			profile := committedProfiles[i]
+			prevID := previousGeneration[profile]
+			name := strings.TrimSuffix(profile, ".toml")
+			if prevID == "" {
+				failures = append(failures, fmt.Sprintf("%s: no previous generation to restore", profile))
+				continue
+			}
+			if rbErr := RollbackProfileWithPlan(paths, name, prevID, nil); rbErr != nil {
+				failures = append(failures, fmt.Sprintf("%s: rollback to %s failed: %v", profile, prevID, rbErr))
+			}
+		}
+		if len(failures) > 0 {
+			return fmt.Errorf("%w; env update rollback incomplete (%s); affected profiles keep their switched generations until rolled back manually", cause, strings.Join(failures, "; "))
+		}
+		return cause
+	}
+	currentDB := db
+	for _, job := range jobs {
+		if opts.ProfileCommitHook != nil && !job.storeOnly {
+			if hookErr := opts.ProfileCommitHook(job.settings.ProfileName); hookErr != nil {
+				return rollbackCommitted(hookErr)
+			}
 		}
 		newActive := currentActive
 		if !job.storeOnly && currentActive.ProfilePath == job.settings.ProfilePath {
@@ -714,14 +776,18 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 			plan.Resolved = nil
 		}
 		if err := commitPackagePlan(paths, currentDB, plan, job.settings, job.newSettings, currentActive, newActive, false); err != nil {
-			return err
+			return rollbackCommitted(err)
+		}
+		if !job.storeOnly && !committedSet[job.settings.ProfileName] {
+			committedSet[job.settings.ProfileName] = true
+			committedProfiles = append(committedProfiles, job.settings.ProfileName)
 		}
 		if !job.storeOnly && currentActive.ProfilePath == job.settings.ProfilePath {
 			currentActive = job.newSettings
 		}
 		reloaded, err := store.LoadDatabaseWithOptions(paths.Database, false)
 		if err != nil {
-			return err
+			return rollbackCommitted(err)
 		}
 		currentDB = reloaded
 	}

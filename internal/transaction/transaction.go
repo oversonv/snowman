@@ -526,11 +526,47 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 	if err := cancelledErr(); err != nil {
 		return fail(err)
 	}
-	if err := saveDatabase(paths.Database, db, hooks); err != nil {
-		return fail(err)
+	// ATOMIC-P4 single-pointer activation: Files apply before every
+	// other metadata write. Callers order Files [manifest, launchers...,
+	// pointer], so the generation selector (.generation) is the last
+	// generation file and the ONE activation point; Links apply
+	// immediately after, re-derived from the new generation. The
+	// settings/profile/current-profile singletons and finally the
+	// (derived-cache) database write follow — all still journaled with
+	// backups, so a crash before the committed journal rolls every
+	// element back to the pre-switch state exactly (Recover), while
+	// concurrent readers between pointer and the trailing writes see
+	// old declaration/DB against the new generation, never the reverse
+	// mixed view (new declaration/DB against the old selector).
+	for index, change := range journal.Files {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
+		dir, err := applyFileChangeDeferred(change)
+		if err != nil {
+			return fail(err)
+		}
+		markDir(dir)
+		if err := checkpoint(fmt.Sprintf("file:%d", index)); err != nil {
+			return err
+		}
 	}
-	if err := checkpoint("database"); err != nil {
-		return err
+	for index, link := range journal.Links {
+		if err := cancelledErr(); err != nil {
+			return fail(err)
+		}
+		path := filepath.Join(paths.Bin, link.Name)
+		if link.NewTarget == "" {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return fail(err)
+			}
+		} else if err := platform.AtomicSymlinkDeferredDirSync(link.NewTarget, path); err != nil {
+			return fail(err)
+		}
+		markDir(paths.Bin)
+		if err := checkpoint(fmt.Sprintf("link:%d", index)); err != nil {
+			return err
+		}
 	}
 	if journal.SettingsChanged {
 		if err := cancelledErr(); err != nil {
@@ -572,35 +608,17 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 			return err
 		}
 	}
-	for index, change := range journal.Files {
-		if err := cancelledErr(); err != nil {
-			return fail(err)
-		}
-		dir, err := applyFileChangeDeferred(change)
-		if err != nil {
-			return fail(err)
-		}
-		markDir(dir)
-		if err := checkpoint(fmt.Sprintf("file:%d", index)); err != nil {
-			return err
-		}
+	// The database is a derived cache (Phase 3): written last, after
+	// activation is fully in place. Its journal backup still restores
+	// the exact pre-switch bytes on rollback; if the journal itself is
+	// lost externally after activation, the next load reconciles the
+	// stale cache against the sealed manifests (manifest-wins), so no
+	// mixed view survives a load.
+	if err := saveDatabase(paths.Database, db, hooks); err != nil {
+		return fail(err)
 	}
-	for index, link := range journal.Links {
-		if err := cancelledErr(); err != nil {
-			return fail(err)
-		}
-		path := filepath.Join(paths.Bin, link.Name)
-		if link.NewTarget == "" {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				return fail(err)
-			}
-		} else if err := platform.AtomicSymlinkDeferredDirSync(link.NewTarget, path); err != nil {
-			return fail(err)
-		}
-		markDir(paths.Bin)
-		if err := checkpoint(fmt.Sprintf("link:%d", index)); err != nil {
-			return err
-		}
+	if err := checkpoint("database"); err != nil {
+		return err
 	}
 	// Every mutation is in place and every file's data was fsynced before
 	// its rename; sync each dirty directory once now, before the committed

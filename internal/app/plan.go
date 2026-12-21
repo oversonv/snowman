@@ -48,6 +48,12 @@ type ExecutionOptions struct {
 	OnDownloadProgress func(name string, done, total int64)
 	OnInstallStart     func(total int)
 	OnInstallProgress  func(done, total int)
+	// ProfileCommitHook (ATOMIC-P4 fault-injection seam): when set, the
+	// store-wide env update invokes it with the profile filename before
+	// committing that profile's job; a non-nil error aborts the switch
+	// phase and rolls already-committed profiles back to their previous
+	// generations. Nil in production; tests only.
+	ProfileCommitHook func(profileName string) error
 	// Flags lane F1 (spec 02 §A): set by the CLI after parse/gating;
 	// consumed by the later resolver (NoDeps/Reinstall/Force) and
 	// output (Quiet/NoColor) lanes.
@@ -1373,7 +1379,15 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	// unlinked) launcher scripts land invisibly first, the
 	// .generation pointer switch is the LAST file change, and bin
 	// links (which point at the new generation's launchers) apply
-	// immediately after. A failure/crash after the journal is
+	// immediately after. ATOMIC-P4: transaction.Apply applies Files
+	// (hence the pointer) and Links BEFORE the profile-declaration
+	// singleton, the current-profile singleton, and the derived-cache
+	// DB write — the selector is the single activation point and no
+	// reader can observe a new declaration/DB against the old
+	// generation. The declaration singleton is already journaled with
+	// a backup (ProfileChanged/ProfileBackup above), so it rolls back
+	// with a failed activation exactly like a Files entry; no journal
+	// format change was needed. A failure/crash after the journal is
 	// prepared rolls back every element (pointer, profile TOML,
 	// DB, links, moves) via journal backups — see
 	// transaction.Recover; the reordering bounds the visible
