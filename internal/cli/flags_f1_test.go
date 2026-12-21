@@ -361,8 +361,7 @@ func TestUnknownFlagDidYouMean(t *testing.T) {
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"env", "list", "--no-dependency"})
 	})
-	want := "Error: Unknown flag.\n" +
-		"  Cause: --no-dependency\n" +
+	want := "Error: Unknown flag. (--no-dependency)\n" +
 		"    Correction: did you mean --no-deps? (run 'snowman help' for usage)\n"
 	if code != 2 || stderr != want {
 		t.Fatalf("--no-dependency = (%d, %q), want %q", code, stderr, want)
@@ -376,7 +375,7 @@ func TestUnknownFlagDidYouMean(t *testing.T) {
 		code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 			return runCLI(context.Background(), argv)
 		})
-		want := "Error: Unknown flag.\n  Cause: " + token + "\n    Correction: run 'snowman help' for usage\n"
+		want := "Error: Unknown flag. (" + token + ")\n    Correction: run 'snowman help' for usage\n"
 		if code != 2 || stderr != want {
 			t.Errorf("%v = (%d, %q), want byte-identical %q", argv, code, stderr, want)
 		}

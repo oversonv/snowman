@@ -497,6 +497,18 @@ func reportError(ctx context.Context, err error) int {
 		appErr = &apperrors.AppError{Code: apperrors.CodeInternalError, Detail: err.Error()}
 	}
 	colored := terminalColorsEnabled(os.Stderr)
+	headline, cause := appErr.Headline(), appErr.Detail
+	switch appErr.Code {
+	case apperrors.CodeUnknownFlag, apperrors.CodeUnknownCommand, apperrors.CodeUnknownSubcommand:
+		// The detail of unknown_* errors is just the offending token
+		// (or "group: action") echoed back — it identifies the input,
+		// it is not a cause. Fold it into the headline in parentheses
+		// (the pre-tree UserMessage form) and omit the Cause line.
+		if cause != "" {
+			headline += " (" + cause + ")"
+			cause = ""
+		}
+	}
 	if apperrors.IsUsageCode(appErr.Code) {
 		hint := "run 'snowman help' for usage"
 		switch appErr.Code {
@@ -512,7 +524,7 @@ func reportError(ctx context.Context, err error) int {
 		if suggestion := closestKnownFlag(appErr.Code, appErr.Detail); suggestion != "" {
 			hint = "did you mean " + suggestion + "? (run 'snowman help' for usage)"
 		}
-		renderErrorTree(os.Stderr, appErr.Headline(), appErr.Detail, hint, colored)
+		renderErrorTree(os.Stderr, headline, cause, hint, colored)
 		return 2
 	}
 	// Post-usage hints for non-usage codes (D4): same whole-line-gray
@@ -553,7 +565,7 @@ func reportError(ctx context.Context, err error) int {
 			hint = "edit the profile file named above to fix the enabled entries, then try again"
 		}
 	}
-	renderErrorTree(os.Stderr, appErr.Headline(), appErr.Detail, hint, colored)
+	renderErrorTree(os.Stderr, headline, cause, hint, colored)
 	return 1
 }
 
