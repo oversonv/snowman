@@ -116,9 +116,42 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 	if strings.Contains(plain, "\033[") {
 		t.Fatalf("plain usage should not contain ANSI escapes: %q", plain)
 	}
+	// Short root help (uv-style): one-line synopsis without flag
+	// enumeration, group rows instead of the flat command list,
+	// shortcuts compressed to one line; full list lives in help all.
 	for _, want := range []string{
-		"Usage: snowman [options] [-h] [-n] [-y] [-q] [--refresh] [--json] [--no-deps] [--reinstall] [--force] [--no-color] [--version] [--debug] [--profile NAME] <command> [argument]",
+		"Usage: snowman [options] <command> [argument]",
 		"Commands:",
+		"env <command>",
+		"channel <command>",
+		"profiles <command>",
+		"store <command>",
+		"system <command>",
+		"help [topic]",
+		"version",
+		"shellenv <bash|zsh|fish>",
+		"Shortcuts:",
+		"install, remove, update, list, search, info, show, files, owns, why, rdepends, freeze, unfreeze, frozen, catalogs, doctor, clean, self-update",
+		"Options:",
+		"--profile NAME  target an environment profile",
+		"Package options:",
+		"Output options:",
+		"Global options:",
+		"-h, --help  show this message and exit",
+		"-n, --dry-run  preview supported package changes without writing state",
+		"'help all'",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("plain usage missing %q", want)
+		}
+	}
+	// Full flat list (help all) keeps every command row.
+	full := formatUsageFull(false)
+	if strings.Contains(full, "\033[") {
+		t.Fatalf("full usage should not contain ANSI escapes: %q", full)
+	}
+	for _, want := range []string{
+		"Usage: snowman [options] <command> [argument]",
 		"help",
 		"version",
 		"doctor",
@@ -132,14 +165,9 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"store gc",
 		"install <repo>#<package>#<version>...",
 		"search [--installed] [query...]",
-		"Options:",
-		"--profile NAME  target an environment profile",
-		"Flags:",
-		"-h, --help  show this message and exit",
-		"-n, --dry-run  preview supported package changes without writing state",
 	} {
-		if !strings.Contains(plain, want) {
-			t.Errorf("plain usage missing %q", want)
+		if !strings.Contains(full, want) {
+			t.Errorf("full usage missing %q", want)
 		}
 	}
 
@@ -189,6 +217,14 @@ func TestRunCLIUsageAndHelp(t *testing.T) {
 		if stdout != expected {
 			t.Fatalf("%v stdout mismatch:\ngot:\n%s\nwant:\n%s", argv, stdout, expected)
 		}
+	}
+
+	// `help all` is the full flat command list.
+	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI(context.Background(), []string{"help", "all"})
+	})
+	if code != 0 || stdout != formatUsageFull(false)+"\n" {
+		t.Fatalf("help all = (%d, %q), want full usage", code, stdout)
 	}
 }
 

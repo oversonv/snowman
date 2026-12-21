@@ -236,7 +236,16 @@ func TestUnsupportedFlagCombinationsAreRejected(t *testing.T) {
 }
 
 func TestCommandCatalogDrivesUsageAndCompletion(t *testing.T) {
-	usage := formatUsage(false)
+	// The full flat list lives in `help all`; the short root help
+	// lists only groups (uv-style), so catalog coverage is asserted
+	// against the full rendering plus group presence in the short one.
+	usage := formatUsageFull(false)
+	shortUsage := formatUsage(false)
+	for _, group := range []string{"env", "channel", "profiles", "store", "system"} {
+		if !strings.Contains(shortUsage, group+" <command>") {
+			t.Errorf("short global help does not list group %q", group)
+		}
+	}
 	for _, definition := range cliCommandDefinitions {
 		if !strings.Contains(usage, definition.Name) {
 			t.Errorf("global help does not list %q", definition.Name)
