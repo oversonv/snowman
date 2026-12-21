@@ -383,7 +383,7 @@ func formatDownloadLine(name string, done, total int64, labelWidth, termWidth in
 		return fmt.Sprintf("\033[2m%s\033[0m \033[%sm%s\033[%sm%s\033[0m %s",
 			paddedName, colorProgressWhite, strings.Repeat("━", filled), colorTrackMuted, strings.Repeat("─", empty), tail)
 	}
-	return fmt.Sprintf("%s [%s%s] %s", paddedName, strings.Repeat("━", filled), strings.Repeat("─", empty), tail)
+	return fmt.Sprintf("%s %s%s %s", paddedName, strings.Repeat("━", filled), strings.Repeat("─", empty), tail)
 }
 
 func formatInstallBar(spin, verb string, count, total int, colored bool) string {

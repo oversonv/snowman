@@ -126,6 +126,18 @@ func TestFormatDownloadLineResponsiveWidth(t *testing.T) {
 	}
 }
 
+func TestFormatDownloadLineSingleSpaceBeforeSize(t *testing.T) {
+	const tail = "9.6/11.7M"
+	done := int64(96 * 1024 * 1024 / 10)
+	total := int64(117 * 1024 * 1024 / 10)
+	for _, colored := range []bool{false, true} {
+		got := formatDownloadLine("uv", done, total, 2, 50, colored)
+		if !strings.HasSuffix(got, " "+tail) || strings.Contains(got, "  "+tail) {
+			t.Errorf("colored=%t: download size should follow the bar by one space, got %q", colored, got)
+		}
+	}
+}
+
 func TestFormatInstallBarUsesBlockCharacters(t *testing.T) {
 	got := formatInstallBar("⠋", "Installing", 3, 6, true)
 	if !strings.Contains(got, "━━━━━━━━━━") || !strings.Contains(got, "──────────") || !strings.Contains(got, "3/6") {
