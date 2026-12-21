@@ -135,6 +135,58 @@ func TestProfilesDiffBothDirectionsDefaultsAndIdentical(t *testing.T) {
 	}
 }
 
+// M-1: a channel-only re-pin changes Enabled but not the Closure
+// Dir; human diff must not claim "No differences".
+func TestProfilesDiffEnabledOnlyRepin(t *testing.T) {
+	paths := setupDiffHome(t)
+	base := time.Date(2026, 3, 3, 3, 3, 3, 0, time.UTC)
+	dir := diffClosureDir("pkg", "1.0.0")
+	writeShowGenerationFixture(t, paths, "repin1", base.Add(time.Minute),
+		[]string{"termux#pkg#1.0.0"}, map[string]string{"pkg": dir}, map[string]string{})
+	writeShowGenerationFixture(t, paths, "repin2", base.Add(2*time.Minute),
+		[]string{"spkg#pkg#1.0.0"}, map[string]string{"pkg": dir}, map[string]string{})
+
+	code, stdout := runCaptureStdout(t, []string{"profiles", "diff", "work", "repin1", "repin2"})
+	if code != 0 {
+		t.Fatalf("profiles diff repin exit=%d stdout=%q", code, stdout)
+	}
+	if strings.Contains(stdout, "No differences") {
+		t.Fatalf("enabled-only re-pin rendered as identical:\n%s", stdout)
+	}
+	for _, want := range []string{
+		"Enabled:",
+		"~ termux#pkg#1.0.0 -> spkg#pkg#1.0.0",
+		"; enabled: 0 added, 0 removed, 1 changed",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("re-pin diff output missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// JSON pairs the re-pin as enabled_changed, added/removed empty.
+	code, stdout = runCaptureStdout(t, []string{"--json", "profiles", "diff", "work", "repin1", "repin2"})
+	if code != 0 {
+		t.Fatalf("profiles diff --json repin exit=%d stdout=%q", code, stdout)
+	}
+	for _, want := range []string{
+		`"enabled_changed": [`,
+		`"old": "termux#pkg#1.0.0"`,
+		`"new": "spkg#pkg#1.0.0"`,
+		`"enabled_added": []`,
+		`"enabled_removed": []`,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("re-pin --json output missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// Identical everything still reports no differences.
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "repin1", "repin1"})
+	if code != 0 || !strings.Contains(stdout, "No differences between generation repin1 and repin1") {
+		t.Fatalf("profiles diff identical exit=%d stdout=%q", code, stdout)
+	}
+}
+
 func setupCloneEditHome(t *testing.T) AppPaths {
 	t.Helper()
 	t.Setenv("NO_COLOR", "1")

@@ -484,8 +484,20 @@ func renderProfileGeneration(generation ProfileGeneration, current bool) {
 	printSortedGenerationMap(generation.Frozen)
 }
 
+func diffChangeMarker(marker string) string {
+	if !uvColorsEnabled() {
+		return marker
+	}
+	color := colorUsageBright
+	if marker == "-" {
+		color = colorErrorPrefix
+	}
+	return fmt.Sprintf("\033[%sm%s%s", color, marker, colorResetFg)
+}
+
 func renderProfileGenerationDiff(diff app.ProfileGenerationDiff) {
-	if len(diff.Added) == 0 && len(diff.Removed) == 0 && len(diff.Changed) == 0 {
+	enabledDiff := len(diff.EnabledAdded) > 0 || len(diff.EnabledRemoved) > 0 || len(diff.EnabledChanged) > 0
+	if len(diff.Added) == 0 && len(diff.Removed) == 0 && len(diff.Changed) == 0 && !enabledDiff {
 		fmt.Printf("%s between generation %s and %s (%d unchanged).\n", uvDim("No differences"), diff.From, diff.To, diff.Unchanged)
 		return
 	}
@@ -497,13 +509,25 @@ func renderProfileGenerationDiff(diff app.ProfileGenerationDiff) {
 		fmt.Println(uvPackageChange("Remove", InstalledPackage{Name: pkg.Name, Version: pkg.Version}))
 	}
 	for _, pkg := range diff.Changed {
-		marker := "~"
-		if uvColorsEnabled() {
-			marker = fmt.Sprintf("\033[%sm~%s", colorUsageBright, colorResetFg)
-		}
-		fmt.Printf(" %s %s -> %s\n", marker, uvPackageRef(pkg.Name, pkg.OldVersion), uvPackageRef(pkg.Name, pkg.NewVersion))
+		fmt.Printf(" %s %s -> %s\n", diffChangeMarker("~"), uvPackageRef(pkg.Name, pkg.OldVersion), uvPackageRef(pkg.Name, pkg.NewVersion))
 	}
-	fmt.Printf("%s %d added, %d removed, %d changed, %d unchanged\n", uvDim("Summary:"), len(diff.Added), len(diff.Removed), len(diff.Changed), diff.Unchanged)
+	if enabledDiff {
+		fmt.Printf("%s\n", uvDim("Enabled:"))
+		for _, change := range diff.EnabledChanged {
+			fmt.Printf(" %s %s -> %s\n", diffChangeMarker("~"), change.Old, change.New)
+		}
+		for _, entry := range diff.EnabledAdded {
+			fmt.Printf(" %s %s\n", diffChangeMarker("+"), entry)
+		}
+		for _, entry := range diff.EnabledRemoved {
+			fmt.Printf(" %s %s\n", diffChangeMarker("-"), entry)
+		}
+	}
+	summary := fmt.Sprintf("%d added, %d removed, %d changed, %d unchanged", len(diff.Added), len(diff.Removed), len(diff.Changed), diff.Unchanged)
+	if enabledDiff {
+		summary += fmt.Sprintf("; enabled: %d added, %d removed, %d changed", len(diff.EnabledAdded), len(diff.EnabledRemoved), len(diff.EnabledChanged))
+	}
+	fmt.Printf("%s %s\n", uvDim("Summary:"), summary)
 }
 
 func printSortedGenerationMap(values map[string]string) {

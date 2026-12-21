@@ -35,9 +35,22 @@ type ProfileChangedPackage struct {
 	NewVersion string `json:"new_version"`
 }
 
+// ProfileEnabledChange records an Enabled entry that changed in
+// place between generations: same normalized package name, different
+// raw spec string (e.g. a channel-only re-pin, a version bump, or
+// qualification added/removed). Paired entries are reported here
+// instead of as an unpaired enabled removal + addition.
+type ProfileEnabledChange struct {
+	Name string `json:"name"` // normalized package name
+	Old  string `json:"old"`
+	New  string `json:"new"`
+}
+
 // ProfileGenerationDiff is the result of DiffProfileGenerations: the
 // closure (name -> Dir) difference between two generations, in the
 // direction From -> To, plus the raw Enabled entry difference.
+// EnabledAdded/EnabledRemoved hold unpaired entries only; entries
+// paired by normalized name appear in EnabledChanged.
 type ProfileGenerationDiff struct {
 	Profile        string                  `json:"profile"`
 	From           string                  `json:"from"`
@@ -48,6 +61,7 @@ type ProfileGenerationDiff struct {
 	Unchanged      int                     `json:"unchanged"`
 	EnabledAdded   []string                `json:"enabled_added"`
 	EnabledRemoved []string                `json:"enabled_removed"`
+	EnabledChanged []ProfileEnabledChange  `json:"enabled_changed"`
 }
 
 // DiffProfileGenerations compares two generations of one profile.
@@ -95,6 +109,7 @@ func diffGenerations(paths platform.AppPaths, name string, from, to domain.Profi
 		Changed:        []ProfileChangedPackage{},
 		EnabledAdded:   []string{},
 		EnabledRemoved: []string{},
+		EnabledChanged: []ProfileEnabledChange{},
 	}
 	for key, dir := range to.Closure {
 		oldDir, existed := from.Closure[key]
@@ -124,19 +139,94 @@ func diffGenerations(paths platform.AppPaths, name string, from, to domain.Profi
 	})
 	fromEnabled := stringSet(from.Enabled)
 	toEnabled := stringSet(to.Enabled)
+	var rawAdded, rawRemoved []string
 	for _, entry := range to.Enabled {
 		if !fromEnabled[entry] {
-			result.EnabledAdded = append(result.EnabledAdded, entry)
+			rawAdded = append(rawAdded, entry)
 		}
 	}
 	for _, entry := range from.Enabled {
 		if !toEnabled[entry] {
-			result.EnabledRemoved = append(result.EnabledRemoved, entry)
+			rawRemoved = append(rawRemoved, entry)
 		}
 	}
-	sort.Strings(result.EnabledAdded)
-	sort.Strings(result.EnabledRemoved)
+	// Pair added/removed entries sharing a normalized package name
+	// into in-place changes (channel re-pin, version bump,
+	// qualification change); leftovers stay unpaired +/- entries.
+	// Deterministic: names ascending, entries ascending within a name.
+	addedByName := map[string][]string{}
+	removedByName := map[string][]string{}
+	nameSet := map[string]bool{}
+	for _, entry := range rawAdded {
+		key := enabledEntryName(entry)
+		addedByName[key] = append(addedByName[key], entry)
+		nameSet[key] = true
+	}
+	for _, entry := range rawRemoved {
+		key := enabledEntryName(entry)
+		removedByName[key] = append(removedByName[key], entry)
+		nameSet[key] = true
+	}
+	names := make([]string, 0, len(nameSet))
+	for key := range nameSet {
+		names = append(names, key)
+	}
+	sort.Strings(names)
+	for _, key := range names {
+		added := append([]string(nil), addedByName[key]...)
+		removed := append([]string(nil), removedByName[key]...)
+		sort.Strings(added)
+		sort.Strings(removed)
+		pairs := len(added)
+		if len(removed) < pairs {
+			pairs = len(removed)
+		}
+		for i := 0; i < pairs; i++ {
+			result.EnabledChanged = append(result.EnabledChanged, ProfileEnabledChange{Name: key, Old: removed[i], New: added[i]})
+		}
+		result.EnabledAdded = append(result.EnabledAdded, added[pairs:]...)
+		result.EnabledRemoved = append(result.EnabledRemoved, removed[pairs:]...)
+	}
+	sort.Slice(result.EnabledAdded, func(i, j int) bool {
+		if a, b := enabledEntryName(result.EnabledAdded[i]), enabledEntryName(result.EnabledAdded[j]); a != b {
+			return a < b
+		}
+		return result.EnabledAdded[i] < result.EnabledAdded[j]
+	})
+	sort.Slice(result.EnabledRemoved, func(i, j int) bool {
+		if a, b := enabledEntryName(result.EnabledRemoved[i]), enabledEntryName(result.EnabledRemoved[j]); a != b {
+			return a < b
+		}
+		return result.EnabledRemoved[i] < result.EnabledRemoved[j]
+	})
 	return result, nil
+}
+
+// enabledEntryName returns the normalized package name for a raw
+// Enabled entry (qualified, legacy # or legacy == forms). Unparsable
+// entries fall back to a best-effort structural split so pairing
+// stays deterministic rather than failing the diff.
+func enabledEntryName(entry string) string {
+	if _, name, _, _, err := pkgversion.ParseStoredSpec(entry); err == nil {
+		return pkgversion.NormalizePackageName(name)
+	}
+	if canonical, _, err := pkgversion.CanonicalizeStoredSpec(entry); err == nil {
+		if _, name, _, _, parseErr := pkgversion.ParseStoredSpec(canonical); parseErr == nil {
+			return pkgversion.NormalizePackageName(name)
+		}
+	}
+	if idx := strings.Index(entry, "=="); idx >= 0 {
+		return pkgversion.NormalizePackageName(entry[:idx])
+	}
+	parts := strings.Split(entry, "#")
+	switch {
+	case len(parts) >= 3:
+		return pkgversion.NormalizePackageName(parts[len(parts)-2])
+	case len(parts) == 2:
+		return pkgversion.NormalizePackageName(parts[0])
+	default:
+		return pkgversion.NormalizePackageName(entry)
+	}
 }
 
 func stringSet(values []string) map[string]bool {
