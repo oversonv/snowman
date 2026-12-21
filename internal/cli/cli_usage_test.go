@@ -131,7 +131,7 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"version",
 		"shellenv <bash|zsh|fish>",
 		"Shortcuts:",
-		"  install, remove, update, list, search, info, show, files, owns, why,",
+		"  install, remove, update, search, info, show, files, owns, why, rdepends,",
 		"Options:",
 		"--profile NAME  target an environment profile",
 		"Package options:",
@@ -197,11 +197,11 @@ func TestRootHelpUsesAlignedIndentedColumns(t *testing.T) {
 	t.Setenv("COLUMNS", "80")
 	plain := formatUsage(false)
 	for _, want := range []string{
-		"  env <command>               install, remove, update, list, search, info,",
+		"  env <command>               install, remove, update, list, list-store, search,",
 		"  completion <bash|zsh|fish>  generate shell completion",
 		"  --profile NAME  target an environment profile",
 		"  --format apt|spkg  set channel format",
-		"  install, remove, update, list, search, info, show, files, owns, why,",
+		"  install, remove, update, search, info, show, files, owns, why, rdepends,",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("root help missing aligned row %q", want)

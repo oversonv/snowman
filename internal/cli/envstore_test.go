@@ -47,13 +47,13 @@ func TestEnvRemoveLatestRetainsHistoryArtifacts(t *testing.T) {
 		t.Fatalf("history-referenced store dir must survive env remove: %v", err)
 	}
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI(context.Background(), []string{"env", "list"})
+		return runCLI(context.Background(), []string{"env", "list-store"})
 	})
 	if code != 0 {
-		t.Fatalf("env list exit %d", code)
+		t.Fatalf("env list-store exit %d", code)
 	}
 	if !strings.Contains(stdout, "demo#1.0.0") {
-		t.Fatalf("store-wide env list must retain the history-referenced artifact, got %q", stdout)
+		t.Fatalf("store-wide env list-store must retain the history-referenced artifact, got %q", stdout)
 	}
 	reloaded, err := store.LoadDatabase(paths.Database)
 	if err != nil {

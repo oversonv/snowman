@@ -5,13 +5,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/repository/apt"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	versionpkg "github.com/oversonv/snowman/internal/version"
 )
 
@@ -349,6 +353,124 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
+		profileName := strings.TrimSuffix(strings.TrimSpace(targetProfile.ProfileName), ".toml")
+		if profileName == "" {
+			profileName = "default"
+		}
+		filename, profileErr := config.ProfileFilename(profileName)
+		if profileErr != nil {
+			return reportError(cliCtx, profileErr)
+		}
+		profilePath, profileErr := config.ProfilePath(paths, filename)
+		if profileErr != nil {
+			return reportError(cliCtx, profileErr)
+		}
+		profileExists := true
+		if _, statErr := os.Lstat(profilePath); os.IsNotExist(statErr) {
+			profileExists = false
+			if profile != "" {
+				generationsDir := filepath.Join(paths.Profiles, strings.TrimSuffix(filename, ".toml"))
+				if _, dirErr := os.Stat(generationsDir); os.IsNotExist(dirErr) {
+					return reportError(cliCtx, appError("profile_not_found", profile))
+				} else if dirErr != nil {
+					return reportError(cliCtx, appError("io_error", dirErr.Error()))
+				}
+			}
+		} else if statErr != nil {
+			return reportError(cliCtx, appError("io_error", statErr.Error()))
+		}
+		var fileEnabled []string
+		var generations []domain.ProfileGeneration
+		var currentID string
+		if profileExists {
+			if raw, readErr := os.ReadFile(profilePath); readErr == nil {
+				if parsed, parseErr := settingsformat.ParseProfileTOML(string(raw)); parseErr == nil {
+					fileEnabled = parsed
+				}
+			}
+			var genErr error
+			generations, currentID, genErr = profilefiles.List(paths.Profiles, profileName)
+			if genErr != nil {
+				return reportError(cliCtx, genErr)
+			}
+		}
+		var currentGen domain.ProfileGeneration
+		hasCurrentGen := false
+		if len(generations) > 0 {
+			resolved, resolveErr := config.ResolveGenerationSelector(generations, currentID, "", config.GenerationSelectorCurrent)
+			if resolveErr == nil {
+				currentGen = resolved
+				hasCurrentGen = true
+			}
+		}
+		if !stringSlicesEqualUnordered(fileEnabled, currentGen.Enabled) {
+			renderWarningTree(os.Stderr, "Profile file has unapplied changes", "profile enabled entries differ from current generation", "run 'snowman profiles update'", terminalColorsEnabled(os.Stderr))
+		}
+		enabledRoots := map[string]bool{}
+		for _, entry := range currentGen.Enabled {
+			if name := enabledEntryPackageName(entry); name != "" {
+				enabledRoots[versionpkg.NormalizePackageName(name)] = true
+			}
+		}
+		closureNames := make([]string, 0, len(currentGen.Closure))
+		if hasCurrentGen {
+			for name := range currentGen.Closure {
+				closureNames = append(closureNames, name)
+			}
+			sort.Strings(closureNames)
+		}
+		if options.jsonOutput {
+			type profilePackageJSON struct {
+				installedPackageJSON
+				Dependency bool `json:"dependency"`
+			}
+			items := make([]profilePackageJSON, 0, len(closureNames))
+			for _, closureName := range closureNames {
+				dir := currentGen.Closure[closureName]
+				pkg, ok := db.Artifacts[dir]
+				if !ok || pkg.Name == "" {
+					pkg = InstalledPackage{Name: closureName, Dir: dir}
+				}
+				isDep := !enabledRoots[versionpkg.NormalizePackageName(pkg.Name)]
+				items = append(items, profilePackageJSON{
+					installedPackageJSON: installedPackageJSON{
+						InstalledPackage: pkg,
+						Frozen:           app.IsLoadedPackageFrozen(db, targetProfile.ProfileName, pkg.Name, pkg.Version),
+					},
+					Dependency: isDep,
+				})
+			}
+			if err := renderJSONOutput(items); err != nil {
+				return reportError(cliCtx, err)
+			}
+			break
+		}
+		if len(closureNames) == 0 {
+			fmt.Printf("%s\n", uvDim("No packages are installed."))
+			break
+		}
+		colored := uvColorsEnabled()
+		for _, closureName := range closureNames {
+			dir := currentGen.Closure[closureName]
+			pkgName, pkgVersion := closureName, ""
+			if pkg, ok := db.Artifacts[dir]; ok && pkg.Name != "" {
+				pkgName, pkgVersion = pkg.Name, pkg.Version
+			}
+			ref := pkgName
+			if pkgVersion != "" {
+				ref = pkgName + "#" + pkgVersion
+			}
+			line := stylePackageListingRef(ref, colorUsageHeading, colored)
+			if !enabledRoots[versionpkg.NormalizePackageName(pkgName)] {
+				line += " " + styleUsage("(dependency)", colorUsageGray, colored)
+			}
+			fmt.Println(line)
+		}
+	case "env list-store":
+		targetProfile, err := environmentSettings(paths, profile, settings, true)
+		if err != nil {
+			return reportError(cliCtx, err)
+		}
 		if profile != "" {
 			filename, profileErr := config.ProfileFilename(profile)
 			if profileErr != nil {
@@ -664,4 +786,44 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		renderPackageWhyReport(report)
 	}
 	return 0
+}
+
+func stringSlicesEqualUnordered(a, b []string) bool {
+	counts := make(map[string]int, len(a))
+	for _, s := range a {
+		if t := strings.TrimSpace(s); t != "" {
+			counts[t]++
+		}
+	}
+	for _, s := range b {
+		t := strings.TrimSpace(s)
+		if t == "" {
+			continue
+		}
+		counts[t]--
+		if counts[t] < 0 {
+			return false
+		}
+		if counts[t] == 0 {
+			delete(counts, t)
+		}
+	}
+	return len(counts) == 0
+}
+
+func enabledEntryPackageName(entry string) string {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return ""
+	}
+	parts := strings.Split(entry, "#")
+	switch len(parts) {
+	case 3:
+		return strings.TrimSpace(parts[1])
+	case 2:
+		return strings.TrimSpace(parts[0])
+	default:
+		name, _, _ := strings.Cut(entry, "==")
+		return strings.TrimSpace(name)
+	}
 }

@@ -155,7 +155,7 @@ func formatUsageMode(colored bool, full bool) string {
 		b.WriteString(formatUsageTable(commands, colored))
 	} else {
 		groups := []usageEntry{
-			{name: "env", args: "<command>", desc: "install, remove, update, list, search, info, files, freeze"},
+			{name: "env", args: "<command>", desc: "install, remove, update, list, list-store, search, info, files, freeze"},
 			{name: "channel", args: "<command>", desc: "install, remove, list, fetch"},
 			{name: "profiles", args: "<command>", desc: "list, install, use, show, generations, rollback, update, diff"},
 			{name: "store", args: "<command>", desc: "gc"},
@@ -169,7 +169,7 @@ func formatUsageMode(colored bool, full bool) string {
 		b.WriteByte('\n')
 		b.WriteString(styleUsage("Shortcuts:", colorUsageHeading, colored))
 		b.WriteByte('\n')
-		b.WriteString(formatUsageParagraph("install, remove, update, list, search, info, show, files, owns, why, rdepends, freeze, unfreeze, frozen, catalogs, doctor, clean, self-update", colored))
+		b.WriteString(formatUsageParagraph("install, remove, update, search, info, show, files, owns, why, rdepends, freeze, unfreeze, frozen, catalogs, doctor, clean, self-update", colored))
 	}
 	b.WriteByte('\n')
 

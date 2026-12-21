@@ -35,7 +35,7 @@ func TestTopLevelFormsWorkWithoutWarning(t *testing.T) {
 		name string
 		argv []string
 	}{
-		{"env shortcut list", []string{"--json", "list"}},
+		{"env shortcut frozen", []string{"--json", "frozen"}},
 		{"bare doctor", []string{"--json", "doctor"}},
 		{"bare self-update check form", []string{"shellenv", "bash"}},
 	}

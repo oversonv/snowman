@@ -63,13 +63,14 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 ### Commands
 
-`env` — packages (the `env` prefix is optional: `snowman install ...` works too):
+`env` — packages (the `env` prefix is optional except for `env list` and `env list-store`: `snowman install ...` works too):
 
 | Command | Description |
 |---|---|
 | `install <repo>#<pkg>#<ver\|latest>` | Install a package (`--no-deps`, `--reinstall`, `--force`) |
 | `remove <pkg>#<ver\|latest>` | Remove a package (physically, when unreferenced; `--no-deps` keeps dependencies) |
-| `list` | List every package physically in the store |
+| `env list` | List packages in the active profile's current generation (dependencies marked `(dependency)`) |
+| `env list-store` | List every package physically in the store |
 | `search [--installed] [channel#]query...` | Search all channels, or one channel (for example, `spkg#python`) |
 | `info`, `show <repo>#<pkg>#<ver>` | Show package info |
 | `files <pkg>#<ver>` | List an installed package's files |
@@ -192,13 +193,14 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 ### Команды
 
-`env` — пакеты (префикс `env` необязателен: `snowman install ...` тоже работает):
+`env` — пакеты (префикс `env` необязателен, кроме `env list` и `env list-store`: `snowman install ...` тоже работает):
 
 | Команда | Описание |
 |---|---|
 | `install <repo>#<pkg>#<ver\|latest>` | Установить пакет (`--no-deps`, `--reinstall`, `--force`) |
 | `remove <pkg>#<ver\|latest>` | Удалить пакет (физически, если не используется; `--no-deps` оставляет зависимости) |
-| `list` | Все пакеты, физически лежащие в store |
+| `env list` | Пакеты текущего поколения активного профиля (зависимости помечены `(dependency)`) |
+| `env list-store` | Все пакеты, физически лежащие в store |
 | `search [--installed] [channel#]query...` | Поиск по всем каналам или только по указанному (например, `spkg#python`) |
 | `info`, `show <repo>#<pkg>#<ver>` | Информация о пакете |
 | `files <pkg>#<ver>` | Файлы установленного пакета |
