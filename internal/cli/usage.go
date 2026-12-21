@@ -19,10 +19,8 @@ func styleUsage(value, color string, colored bool) string {
 	return "\033[" + color + "m" + value + resetColor
 }
 
-// formatUsageLine renders one help entry at column zero with a fixed
-// two-space gap before the description — no indent, no fixed
-// description column (canonical info.py layout); Commands and Flags
-// blocks therefore align identically.
+// formatUsageLine renders one compact help entry with a two-space gap
+// before its description. The root help uses formatUsageTable instead.
 func formatUsageLine(name, args, desc string, colored bool) string {
 	var b strings.Builder
 	b.WriteString(styleUsage(name, colorUsageCyan, colored))
@@ -35,6 +33,80 @@ func formatUsageLine(name, args, desc string, colored bool) string {
 		b.WriteString(styleUsage(desc, colorUsageGray, colored))
 	}
 	b.WriteByte('\n')
+	return b.String()
+}
+
+func formatUsageTable(entries []usageEntry, colored bool) string {
+	indent := "  "
+	column := 0
+	for _, entry := range entries {
+		label := entry.name
+		if entry.args != "" {
+			label += " " + entry.args
+		}
+		if len(label) > column {
+			column = len(label)
+		}
+	}
+	descriptionColumn := len(indent) + column + 2
+	width := terminalColumns()
+	descriptionWidth := width - descriptionColumn
+	if descriptionWidth < 1 {
+		descriptionWidth = 1
+	}
+
+	var b strings.Builder
+	for _, entry := range entries {
+		label := entry.name
+		if entry.args != "" {
+			label += " " + entry.args
+		}
+		b.WriteString(indent)
+		b.WriteString(styleUsage(label, colorUsageCyan, colored))
+		if entry.desc != "" {
+			b.WriteString(strings.Repeat(" ", column-len(label)+2))
+			lines := wrapUsageDescription(entry.desc, descriptionWidth)
+			b.WriteString(styleUsage(lines[0], colorUsageGray, colored))
+			for _, line := range lines[1:] {
+				b.WriteByte('\n')
+				b.WriteString(strings.Repeat(" ", descriptionColumn))
+				b.WriteString(styleUsage(line, colorUsageGray, colored))
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func wrapUsageDescription(description string, width int) []string {
+	words := strings.Fields(description)
+	if len(words) == 0 {
+		return nil
+	}
+	lines := []string{words[0]}
+	for _, word := range words[1:] {
+		last := len(lines) - 1
+		if len(lines[last])+1+len(word) > width {
+			lines = append(lines, word)
+		} else {
+			lines[last] += " " + word
+		}
+	}
+	return lines
+}
+
+func formatUsageParagraph(value string, colored bool) string {
+	indent := "  "
+	width := terminalColumns() - len(indent)
+	if width < 1 {
+		width = 1
+	}
+	var b strings.Builder
+	for _, line := range wrapUsageDescription(value, width) {
+		b.WriteString(indent)
+		b.WriteString(styleUsage(line, colorUsageGray, colored))
+		b.WriteByte('\n')
+	}
 	return b.String()
 }
 
@@ -79,9 +151,7 @@ func formatUsageMode(colored bool, full bool) string {
 		for _, definition := range cliCommandDefinitions {
 			commands = append(commands, usageEntry{name: definition.Name, args: definition.Args})
 		}
-		for _, entry := range commands {
-			b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
-		}
+		b.WriteString(formatUsageTable(commands, colored))
 	} else {
 		groups := []usageEntry{
 			{name: "env", args: "<command>", desc: "install, remove, update, list, search, info, files, freeze"},
@@ -94,21 +164,18 @@ func formatUsageMode(colored bool, full bool) string {
 			{name: "shellenv", args: "<bash|zsh|fish>", desc: "print shell environment setup"},
 			{name: "completion", args: "<bash|zsh|fish>", desc: "generate shell completion"},
 		}
-		for _, entry := range groups {
-			b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
-		}
+		b.WriteString(formatUsageTable(groups, colored))
 		b.WriteByte('\n')
 		b.WriteString(styleUsage("Shortcuts:", colorUsageHeading, colored))
 		b.WriteByte('\n')
-		b.WriteString(styleUsage("install, remove, update, list, search, info, show, files, owns, why, rdepends, freeze, unfreeze, frozen, catalogs, doctor, clean, self-update", colorUsageGray, colored))
-		b.WriteByte('\n')
+		b.WriteString(formatUsageParagraph("install, remove, update, list, search, info, show, files, owns, why, rdepends, freeze, unfreeze, frozen, catalogs, doctor, clean, self-update", colored))
 	}
 	b.WriteByte('\n')
 
 	b.WriteString(styleUsage("Options:", colorUsageHeading, colored))
 	b.WriteByte('\n')
 	profileEntry := flagHelpEntries["--profile"]
-	b.WriteString(formatUsageLine(profileEntry.name, profileEntry.args, profileEntry.desc, colored))
+	b.WriteString(formatUsageTable([]usageEntry{profileEntry}, colored))
 	b.WriteByte('\n')
 	// Flags grouped by scope (uv-style subsections instead of one
 	// flat block): package operations, output control, global.
@@ -126,10 +193,11 @@ func formatUsageMode(colored bool, full bool) string {
 		}
 		b.WriteString(styleUsage(group.title, colorUsageHeading, colored))
 		b.WriteByte('\n')
+		entries := make([]usageEntry, 0, len(group.tokens))
 		for _, token := range group.tokens {
-			entry := flagHelpEntries[token]
-			b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
+			entries = append(entries, flagHelpEntries[token])
 		}
+		b.WriteString(formatUsageTable(entries, colored))
 	}
 	b.WriteString("\n")
 	b.WriteString(styleUsage("Use 'snowman help <group>', 'snowman help <command>', or 'snowman help all' for details.", colorUsageGray, colored))

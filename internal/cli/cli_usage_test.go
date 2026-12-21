@@ -131,13 +131,13 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"version",
 		"shellenv <bash|zsh|fish>",
 		"Shortcuts:",
-		"install, remove, update, list, search, info, show, files, owns, why, rdepends, freeze, unfreeze, frozen, catalogs, doctor, clean, self-update",
+		"  install, remove, update, list, search, info, show, files, owns, why,",
 		"Options:",
 		"--profile NAME  target an environment profile",
 		"Package options:",
 		"Output options:",
 		"Global options:",
-		"-h, --help  show this message and exit",
+		"-h, --help         show this message and exit",
 		"-n, --dry-run  preview supported package changes without writing state",
 		"'help all'",
 	} {
@@ -158,13 +158,13 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"clean",
 		"self-update [--check]",
 		"shellenv <bash|zsh|fish>",
-		"env search [--installed] [query...]",
+		"env search [--installed] [channel#]query...",
 		"env info <repo>#<package>#<version>",
 		"profiles use <name>",
 		"profiles show <name> [generation-number|id]",
 		"store gc",
 		"install <repo>#<package>#<version>...",
-		"search [--installed] [query...]",
+		"search [--installed] [channel#]query...",
 	} {
 		if !strings.Contains(full, want) {
 			t.Errorf("full usage missing %q", want)
@@ -189,6 +189,22 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 	} {
 		if !strings.Contains(colored, ansi) {
 			t.Errorf("colored usage missing ANSI sequence %q", ansi)
+		}
+	}
+}
+
+func TestRootHelpUsesAlignedIndentedColumns(t *testing.T) {
+	t.Setenv("COLUMNS", "80")
+	plain := formatUsage(false)
+	for _, want := range []string{
+		"  env <command>               install, remove, update, list, search, info,",
+		"  completion <bash|zsh|fish>  generate shell completion",
+		"  --profile NAME  target an environment profile",
+		"  --format apt|spkg  set channel format",
+		"  install, remove, update, list, search, info, show, files, owns, why,",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("root help missing aligned row %q", want)
 		}
 	}
 }
@@ -233,7 +249,7 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "1.8.4" || metadata.Status != "release" || metadata.Data != "2026-12-21" {
+	if metadata.Name != "snowman" || metadata.Version != "1.8.5" || metadata.Status != "release" || metadata.Data != "2026-12-21" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	// QUAL-06 defense in depth: scripts/check-release-version.sh is the
@@ -248,7 +264,7 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err := renderVersion(&output); err != nil {
 		t.Fatal(err)
 	}
-	want := "name: snowman\nversion: 1.8.4\nstatus: release\ndata: 2026-12-21\n"
+	want := "name: snowman\nversion: 1.8.5\nstatus: release\ndata: 2026-12-21\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
 	}

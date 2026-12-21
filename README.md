@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.8.4-7c3aed?style=for-the-badge" alt="Snowman 1.8.4">
+  <img src="https://img.shields.io/badge/Snowman-1.8.5-7c3aed?style=for-the-badge" alt="Snowman 1.8.5">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -70,7 +70,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `install <repo>#<pkg>#<ver\|latest>` | Install a package (`--no-deps`, `--reinstall`, `--force`) |
 | `remove <pkg>#<ver\|latest>` | Remove a package (physically, when unreferenced; `--no-deps` keeps dependencies) |
 | `list` | List every package physically in the store |
-| `search [--installed] [query...]` | Search channels |
+| `search [--installed] [channel#]query...` | Search all channels, or one channel (for example, `spkg#python`) |
 | `info`, `show <repo>#<pkg>#<ver>` | Show package info |
 | `files <pkg>#<ver>` | List an installed package's files |
 | `owns <command\|path>` | Find the package owning a command or file |
@@ -198,7 +198,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `install <repo>#<pkg>#<ver\|latest>` | Установить пакет (`--no-deps`, `--reinstall`, `--force`) |
 | `remove <pkg>#<ver\|latest>` | Удалить пакет (физически, если не используется; `--no-deps` оставляет зависимости) |
 | `list` | Все пакеты, физически лежащие в store |
-| `search [--installed] [query...]` | Поиск по каналам |
+| `search [--installed] [channel#]query...` | Поиск по всем каналам или только по указанному (например, `spkg#python`) |
 | `info`, `show <repo>#<pkg>#<ver>` | Информация о пакете |
 | `files <pkg>#<ver>` | Файлы установленного пакета |
 | `owns <command\|path>` | Найти пакет-владельца команды или файла |

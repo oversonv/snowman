@@ -23,6 +23,16 @@ func TestRenderPackageListingPlainNameVersionLines(t *testing.T) {
 	}
 }
 
+func TestPackageListingUsesHelpBlueAndBrightVersion(t *testing.T) {
+	want := "\033[" + colorUsageHeading + "mfoo\033[0m\033[" + colorUsageBright + "m#1.0.0\033[0m \033[37m[frozen]\033[0m"
+	if got := formatPackageListingLine("foo#1.0.0 [frozen]", true); got != want {
+		t.Fatalf("colored package listing = %q, want %q", got, want)
+	}
+	if got := formatPackageListingLine("foo#1.0.0", false); got != "foo#1.0.0" {
+		t.Fatalf("plain package listing = %q, want package ref unchanged", got)
+	}
+}
+
 // env info: aligned fields (no bold in tty mode; plain here), and
 // Dependencies/Provides/Versions as one item per indented line.
 func TestRenderPackageInfoFieldsAndLists(t *testing.T) {
@@ -49,17 +59,9 @@ func TestRenderPackageInfoFieldsAndLists(t *testing.T) {
 		"Architecture: aarch64\n" +
 		"Size: 1.00 MiB\n" +
 		"Status: installed (3.15.2)\n" +
-		"Depends:\n" +
-		"libc6 (>= 2.17)\n" +
-		"libssl3\n" +
-		"zlib1g | libz\n" +
-		"Host dependencies:\n" +
-		"ca-certificates\n" +
-		"Provides:\n" +
-		"python3\n" +
-		"Versions:\n" +
-		"3.14.0\n" +
-		"3.15.2\n" +
+		"Depends: libc6 (>= 2.17), libssl3, zlib1g | libz\n" +
+		"Provides: python3\n" +
+		"Versions: 3.14.0, 3.15.2\n" +
 		"Description: Line one.\n" +
 		"Line two.\n"
 	if out != want {

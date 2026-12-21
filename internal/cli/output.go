@@ -123,8 +123,12 @@ func uvSummaryLabel(value string) string {
 }
 
 func uvPackageChange(action string, pkg InstalledPackage) string {
-	// B/W markers: + and ~ in bright white, - in the dim gray (154→2)
-	// used for `error:` — no green/yellow/red in install/remove output.
+	return formatPackageChange(action, pkg, uvColorsEnabled())
+}
+
+func formatPackageChange(action string, pkg InstalledPackage, colored bool) string {
+	// New installs use bold cyan; update and removal markers retain their
+	// neutral styles.
 	marker, color := "+", colorUsageBright
 	switch action {
 	case "Update", "Reinstall":
@@ -134,7 +138,12 @@ func uvPackageChange(action string, pkg InstalledPackage) string {
 	case "Remove":
 		marker, color = "-", colorErrorPrefix
 	}
-	if uvColorsEnabled() {
+	if colored && action == "Install" {
+		return fmt.Sprintf(" %s %s",
+			styleUsage(marker, "1;"+colorUsageHeading, true),
+			styleUsage(pkg.Name, colorUsageHeading, true)+styleUsage("#"+pkg.Version, colorUsageBright, true))
+	}
+	if colored {
 		return fmt.Sprintf(" \033[%sm%s%s %s", color, marker, colorResetFg, uvPackageRef(pkg.Name, pkg.Version))
 	}
 	return fmt.Sprintf(" %s %s#%s", marker, pkg.Name, pkg.Version)
@@ -359,17 +368,26 @@ func renderActionSuccess(action, subject, detail string) {
 }
 
 func renderPackageListing(lines []string) {
-	// Package listings are plain `name#version` lines in bright white;
-	// the ` [frozen]` suffix is a separately gray (37) token, mirroring
-	// the gray `[installed]` suffix in search results.
 	colored := uvColorsEnabled()
 	for _, line := range lines {
-		if base, suffix, ok := strings.Cut(line, " [frozen]"); ok && suffix == "" {
-			fmt.Println(styleUsage(base, colorUsageBright, colored) + " " + styleUsage("[frozen]", colorUsageGray, colored))
-			continue
-		}
-		fmt.Println(styleUsage(line, colorUsageBright, colored))
+		fmt.Println(formatPackageListingLine(line, colored))
 	}
+}
+
+func formatPackageListingLine(line string, colored bool) string {
+	packageStyle := colorUsageHeading
+	if base, suffix, ok := strings.Cut(line, " [frozen]"); ok && suffix == "" {
+		return stylePackageListingRef(base, packageStyle, colored) + " " + styleUsage("[frozen]", colorUsageGray, colored)
+	}
+	return stylePackageListingRef(line, packageStyle, colored)
+}
+
+func stylePackageListingRef(value, packageStyle string, colored bool) string {
+	name, version, ok := strings.Cut(value, "#")
+	if !ok {
+		return styleUsage(value, packageStyle, colored)
+	}
+	return styleUsage(name, packageStyle, colored) + styleUsage("#"+version, colorUsageBright, colored)
 }
 
 func renderChannelFetch(entry Channel, status ChannelStatus) {
@@ -591,7 +609,7 @@ func renderSearchResults(results []SearchResult) {
 	}
 	// Grouped listing like `pkg search`, colored like info.py:
 	// blue "<Channel> channel:" headings, then one `name#version`
-	// line per package at column zero in bright cyan (96), with a
+	// line per package at column zero in bright white (97), with a
 	// gray [installed] suffix. No indentation/alignment.
 	order := []string{}
 	byChannel := map[string][]SearchResult{}
@@ -604,13 +622,17 @@ func renderSearchResults(results []SearchResult) {
 	for _, channel := range order {
 		fmt.Println(styleUsage(channelHeading(channel), colorUsageHeading, colored))
 		for _, item := range byChannel[channel] {
-			line := styleUsage(item.Name+"#"+item.Version, colorUsageCyan, colored)
-			if item.Installed {
-				line += " " + styleUsage("[installed]", colorUsageGray, colored)
-			}
-			fmt.Println(line)
+			fmt.Println(formatSearchResultLine(item, colored))
 		}
 	}
+}
+
+func formatSearchResultLine(item SearchResult, colored bool) string {
+	line := styleUsage(item.Name+"#"+item.Version, colorUsageBright, colored)
+	if item.Installed {
+		line += " " + styleUsage("[installed]", colorUsageGray, colored)
+	}
+	return line
 }
 
 // channelHeading renders a search group heading: first letter
@@ -630,7 +652,7 @@ func renderPackageInfo(info PackageInfo) {
 	colored := uvColorsEnabled()
 	// Layout per info.py demo: blue label+colon, single space,
 	// bright-white value; lists are a blue heading followed by
-	// bright-cyan items at column zero. No padding, no bold codes
+	// bright-white items at column zero. No padding, no bold codes
 	// beyond the plain bright colors themselves.
 	printField := func(label, value string) {
 		if value == "" {
@@ -638,14 +660,13 @@ func renderPackageInfo(info PackageInfo) {
 		}
 		fmt.Printf("%s %s\n", styleUsage(label+":", colorUsageHeading, colored), styleUsage(value, colorUsageBright, colored))
 	}
-	printList := func(label string, items []string) {
+	printInlineList := func(label string, items []string) {
 		if len(items) == 0 {
 			return
 		}
-		fmt.Println(styleUsage(label+":", colorUsageHeading, colored))
-		for _, item := range items {
-			fmt.Println(styleUsage(item, colorUsageCyan, colored))
-		}
+		fmt.Printf("%s %s\n",
+			styleUsage(label+":", colorUsageHeading, colored),
+			styleUsage(strings.Join(items, ", "), colorUsageBright, colored))
 	}
 	printField("Package", info.Name)
 	printField("Version", info.Version)
@@ -666,9 +687,8 @@ func renderPackageInfo(info PackageInfo) {
 				deps = append(deps, dep)
 			}
 		}
-		printList("Depends", deps)
+		printInlineList("Depends", deps)
 	}
-	printList("Host dependencies", info.HostDependencies)
 	if info.Provides != "" {
 		provides := []string{}
 		for _, p := range strings.Split(info.Provides, ",") {
@@ -676,9 +696,9 @@ func renderPackageInfo(info PackageInfo) {
 				provides = append(provides, p)
 			}
 		}
-		printList("Provides", provides)
+		printInlineList("Provides", provides)
 	}
-	printList("Versions", info.AvailableVersions)
+	printInlineList("Versions", info.AvailableVersions)
 	if info.Description != "" {
 		lines := []string{}
 		for _, line := range strings.Split(info.Description, "\n") {

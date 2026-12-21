@@ -45,6 +45,28 @@ func environmentSettings(paths AppPaths, profile string, active Settings, dryRun
 	return config.LoadEnvironmentSettingsWithOptions(paths, profile, dryRun)
 }
 
+func channelScopedSearch(settings Settings, raw string) (Settings, string, string, error) {
+	raw = strings.TrimSpace(raw)
+	channelName, query, scoped := strings.Cut(raw, "#")
+	if !scoped {
+		return settings, raw, "", nil
+	}
+	channelName = strings.TrimSpace(channelName)
+	query = strings.TrimSpace(query)
+	if channelName == "" {
+		return settings, "", "", appError("invalid_args", "search channel#query requires a channel name")
+	}
+	if query == "" {
+		return settings, "", "", appError("missing_args", "search query is required after channel#")
+	}
+	channel, ok := app.ChannelByName(settings, channelName)
+	if !ok {
+		return settings, "", "", appError("channel_not_found", channelName)
+	}
+	settings.Channels = []Channel{channel}
+	return settings, query, channel.Name, nil
+}
+
 func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts app.ExecutionOptions, cacheOpts apt.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
 	switch command {
 	case "env install":
@@ -502,11 +524,15 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
+		searchSettings, query, scopedChannel, err := channelScopedSearch(targetProfile, strings.Join(args, " "))
+		if err != nil {
+			return reportError(cliCtx, err)
+		}
 		var progress *operationProgress
 		if !options.installed && !options.jsonOutput {
 			progress = startOperationProgress("Searching")
 		}
-		results, err := app.SearchRepositoryPackagesWithOptions(cliCtx, targetProfile, db, strings.Join(args, " "), options.installed, cacheOpts)
+		results, err := app.SearchRepositoryPackagesWithOptions(cliCtx, searchSettings, db, query, options.installed, cacheOpts)
 		if progress != nil {
 			if err != nil {
 				progress.abort()
@@ -516,6 +542,15 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		if err != nil {
 			return reportError(cliCtx, err)
+		}
+		if options.installed && scopedChannel != "" {
+			filtered := results[:0]
+			for _, result := range results {
+				if result.Channel == scopedChannel {
+					filtered = append(filtered, result)
+				}
+			}
+			results = filtered
 		}
 		if options.jsonOutput {
 			if err := renderJSONOutput(results); err != nil {

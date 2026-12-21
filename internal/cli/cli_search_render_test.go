@@ -30,3 +30,33 @@ func TestRenderSearchResultsGroupedByChannel(t *testing.T) {
 		t.Fatalf("empty search = %q", out)
 	}
 }
+
+func TestChannelScopedSearchQuery(t *testing.T) {
+	settings := Settings{Channels: []Channel{{Name: "termux"}, {Name: "spkg"}}}
+	scoped, query, channel, err := channelScopedSearch(settings, "spkg#python")
+	if err != nil {
+		t.Fatalf("scoped search: %v", err)
+	}
+	if query != "python" || channel != "spkg" || len(scoped.Channels) != 1 || scoped.Channels[0].Name != "spkg" {
+		t.Fatalf("scoped search = channels %v, query %q, selected %q", scoped.Channels, query, channel)
+	}
+
+	all, query, channel, err := channelScopedSearch(settings, "python tools")
+	if err != nil {
+		t.Fatalf("all-channel search: %v", err)
+	}
+	if query != "python tools" || channel != "" || len(all.Channels) != 2 {
+		t.Fatalf("all-channel search = channels %v, query %q, selected %q", all.Channels, query, channel)
+	}
+	if _, _, _, err := channelScopedSearch(settings, "missing#python"); err == nil {
+		t.Fatal("unknown search channel should fail")
+	}
+}
+
+func TestSearchResultUsesWhitePackageText(t *testing.T) {
+	got := formatSearchResultLine(SearchResult{Name: "python", Version: "3.14.11", Installed: true}, true)
+	want := "\033[" + colorUsageBright + "mpython#3.14.11\033[0m \033[" + colorUsageGray + "m[installed]\033[0m"
+	if got != want {
+		t.Fatalf("colored search result = %q, want %q", got, want)
+	}
+}
