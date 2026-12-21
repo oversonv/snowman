@@ -253,6 +253,13 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			fmt.Println(uvDim("[dry-run] No changes were made."))
 			break
 		}
+		if !execOpts.Yes {
+			if _, _, currentProf, listErr := config.ListProfilesWithOptions(paths, true); listErr == nil && currentProf != "" && currentProf == arg {
+				if confirmErr := confirmRemoveActiveProfile(arg, execOpts); confirmErr != nil {
+					return reportError(ctx, confirmErr)
+				}
+			}
+		}
 		if err := app.RemoveProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
 		}
@@ -326,7 +333,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		if err != nil {
 			return reportError(ctx, err)
 		}
-		renderProfileGeneration(generation, generation.ID == current)
+		renderProfileGeneration(generation, generation.ID == current, debugLoggerFromContext(ctx) != nil)
 	case "profiles diff":
 		selectorA, selectorB := "", ""
 		if len(args) > 1 {
@@ -420,7 +427,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		if len(changes) == 0 {
 			renderActionSuccess("Restored profile", arg, targetLabel+" (no package changes)")
 		} else {
-			renderPackageChanges(changes, time.Since(operationStarted))
+			renderRollbackPackageChanges(changes, time.Since(operationStarted))
 			renderActionSuccess("Restored profile", arg, targetLabel)
 		}
 	case "profiles use", "profiles switch":
@@ -554,7 +561,7 @@ func resolveProfileGenerationForShow(paths AppPaths, name, selector string) (Pro
 	return config.ResolveGenerationSelector(generations, current, selector, config.GenerationSelectorCurrent)
 }
 
-func renderProfileGeneration(generation ProfileGeneration, current bool) {
+func renderProfileGeneration(generation ProfileGeneration, current, showHashes bool) {
 	marker := ""
 	if current {
 		marker = " (current)"
@@ -573,9 +580,9 @@ func renderProfileGeneration(generation ProfileGeneration, current bool) {
 		fmt.Println(formatPackageRefList([]string{name}))
 	}
 	fmt.Println(uvHeading("Closure:"))
-	printSortedGenerationMap(generation.Closure)
+	printSortedGenerationMap(generation.Closure, showHashes)
 	fmt.Println(uvHeading("Frozen:"))
-	printSortedGenerationMap(generation.Frozen)
+	printSortedGenerationMap(generation.Frozen, showHashes)
 }
 
 func diffChangeMarker(marker string) string {
@@ -626,7 +633,7 @@ func renderProfileGenerationDiff(diff app.ProfileGenerationDiff) {
 	fmt.Printf("%s %s\n", uvHeading("Summary:"), uvBright(summary))
 }
 
-func printSortedGenerationMap(values map[string]string) {
+func printSortedGenerationMap(values map[string]string, showHashes bool) {
 	if len(values) == 0 {
 		fmt.Println(uvDim("(none)"))
 		return
@@ -638,8 +645,12 @@ func printSortedGenerationMap(values map[string]string) {
 	sort.Strings(names)
 	colored := uvColorsEnabled()
 	for _, name := range names {
-		// Column zero: bright name, gray " -> value".
-		fmt.Printf("%s -> %s\n", styleUsage(name, colorUsageBright, colored), styleUsage(values[name], colorUsageGray, colored))
+		if showHashes {
+			// Column zero: bright name, gray " -> value".
+			fmt.Printf("%s -> %s\n", styleUsage(name, colorUsageBright, colored), styleUsage(values[name], colorUsageGray, colored))
+		} else {
+			fmt.Println(styleUsage(name, colorUsageBright, colored))
+		}
 	}
 }
 

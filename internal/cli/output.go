@@ -245,7 +245,15 @@ func renderDryRunChangesTo(writer io.Writer, packages []PackageTransactionItem) 
 	}
 }
 
+func renderRollbackPackageChanges(packages []PackageTransactionItem, elapsed time.Duration) {
+	renderPackageChangesToWithRemoveVerb(os.Stdout, packages, elapsed, "Removed from profile")
+}
+
 func renderPackageChangesTo(writer io.Writer, packages []PackageTransactionItem, elapsed time.Duration) {
+	renderPackageChangesToWithRemoveVerb(writer, packages, elapsed, "Uninstalled")
+}
+
+func renderPackageChangesToWithRemoveVerb(writer io.Writer, packages []PackageTransactionItem, elapsed time.Duration, removeVerb string) {
 	if len(packages) == 0 {
 		return
 	}
@@ -258,7 +266,7 @@ func renderPackageChangesTo(writer io.Writer, packages []PackageTransactionItem,
 		"Update":    "Updated",
 		"Downgrade": "Downgraded",
 		"Reinstall": "Reinstalled",
-		"Remove":    "Uninstalled",
+		"Remove":    removeVerb,
 	}[ordered[0].Action]
 	if verb == "" {
 		verb = "Installed"
@@ -721,6 +729,20 @@ func isInteractiveFile(file *os.File) bool {
 	}
 	info, err := file.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func confirmRemoveActiveProfile(name string, opts app.ExecutionOptions) error {
+	if opts.DryRun || opts.Yes || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
+		return nil
+	}
+	fmt.Printf("%s %s%s ", uvHeading("Remove active profile"), uvBright(name), uvHeading("? [y/N]"))
+	reader := bufio.NewReader(os.Stdin)
+	line, _ := reader.ReadString('\n')
+	answer := strings.ToLower(strings.TrimSpace(line))
+	if answer != "y" && answer != "yes" {
+		return appError("operation_cancelled", "aborted by user")
+	}
+	return nil
 }
 
 func confirmStoreGC(report app.StoreGCReport, opts app.ExecutionOptions) error {
