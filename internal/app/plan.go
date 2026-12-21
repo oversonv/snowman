@@ -931,6 +931,9 @@ func declarationFileContent(oldSettings domain.Settings, plan *PackagePlan) ([]b
 	if oldSettings.ProfilePath == "" {
 		return nil, false, nil
 	}
+	if oldSettings.ProfileDeclarationError != "" && (plan == nil || !plan.HasDeclarationReplacement) {
+		return nil, false, nil
+	}
 	rawEntries, err := readRawProfileEntries(oldSettings)
 	if err != nil {
 		return nil, false, err

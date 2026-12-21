@@ -356,6 +356,8 @@ func CloneSettings(settings domain.Settings) domain.Settings {
 		ProfilePath:               settings.ProfilePath,
 		GenerationID:              settings.GenerationID,
 		EnabledNeedsNormalization: settings.EnabledNeedsNormalization,
+		ProfileDeclarationError:   settings.ProfileDeclarationError,
+		ProfileMissing:            settings.ProfileMissing,
 	}
 }
 
@@ -421,11 +423,11 @@ func LoadSettingsWithOptions(paths platform.AppPaths, dryRun bool) (domain.Setti
 	if err := EnsureConfiguration(paths); err != nil {
 		return domain.Settings{}, err
 	}
-	filename, err := ReadCurrentProfile(paths)
+	filename, err := ReadCurrentProfileSelection(paths)
 	if err != nil {
 		return domain.Settings{}, err
 	}
-	return LoadProfileSettings(paths, filename)
+	return LoadProfileSettingsDeferred(paths, filename)
 }
 
 func LoadDefaultSettings(paths platform.AppPaths) (domain.Settings, error) {
@@ -439,11 +441,14 @@ func LoadDefaultSettingsWithOptions(paths platform.AppPaths, dryRun bool) (domai
 	if err := EnsureConfiguration(paths); err != nil {
 		return domain.Settings{}, err
 	}
-	filename, err := ReadProfileLock(paths)
+	filename, exists, err := ReadOptionalProfileLock(paths)
 	if err != nil {
 		return domain.Settings{}, err
 	}
-	return LoadProfileSettings(paths, filename)
+	if !exists {
+		return domain.Settings{}, apperrors.New("invalid_config", "profiles.lock is missing")
+	}
+	return LoadProfileSettingsDeferred(paths, filename)
 }
 
 func LoadNamedSettings(paths platform.AppPaths, name string) (domain.Settings, error) {
@@ -451,17 +456,27 @@ func LoadNamedSettings(paths platform.AppPaths, name string) (domain.Settings, e
 }
 
 func LoadNamedSettingsWithOptions(paths platform.AppPaths, name string, dryRun bool) (domain.Settings, error) {
+	filename, err := ProfileFilename(name)
+	if err != nil {
+		return domain.Settings{}, err
+	}
 	if dryRun {
 		return loadSettingsReadOnly(paths, name)
 	}
 	if err := EnsureConfiguration(paths); err != nil {
 		return domain.Settings{}, err
 	}
-	filename, err := ProfileFilename(name)
+	path, err := ProfilePath(paths, filename)
 	if err != nil {
 		return domain.Settings{}, err
 	}
-	return LoadProfileSettings(paths, filename)
+	if _, err := os.Lstat(path); err != nil {
+		if os.IsNotExist(err) {
+			return LoadProfileSettings(paths, filename)
+		}
+		return domain.Settings{}, apperrors.Wrap("io_error", "inspect profile declaration", err)
+	}
+	return LoadProfileSettingsDeferred(paths, filename)
 }
 
 // LoadEnvironmentSettings selects the profile targeted by env commands.
@@ -478,10 +493,12 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	}
 
 	filename := strings.TrimSpace(requested)
+	selectedByMarkerOrLock := false
 	if filename == "" || filename == "@default" {
 		if filename == "" {
 			if raw, readErr := os.ReadFile(paths.CurrentProfile); readErr == nil {
 				filename = strings.TrimSpace(string(raw))
+				selectedByMarkerOrLock = filename != ""
 			} else if !os.IsNotExist(readErr) {
 				return domain.Settings{}, readErr
 			}
@@ -494,6 +511,7 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 			}
 			if lockExists {
 				filename = locked
+				selectedByMarkerOrLock = true
 			} else if profiles, listErr := ListProfileFilenames(paths); listErr != nil {
 				if !os.IsNotExist(listErr) {
 					return domain.Settings{}, listErr
@@ -529,14 +547,17 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 		return domain.Settings{}, err
 	}
 	enabled, err := readProfileEnabled(path, filename, true)
-	if err != nil {
+	declarationErr := err
+	if err != nil && !isProfileParseError(err, filename) {
 		return domain.Settings{}, err
 	}
+	_, statErr := os.Lstat(path)
+	selectedMissing := selectedByMarkerOrLock && os.IsNotExist(statErr)
 	enabledBeforeLegacyMerge := enabled
-	if legacyExists {
+	if legacyExists && declarationErr == nil && !selectedMissing {
 		enabled = mergeLegacyEnabledWarned(enabled, legacy.Enabled)
 	}
-	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}
+	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path, ProfileMissing: selectedMissing}
 	// Intentional divergence from LoadProfileSettings: the read-only
 	// loader reads the generation pointer raw (no ID/manifest validation
 	// via profilefiles.ReadCurrent) and never errors on a missing one.
@@ -545,9 +566,25 @@ func loadSettingsReadOnly(paths platform.AppPaths, requested string) (domain.Set
 	} else if !os.IsNotExist(markerErr) {
 		return domain.Settings{}, markerErr
 	}
+	if declarationErr != nil || settings.ProfileMissing {
+		if declarationErr != nil {
+			settings.ProfileDeclarationError = declarationErr.Error()
+		}
+		if err := useSealedGeneration(paths, &settings); err != nil {
+			return domain.Settings{}, err
+		}
+		return settings, nil
+	}
 	warnConflictingProfilePackages(filename, settings.Enabled)
 	if err := settingsformat.NormalizeSettings(&settings); err != nil {
-		return domain.Settings{}, err
+		if !isEnabledDeclarationError(err) {
+			return domain.Settings{}, err
+		}
+		settings.ProfileDeclarationError = path + ": " + err.Error()
+		if err := useSealedGeneration(paths, &settings); err != nil {
+			return domain.Settings{}, err
+		}
+		return settings, nil
 	}
 	if legacyExists && (legacyChannelsContributed || legacyEnabledContributed(enabledBeforeLegacyMerge, legacy.Enabled, settings.Enabled)) {
 		// LEG-01 sunset: the read-only loader merges legacy settings.toml
@@ -609,6 +646,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		}
 	}
 
+	legacyDeclarationDeferred := false
 	filename, lockExists, err := ReadOptionalProfileLock(paths)
 	if err != nil {
 		return err
@@ -628,7 +666,11 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 			filename = newestProfile(paths, profiles)
 			if legacyExists {
 				if err := mergeLegacyIntoProfileFile(paths, filename, legacy); err != nil {
-					return err
+					if isDeferredProfileDeclarationError(err, filename) {
+						legacyDeclarationDeferred = true
+					} else {
+						return err
+					}
 				}
 			}
 		}
@@ -637,17 +679,24 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 		}
 	} else if legacyExists {
 		if err := mergeLegacyIntoProfileFile(paths, filename, legacy); err != nil {
-			return err
+			if isDeferredProfileDeclarationError(err, filename) {
+				legacyDeclarationDeferred = true
+			} else {
+				return err
+			}
 		}
 	}
 	if _, err := ProfilePath(paths, filename); err != nil {
 		return err
 	}
 	profileInfo, err := os.Lstat(filepath.Join(paths.Profiles, filename))
-	if err != nil || !profileInfo.Mode().IsRegular() {
+	if err == nil && (!profileInfo.Mode().IsRegular() || profileInfo.Mode()&os.ModeSymlink != 0) {
 		return apperrors.New("invalid_config", "profiles.lock references a missing or invalid profile: "+filename)
 	}
-	if _, err := ReadCurrentProfile(paths); err != nil && !os.IsNotExist(err) {
+	if err != nil && !os.IsNotExist(err) {
+		return apperrors.Wrap("io_error", "inspect selected profile declaration", err)
+	}
+	if _, err := ReadCurrentProfileSelection(paths); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if _, err := os.Stat(paths.CurrentProfile); os.IsNotExist(err) {
@@ -655,7 +704,7 @@ func EnsureConfiguration(paths platform.AppPaths) error {
 			return apperrors.New("io_error", err.Error())
 		}
 	}
-	if legacyExists {
+	if legacyExists && !legacyDeclarationDeferred {
 		archive := paths.Settings + ".migrated"
 		for suffix := 1; ; suffix++ {
 			if _, err := os.Lstat(archive); os.IsNotExist(err) {

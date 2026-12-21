@@ -34,10 +34,11 @@ type BootstrapOptions struct {
 // lock file does not exist yet — no writer has ever locked this root —
 // see Bootstrap).
 type BootstrapResult struct {
-	Paths    platform.AppPaths
-	DB       domain.Database
-	Settings domain.Settings
-	Unlock   func()
+	Paths                   platform.AppPaths
+	DB                      domain.Database
+	Settings                domain.Settings
+	ProfileDeclarationError string
+	Unlock                  func()
 }
 
 // Bootstrap runs the single bootstrap sequence formerly inlined in
@@ -127,6 +128,7 @@ func Bootstrap(ctx context.Context, paths platform.AppPaths, opts BootstrapOptio
 			return err
 		}
 		result.Settings = settings
+		result.ProfileDeclarationError = settings.ProfileDeclarationError
 		return nil
 	}
 	if err := loadSnapshot(); err != nil {

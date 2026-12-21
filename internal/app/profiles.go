@@ -357,6 +357,16 @@ func RollbackProfileWithPlan(paths platform.AppPaths, name, id string, onPlan fu
 	}
 	resolved, err := config.ResolveGenerationSelector(gens, currentID, id, config.GenerationSelectorPrevious)
 	if err != nil {
+		if profilefiles.ValidID(id) {
+			manifestPath, pathErr := profilefiles.ManifestPath(paths.Profiles, filename, id)
+			if pathErr == nil {
+				if _, statErr := os.Lstat(manifestPath); statErr == nil {
+					if _, manifestErr := profilefiles.ReadManifest(manifestPath, filename, id); manifestErr != nil {
+						return apperrors.Wrap("invalid_database", "profile generation "+id+" is corrupt", manifestErr)
+					}
+				}
+			}
+		}
 		return err
 	}
 	id = resolved.ID

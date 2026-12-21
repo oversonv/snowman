@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -107,6 +108,21 @@ func PointerPath(profilesDir, profile string) (string, error) {
 
 // ReadCurrent returns the current generation ID for a profile filename, or "".
 func ReadCurrent(profilesDir, profile string) (string, error) {
+	id, err := ReadCurrentID(profilesDir, profile)
+	if err != nil || id == "" {
+		return id, err
+	}
+	path, err := ManifestPath(profilesDir, profile, id)
+	if err != nil {
+		return "", err
+	}
+	if _, err := ReadManifest(path, profile, id); err != nil {
+		return "", apperrors.Wrap("invalid_database", "validate current profile generation", err)
+	}
+	return id, nil
+}
+
+func ReadCurrentID(profilesDir, profile string) (string, error) {
 	path, err := PointerPath(profilesDir, profile)
 	if err != nil {
 		return "", err
@@ -142,13 +158,6 @@ func ReadCurrent(profilesDir, profile string) (string, error) {
 	id := strings.TrimSpace(string(raw))
 	if !IDPattern.MatchString(id) {
 		return "", apperrors.New("invalid_config", "profile generation pointer contains an invalid ID")
-	}
-	path2, err := ManifestPath(profilesDir, profile, id)
-	if err != nil {
-		return "", err
-	}
-	if _, err := ReadManifest(path2, profile, id); err != nil {
-		return "", apperrors.Wrap("invalid_database", "validate current profile generation", err)
 	}
 	return id, nil
 }
@@ -326,7 +335,7 @@ func List(profilesDir, name string) ([]domain.ProfileGeneration, string, error) 
 	if err != nil {
 		return nil, "", err
 	}
-	current, err := ReadCurrent(profilesDir, filename)
+	current, err := ReadCurrentID(profilesDir, filename)
 	if err != nil {
 		return nil, "", err
 	}
@@ -348,21 +357,13 @@ func List(profilesDir, name string) ([]domain.ProfileGeneration, string, error) 
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		generation, err := ReadManifest(filepath.Join(dir, entry.Name()), filename, id)
 		if err != nil {
-			return nil, "", err
+			if appErr, ok := apperrors.As(err); ok && appErr.Code == "io_error" {
+				return nil, "", err
+			}
+			fmt.Fprintf(os.Stderr, "Warning: skipping corrupt profile generation %s/%s: %v\n", strings.TrimSuffix(filename, ".toml"), id, err)
+			continue
 		}
 		generations = append(generations, generation)
-	}
-	if current != "" {
-		found := false
-		for _, generation := range generations {
-			if generation.ID == current {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, "", apperrors.New("invalid_database", "current generation pointer references a missing manifest")
-		}
 	}
 	sort.Slice(generations, func(i, j int) bool {
 		if generations[i].CreatedAt.Equal(generations[j].CreatedAt) {
@@ -398,8 +399,8 @@ func listProfileFilenames(profilesDir string) ([]string, error) {
 // ("" when the profile has no generations). A missing profiles
 // directory yields empty maps (fresh install). Profiles are visited in
 // sorted filename order (map insertion is irrelevant to callers, but
-// error precedence is deterministic). Any broken profile surfaces as
-// an error, matching List.
+// error precedence is deterministic). Corrupt individual manifests are
+// skipped by List with a warning.
 func ListAll(profilesDir string) (map[string][]domain.ProfileGeneration, map[string]string, error) {
 	generationsByProfile := map[string][]domain.ProfileGeneration{}
 	currentByProfile := map[string]string{}
@@ -422,25 +423,54 @@ func ListAll(profilesDir string) (map[string][]domain.ProfileGeneration, map[str
 	return generationsByProfile, currentByProfile, nil
 }
 
-// ReferencedArtifactIDs returns the set of artifact IDs referenced by the
-// closure of any retained generation under profilesDir, including
-// generations that are not currently active. It lists each profile's
-// generations exactly once, regardless of how many IDs the caller then
-// checks. Any broken or invalid generation manifest surfaces as an error,
-// matching List and the single-pass collection in CollectStoreGC.
+// ReferencedArtifactIDs returns retained generation roots, including
+// profiles whose declaration TOML was deleted. Corrupt manifests fail
+// closed because GC cannot safely infer their artifact roots.
 func ReferencedArtifactIDs(profilesDir string) (map[string]bool, error) {
-	profiles, err := listProfileFilenames(profilesDir)
+	entries, err := os.ReadDir(profilesDir)
+	if os.IsNotExist(err) {
+		return nil, apperrors.Wrap("io_error", "list profiles while checking generation references", err)
+	}
 	if err != nil {
 		return nil, apperrors.Wrap("io_error", "list profiles while checking generation references", err)
 	}
 	referenced := map[string]bool{}
-	for _, profile := range profiles {
-		name := strings.TrimSuffix(profile, ".toml")
-		generations, _, err := List(profilesDir, name)
-		if err != nil {
-			return nil, err
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
 		}
-		for _, generation := range generations {
+		profile := entry.Name() + ".toml"
+		if _, err := ProfilePath(profilesDir, profile); err != nil {
+			continue
+		}
+		dir := filepath.Join(profilesDir, entry.Name(), "generations")
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, apperrors.Wrap("io_error", "inspect profile generations", err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, apperrors.New("invalid_database", "profile generations path must be a real directory")
+		}
+		manifests, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, apperrors.Wrap("io_error", "list profile generations", err)
+		}
+		for _, manifest := range manifests {
+			if !strings.HasSuffix(manifest.Name(), ".json") || manifest.IsDir() || manifest.Type()&os.ModeSymlink != 0 {
+				return nil, apperrors.New("invalid_database", "generation directory contains a non-regular manifest")
+			}
+			id := strings.TrimSuffix(manifest.Name(), ".json")
+			path, err := ManifestPath(profilesDir, profile, id)
+			if err != nil {
+				return nil, err
+			}
+			generation, err := ReadManifest(path, profile, id)
+			if err != nil {
+				return nil, err
+			}
 			for _, artifactID := range generation.Closure {
 				referenced[artifactID] = true
 			}
@@ -449,29 +479,11 @@ func ReferencedArtifactIDs(profilesDir string) (map[string]bool, error) {
 	return referenced, nil
 }
 
-// ArtifactReferencedByGenerations reports whether any retained generation
-// under profilesDir needs artifactID, including generations that are not
-// currently active. Retained for compatibility; callers checking many IDs
-// should use ReferencedArtifactIDs to avoid re-listing every generation
-// per ID.
+// ArtifactReferencedByGenerations is retained for compatibility.
 func ArtifactReferencedByGenerations(profilesDir, artifactID string) (bool, error) {
-	profiles, err := listProfileFilenames(profilesDir)
+	referenced, err := ReferencedArtifactIDs(profilesDir)
 	if err != nil {
-		return false, apperrors.Wrap("io_error", "list profiles while checking generation references", err)
+		return false, err
 	}
-	for _, profile := range profiles {
-		name := strings.TrimSuffix(profile, ".toml")
-		generations, _, err := List(profilesDir, name)
-		if err != nil {
-			return false, err
-		}
-		for _, generation := range generations {
-			for _, referenced := range generation.Closure {
-				if referenced == artifactID {
-					return true, nil
-				}
-			}
-		}
-	}
-	return false, nil
+	return referenced[artifactID], nil
 }

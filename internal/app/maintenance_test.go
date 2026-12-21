@@ -11,6 +11,7 @@ import (
 
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
 )
 
@@ -22,6 +23,7 @@ func TestCollectStoreGCDryRunOnFreshInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectStoreGC on fresh install: %v", err)
 	}
+
 	if report.RemovedItems != 0 || report.ReclaimedBytes != 0 || !report.DryRun {
 		t.Fatalf("unexpected report: %+v", report)
 	}
@@ -32,6 +34,42 @@ func TestCollectStoreGCDryRunOnFreshInstall(t *testing.T) {
 	}
 	if report.RemovedItems != 0 {
 		t.Fatalf("unexpected report: %+v", report)
+	}
+}
+
+func TestCollectStoreGCRootsOrphanProfileGenerations(t *testing.T) {
+	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	if err := os.MkdirAll(filepath.Join(paths.Profiles, "orphan", "generations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(paths.Store, "artifact-orphan"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := profilefiles.NewGeneration([]string{"pkg#1.0.0"}, map[string]string{"pkg": "artifact-orphan"}, nil, "orphan.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := profilefiles.Encode(generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := profilefiles.ManifestPath(paths.Profiles, "orphan.toml", generation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := CollectStoreGC(paths, store.EmptyDatabase(), false)
+	if err != nil {
+		t.Fatalf("CollectStoreGC with orphan profile: %v", err)
+	}
+	if report.RemovedItems != 0 {
+		t.Fatalf("GC removed an orphan generation root: %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, "artifact-orphan")); err != nil {
+		t.Fatalf("orphan generation artifact was collected: %v", err)
 	}
 }
 

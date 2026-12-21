@@ -84,6 +84,12 @@ func (s profileGateState) notice(settings domain.Settings) {
 // detection (may be nil/empty for profiles update, which applies
 // staged edits by definition and only needs the validation).
 func gateTargetProfile(settings domain.Settings, installed map[string]domain.InstalledPackage) (profileGateState, error) {
+	// Syntax/TOML and entry-grammar failures use sealed installed state;
+	// duplicate/latest/channel gate failures remain strict below.
+	if settings.ProfileDeclarationError != "" {
+		config.ReportWarning(fmt.Sprintf("profile declaration %s is invalid (%s); declaration changes were skipped and 'profiles update' is blocked until the file is fixed", settings.ProfilePath, settings.ProfileDeclarationError))
+		return profileGateState{retained: map[string]domain.InstalledPackage{}}, nil
+	}
 	raw, err := readRawEnabled(settings)
 	if err != nil {
 		return profileGateState{}, err

@@ -22,6 +22,8 @@ type Settings struct {
 	ProfilePath               string    `json:"-"`
 	GenerationID              string    `json:"-"`
 	EnabledNeedsNormalization bool      `json:"-"`
+	ProfileDeclarationError   string    `json:"-"`
+	ProfileMissing            bool      `json:"-"`
 }
 
 // PackageManifest represents parsed package.toml metadata inside a Store package.

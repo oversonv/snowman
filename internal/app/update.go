@@ -901,6 +901,9 @@ func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, op
 // currently-loaded profile's, db the database snapshot. Callers must
 // load with the same dry-run mode as opts.DryRun.
 func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts ExecutionOptions, onPlan func(PackageUpdatePlan), settings, active domain.Settings, db domain.Database) error {
+	if settings.ProfileDeclarationError != "" {
+		return apperrors.New("invalid_config", settings.ProfileDeclarationError)
+	}
 	// PROFILE-P1 gate: refuse on an invalid RAW enabled list
 	// (duplicates, "latest", malformed entries) before any
 	// resolution/download/commit — dry-run included. A valid

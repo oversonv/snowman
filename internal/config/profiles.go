@@ -2,9 +2,7 @@ package config
 
 import (
 	"os"
-	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -53,7 +51,7 @@ func ListProfilesWithOptions(paths platform.AppPaths, readOnly bool) ([]string, 
 		}
 		currentProfile := ""
 		if _, err := os.Lstat(paths.CurrentProfile); err == nil {
-			currentProfile, err = ReadCurrentProfile(paths)
+			currentProfile, err = ReadCurrentProfileSelection(paths)
 			if err != nil {
 				return nil, "", "", err
 			}
@@ -66,7 +64,7 @@ func ListProfilesWithOptions(paths platform.AppPaths, readOnly bool) ([]string, 
 	if err != nil {
 		return nil, "", "", err
 	}
-	currentProfile, err := ReadCurrentProfile(paths)
+	currentProfile, err := ReadCurrentProfileSelection(paths)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -92,59 +90,7 @@ func ListProfileGenerations(paths platform.AppPaths, name string) ([]domain.Prof
 	if !profileInfo.Mode().IsRegular() {
 		return nil, "", apperrors.New("invalid_config", "profile must be a regular file")
 	}
-	dir, err := profilefiles.Directory(paths.Profiles, filename)
-	if err != nil {
-		return nil, "", err
-	}
-	current, err := profilefiles.ReadCurrent(paths.Profiles, filename)
-	if err != nil {
-		return nil, "", err
-	}
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return []domain.ProfileGeneration{}, current, nil
-	}
-	if err != nil {
-		return nil, "", apperrors.Wrap("io_error", "list profile generations", err)
-	}
-	generations := make([]domain.ProfileGeneration, 0, len(entries))
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
-			return nil, "", apperrors.New("invalid_database", "generation directory contains an unsupported entry")
-		}
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return nil, "", apperrors.New("invalid_database", "generation directory contains a non-regular manifest")
-		}
-		id := strings.TrimSuffix(entry.Name(), ".json")
-		manifestPath, err := profilefiles.ManifestPath(paths.Profiles, filename, id)
-		if err != nil {
-			return nil, "", err
-		}
-		generation, err := profilefiles.ReadManifest(manifestPath, filename, id)
-		if err != nil {
-			return nil, "", err
-		}
-		generations = append(generations, generation)
-	}
-	if current != "" {
-		found := false
-		for _, generation := range generations {
-			if generation.ID == current {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, "", apperrors.New("invalid_database", "current generation pointer references a missing manifest")
-		}
-	}
-	sort.Slice(generations, func(i, j int) bool {
-		if generations[i].CreatedAt.Equal(generations[j].CreatedAt) {
-			return generations[i].ID < generations[j].ID
-		}
-		return generations[i].CreatedAt.Before(generations[j].CreatedAt)
-	})
-	return generations, current, nil
+	return profilefiles.List(paths.Profiles, name)
 }
 
 // GenerationSelectorEmptyMode selects what an empty generation selector

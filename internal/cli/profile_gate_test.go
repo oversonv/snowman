@@ -130,7 +130,7 @@ func TestProfileGateDuplicateIdenticalRefused(t *testing.T) {
 	}
 }
 
-func TestProfileGateMalformedEntriesRefused(t *testing.T) {
+func TestProfileGateGrammarErrorsDeferredButLatestRefused(t *testing.T) {
 	cases := []struct {
 		name    string
 		specs   []string
@@ -148,16 +148,29 @@ func TestProfileGateMalformedEntriesRefused(t *testing.T) {
 			if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 				t.Fatalf("install pkga#1.0.0: %v", err)
 			}
-			writeRawProfileEnabled(t, fix, tc.specs)
+			profilePath := writeRawProfileEnabled(t, fix, tc.specs)
 			before := profileGateHashTree(t, fix.paths.Root)
 			if err := updateProfile(t, fix); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
 				t.Fatalf("profiles update error = %v, want substring %q", err, tc.wantSub)
 			}
-			if _, err := fix.install(t, "fixture#pkgb#latest"); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
-				t.Fatalf("env install error = %v, want substring %q (cloud latest request itself is valid)", err, tc.wantSub)
+			if strings.Contains(strings.ToLower(tc.wantSub), "concrete") {
+				if _, err := fix.install(t, "fixture#pkgb#latest"); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Fatalf("env install error = %v, want semantic gate refusal %q", err, tc.wantSub)
+				}
+				if after := profileGateHashTree(t, fix.paths.Root); after != before {
+					t.Fatal("tree changed on semantic gate refusal")
+				}
+				return
 			}
-			if after := profileGateHashTree(t, fix.paths.Root); after != before {
-				t.Fatal("tree changed on malformed-entry refusal")
+			if _, err := fix.install(t, "fixture#pkgb#latest"); err != nil {
+				t.Fatalf("env install with malformed staged declaration: %v", err)
+			}
+			profile, err := os.ReadFile(profilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(profile) != settingsformat.EncodeProfileTOML(tc.specs) {
+				t.Fatalf("malformed declaration was rewritten: %q", profile)
 			}
 		})
 	}

@@ -148,9 +148,38 @@ func ReadProfileLock(paths platform.AppPaths) (string, error) {
 }
 
 func ReadCurrentProfile(paths platform.AppPaths) (string, error) {
-	info, err := os.Lstat(paths.CurrentProfile)
+	filename, err := ReadCurrentProfileSelection(paths)
 	if err != nil {
 		return "", err
+	}
+	info, err := os.Lstat(filepath.Join(paths.Profiles, filename))
+	if err != nil || !info.Mode().IsRegular() {
+		return "", apperrors.New("invalid_config", "current profile does not exist: "+filename)
+	}
+	return filename, nil
+}
+
+// ReadCurrentProfileSelection validates the marker's filename without
+// requiring the selected declaration file to exist. The sealed generation
+// remains the source of installed state while a missing declaration is
+// repaired or replaced.
+func ReadCurrentProfileSelection(paths platform.AppPaths) (string, error) {
+	info, err := os.Lstat(paths.CurrentProfile)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		filename, exists, lockErr := ReadOptionalProfileLock(paths)
+		if lockErr != nil {
+			return "", lockErr
+		}
+		if exists {
+			if _, err := ProfilePath(paths, filename); err != nil {
+				return "", apperrors.New("invalid_config", "profiles.lock contains an invalid profile filename")
+			}
+			return filename, nil
+		}
+		return "default.toml", nil
 	}
 	if !info.Mode().IsRegular() {
 		return "", apperrors.New("invalid_config", "current profile marker must be a regular file")
@@ -162,10 +191,6 @@ func ReadCurrentProfile(paths platform.AppPaths) (string, error) {
 	filename := strings.TrimSpace(string(raw))
 	if _, err := ProfilePath(paths, filename); err != nil {
 		return "", apperrors.New("invalid_config", "current profile marker contains an invalid filename")
-	}
-	info, err = os.Lstat(filepath.Join(paths.Profiles, filename))
-	if err != nil || !info.Mode().IsRegular() {
-		return "", apperrors.New("invalid_config", "current profile does not exist: "+filename)
 	}
 	return filename, nil
 }
@@ -207,6 +232,17 @@ func readProfileEnabled(path, filename string, allowMissing bool) ([]string, err
 }
 
 func LoadProfileSettings(paths platform.AppPaths, filename string) (domain.Settings, error) {
+	return loadProfileSettings(paths, filename, false)
+}
+
+// LoadProfileSettingsDeferred loads channels strictly but uses the sealed
+// current generation when the declaration is missing or cannot be parsed.
+// Only profiles update applies the declaration and must reject its error.
+func LoadProfileSettingsDeferred(paths platform.AppPaths, filename string) (domain.Settings, error) {
+	return loadProfileSettings(paths, filename, true)
+}
+
+func loadProfileSettings(paths platform.AppPaths, filename string, deferDeclarationErrors bool) (domain.Settings, error) {
 	path, err := ProfilePath(paths, filename)
 	if err != nil {
 		return domain.Settings{}, err
@@ -218,22 +254,91 @@ func LoadProfileSettings(paths platform.AppPaths, filename string) (domain.Setti
 	if !exists {
 		return domain.Settings{}, apperrors.New("invalid_config", "channels.json is missing")
 	}
-	enabled, err := readProfileEnabled(path, filename, false)
+	info, statErr := os.Lstat(path)
+	missing := os.IsNotExist(statErr)
+	if statErr != nil && !missing {
+		return domain.Settings{}, apperrors.Wrap("io_error", "inspect profile declaration", statErr)
+	}
+	if missing && !deferDeclarationErrors {
+		return domain.Settings{}, apperrors.New("invalid_config", "profile must be a regular file: "+filename)
+	}
+	if !missing && !info.Mode().IsRegular() {
+		return domain.Settings{}, apperrors.New("invalid_config", "profile must be a regular file: "+filename)
+	}
+	var enabled []string
+	var declarationErr error
+	if missing {
+		enabled = []string{}
+	} else {
+		enabled, declarationErr = readProfileEnabled(path, filename, false)
+		if declarationErr != nil && (!deferDeclarationErrors || !isProfileParseError(declarationErr, filename)) {
+			return domain.Settings{}, declarationErr
+		}
+	}
+	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path, ProfileMissing: missing}
+	if deferDeclarationErrors {
+		settings.GenerationID, err = profilefiles.ReadCurrentID(paths.Profiles, filename)
+	} else {
+		settings.GenerationID, err = profilefiles.ReadCurrent(paths.Profiles, filename)
+	}
 	if err != nil {
 		return domain.Settings{}, err
+	}
+	if declarationErr != nil || missing {
+		settings.ProfileDeclarationError = ""
+		if declarationErr != nil {
+			settings.ProfileDeclarationError = declarationErr.Error()
+		}
+		if err := useSealedGeneration(paths, &settings); err != nil {
+			return domain.Settings{}, err
+		}
+		return settings, nil
 	}
 	warnConflictingProfilePackages(filename, enabled)
-	settings := domain.Settings{Channels: channels, Enabled: enabled, ProfileName: filename, ProfilePath: path}
-	settings.GenerationID, err = profilefiles.ReadCurrent(paths.Profiles, filename)
-	if err != nil {
-		return domain.Settings{}, err
-	}
 	originalEnabled := append([]string(nil), settings.Enabled...)
 	if err := settingsformat.NormalizeSettings(&settings); err != nil {
+		if deferDeclarationErrors && isEnabledDeclarationError(err) {
+			settings.ProfileDeclarationError = path + ": " + err.Error()
+			if err := useSealedGeneration(paths, &settings); err != nil {
+				return domain.Settings{}, err
+			}
+			return settings, nil
+		}
 		return domain.Settings{}, err
 	}
 	settings.EnabledNeedsNormalization = !store.SameStrings(originalEnabled, settings.Enabled)
 	return settings, nil
+}
+
+func isEnabledDeclarationError(err error) bool {
+	appErr, ok := apperrors.As(err)
+	return ok && appErr.Code == "invalid_config" && strings.Contains(appErr.Detail, "enabled entry")
+}
+
+func isProfileParseError(err error, filename string) bool {
+	appErr, ok := apperrors.As(err)
+	return ok && appErr.Code == "invalid_config" && strings.HasPrefix(appErr.Detail, filename+": ")
+}
+
+func isDeferredProfileDeclarationError(err error, filename string) bool {
+	return isProfileParseError(err, filename) || isEnabledDeclarationError(err)
+}
+
+func useSealedGeneration(paths platform.AppPaths, settings *domain.Settings) error {
+	settings.Enabled = []string{}
+	if settings.GenerationID == "" {
+		return nil
+	}
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, settings.GenerationID)
+	if err != nil {
+		return err
+	}
+	generation, err := profilefiles.ReadManifest(manifestPath, settings.ProfileName, settings.GenerationID)
+	if err != nil {
+		return err
+	}
+	settings.Enabled = append([]string(nil), generation.Enabled...)
+	return settingsformat.NormalizeSettings(settings)
 }
 
 func warnConflictingProfilePackages(profile string, enabled []string) {
