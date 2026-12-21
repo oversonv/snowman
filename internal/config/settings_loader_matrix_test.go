@@ -243,7 +243,7 @@ func TestLoaderMatrixLegacyEnabledSyntaxMigratesWithWarning(t *testing.T) {
 	}
 }
 
-func TestLoaderMatrixCorruptedProfileErrorsBothPaths(t *testing.T) {
+func TestLoaderMatrixCorruptedProfileIsDeferredOnlyOnCommandLoad(t *testing.T) {
 	paths := matrixPaths(t, true)
 	if err := WriteChannels(paths.Channels, []domain.Channel{matrixChannel("main", "https://example.org/repo")}); err != nil {
 		t.Fatal(err)
@@ -255,8 +255,13 @@ func TestLoaderMatrixCorruptedProfileErrorsBothPaths(t *testing.T) {
 	if err := os.WriteFile(profilePath, []byte("[profile]\nenabled = \"not-an-array\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = LoadSettingsWithOptions(paths, true)
-	assertAppError(t, err, "invalid_config", "default.toml: profile.enabled must be a TOML array")
+	loaded, err := LoadSettingsWithOptions(paths, true)
+	if err != nil {
+		t.Fatalf("deferred command load: %v", err)
+	}
+	if !strings.Contains(loaded.ProfileDeclarationError, "default.toml: profile.enabled must be a TOML array") {
+		t.Fatalf("deferred declaration error = %q", loaded.ProfileDeclarationError)
+	}
 	_, err = LoadProfileSettings(paths, "default.toml")
 	assertAppError(t, err, "invalid_config", "default.toml: profile.enabled must be a TOML array")
 }

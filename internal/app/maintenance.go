@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
 )
 
@@ -109,7 +109,9 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 	// Read-only report: structural closure check only. Content integrity
 	// of stored packages is still verified exhaustively by the
 	// VerifyStoredPackage loop below, so corruption is still reported.
-	if err := store.EnsureProfileClosureLight(paths, &db, settings); err != nil {
+	if settings.ProfileMissing {
+		add(DoctorWarn, "active profile is missing", settings.ProfileName)
+	} else if err := store.EnsureProfileClosureLight(paths, &db, settings); err != nil {
 		add(DoctorFail, "active profile closure: "+err.Error(), "")
 	} else {
 		add(DoctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")
@@ -163,21 +165,13 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 func CollectStoreGC(paths platform.AppPaths, db domain.Database, dryRun bool) (StoreGCReport, error) {
 	_ = db
 	referenced := map[string]bool{}
-	profiles, err := config.ListProfileFilenames(paths)
-	if err != nil && !os.IsNotExist(err) {
-		return StoreGCReport{}, apperrors.Wrap("io_error", "list profiles for Store garbage collection", err)
-	}
-	for _, profile := range profiles {
-		name := strings.TrimSuffix(profile, ".toml")
-		generations, _, err := config.ListProfileGenerations(paths, name)
+	if _, err := os.Lstat(paths.Profiles); err == nil {
+		referenced, err = profilefiles.ReferencedArtifactIDs(paths.Profiles)
 		if err != nil {
 			return StoreGCReport{}, err
 		}
-		for _, generation := range generations {
-			for _, artifactID := range generation.Closure {
-				referenced[artifactID] = true
-			}
-		}
+	} else if !os.IsNotExist(err) {
+		return StoreGCReport{}, apperrors.Wrap("io_error", "inspect profiles for Store garbage collection", err)
 	}
 
 	var reclaimedBytes int64

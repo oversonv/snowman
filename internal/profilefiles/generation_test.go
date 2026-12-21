@@ -387,6 +387,40 @@ func TestListGenerationsWithoutPointer(t *testing.T) {
 	assertAppErrorCode(t, err, "invalid_database")
 }
 
+func TestListSkipsCorruptManifestAndKeepsHealthyGeneration(t *testing.T) {
+	profilesDir := t.TempDir()
+	writeProfileFile(t, profilesDir, "default")
+	healthy := makeGeneration(t, "healthy1", "default.toml", fixedTime, map[string]string{}, map[string]string{})
+	writeGenerationManifest(t, profilesDir, healthy)
+	corruptPath := filepath.Join(profilesDir, "default", "generations", "corrupt1.json")
+	if err := os.WriteFile(corruptPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeCurrentPointer(t, profilesDir, "default.toml", healthy.ID)
+
+	generations, current, err := List(profilesDir, "default")
+	if err != nil {
+		t.Fatalf("List with one corrupt manifest: %v", err)
+	}
+	if current != healthy.ID || len(generations) != 1 || generations[0].ID != healthy.ID {
+		t.Fatalf("List = %#v current=%q", generations, current)
+	}
+}
+
+func TestReferencedArtifactIDsIncludesOrphanProfileGenerations(t *testing.T) {
+	profilesDir := t.TempDir()
+	orphan := makeGeneration(t, "orphan1", "orphan.toml", fixedTime, map[string]string{"pkg": "artifact-orphan"}, map[string]string{})
+	writeGenerationManifest(t, profilesDir, orphan)
+
+	referenced, err := ReferencedArtifactIDs(profilesDir)
+	if err != nil {
+		t.Fatalf("ReferencedArtifactIDs: %v", err)
+	}
+	if !referenced["artifact-orphan"] {
+		t.Fatalf("orphan generation artifact was not rooted: %v", referenced)
+	}
+}
+
 func TestListHappyPathSortedWithCurrent(t *testing.T) {
 	profilesDir := t.TempDir()
 	writeProfileFile(t, profilesDir, "main")

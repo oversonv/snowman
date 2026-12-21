@@ -378,6 +378,19 @@ chmod 755 "$TMP_DIR/$TARGET"
 mv -f "$TMP_DIR/$TARGET" "$INSTALL_DIR/snowman" || fail "cannot install binary to $INSTALL_DIR"
 shimmer_end
 
+step_begin "Installing Snowpkg keyring"
+if [ "$IS_ANDROID" = true ]; then
+	KEYRING_DIR=$PREFIX/share/snowman
+else
+	KEYRING_DIR=$HOME_DIR/.local/share/snowman
+fi
+mkdir -p "$KEYRING_DIR" || fail "cannot create keyring directory: $KEYRING_DIR"
+download "https://oversonv.github.io/snowpkg/snowpkg.gpg" "$TMP_DIR/snowpkg.gpg" || fail_hint "Could not download the Snowpkg keyring." "check your internet connection, then try again"
+[ -s "$TMP_DIR/snowpkg.gpg" ] || fail "downloaded Snowpkg keyring is empty"
+chmod 644 "$TMP_DIR/snowpkg.gpg"
+mv -f "$TMP_DIR/snowpkg.gpg" "$KEYRING_DIR/snowpkg.gpg" || fail "cannot install Snowpkg keyring to $KEYRING_DIR"
+step_end "$(paint 'Snowpkg keyring is installed' "$UI_WHITE")"
+
 step_begin "Preparation of Snowman catalogs"
 # Single catalog mechanism: invoke the just-installed binary by its
 # absolute, symlink-resolved path (never a hardcoded location). If it
