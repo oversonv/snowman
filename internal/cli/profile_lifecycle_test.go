@@ -160,14 +160,14 @@ func TestProfilesShowRendersGeneration(t *testing.T) {
 		"Generation: showgen2 (current)",
 		"Created: 2026-01-02 03:06:05 UTC",
 		"Enabled:",
-		"  beta",
-		"  alpha",
+		"beta",
+		"alpha",
 		"Closure:",
-		"  alpha -> alpha-dir",
-		"  beta -> beta-dir",
+		"alpha -> alpha-dir",
+		"beta -> beta-dir",
 		"Frozen:",
-		"  alpha -> 1.0.0",
-		"  beta -> 2.0.0",
+		"alpha -> 1.0.0",
+		"beta -> 2.0.0",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("profiles show output missing %q:\n%s", want, stdout)

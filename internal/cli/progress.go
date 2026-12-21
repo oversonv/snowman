@@ -374,12 +374,16 @@ func formatDownloadLine(name string, done, total int64, labelWidth, termWidth in
 		}
 	}
 	empty := barSize - filled
+	// Label padding decision (#15): paddedName alignment is kept in
+	// BOTH paths so the label column stays aligned across lines;
+	// only the glyphs change. The plain fallback uses the same
+	// unicode bar glyphs as the colored path, uncolored.
 	paddedName := fmt.Sprintf("%-*s", labelWidth, name)
 	if colored {
 		return fmt.Sprintf("\033[2m%s\033[0m \033[%sm%s\033[%sm%s\033[0m %s",
-			paddedName, colorProgressWhite, strings.Repeat("-", filled), colorTrackMuted, strings.Repeat("-", empty), tail)
+			paddedName, colorProgressWhite, strings.Repeat("━", filled), colorTrackMuted, strings.Repeat("─", empty), tail)
 	}
-	return fmt.Sprintf("%s [%s%s] %s", paddedName, strings.Repeat("#", filled), strings.Repeat("-", empty), tail)
+	return fmt.Sprintf("%s [%s%s] %s", paddedName, strings.Repeat("━", filled), strings.Repeat("─", empty), tail)
 }
 
 func formatInstallBar(spin, verb string, count, total int, colored bool) string {
@@ -399,7 +403,7 @@ func formatInstallBar(spin, verb string, count, total int, colored bool) string 
 		return fmt.Sprintf("%s \033[2m%s\033[0m \033[%sm%s\033[%sm%s\033[0m %d/%d",
 			spin, verb, colorProgressWhite, strings.Repeat("━", filled), colorTrackMuted, strings.Repeat("─", empty), count, total)
 	}
-	return fmt.Sprintf("%s %s [%s%s] %d/%d", spin, verb, strings.Repeat("#", filled), strings.Repeat("-", empty), count, total)
+	return fmt.Sprintf("%s %s [%s%s] %d/%d", spin, verb, strings.Repeat("━", filled), strings.Repeat("─", empty), count, total)
 }
 
 func progressFrameOutput(line string) string {
@@ -719,7 +723,11 @@ var snowDots = [4][2]int{
 	{64, 128},
 }
 
-var snowShades = [4]int{240, 245, 250, 255}
+// snowShades is a truecolor gray ramp derived from the canonical
+// installer uiGray (154,165,177) at 0.45/0.65/0.82/1.0 scale — same
+// visual intent as the old 256-color 240-255 grays, canonical form.
+// Flakes store an index into this ramp (brighter = higher index).
+var snowShades = [4]uiColor{{69, 74, 80}, {100, 107, 115}, {126, 135, 145}, {154, 165, 177}}
 
 type snowFlake struct {
 	x     int
@@ -792,7 +800,7 @@ func (s *snowField) step() {
 	} else {
 		col = s.rng.Intn(s.columns)
 	}
-	shade := snowShades[s.rng.Intn(len(snowShades))]
+	shade := s.rng.Intn(len(snowShades))
 	next = append(next, snowFlake{x: col, y: 0, shade: shade})
 	s.flakes = next
 	s.tick++
@@ -804,7 +812,7 @@ func (s *snowField) render(colored bool) string {
 		s.last = time.Now()
 	}
 	var cells [snowWidth]int
-	shades := [snowWidth]int{snowShades[0], snowShades[0], snowShades[0], snowShades[0], snowShades[0]}
+	shades := [snowWidth]int{0, 0, 0, 0, 0}
 	for _, f := range s.flakes {
 		cellIdx := f.x / 2
 		if cellIdx >= 0 && cellIdx < snowWidth && f.y >= 0 && f.y < 4 {
@@ -818,7 +826,8 @@ func (s *snowField) render(colored bool) string {
 	for i := 0; i < snowWidth; i++ {
 		ch := rune(0x2800 + cells[i])
 		if colored {
-			fmt.Fprintf(&b, "\033[38;5;%dm%c", shades[i], ch)
+			c := snowShades[shades[i]]
+			fmt.Fprintf(&b, "\033[38;2;%d;%d;%dm%c", c.r, c.g, c.b, ch)
 		} else {
 			b.WriteRune(ch)
 		}

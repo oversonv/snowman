@@ -67,8 +67,14 @@ func TestProgressSpinnerUsesWhiteAccent(t *testing.T) {
 	if colorProgressWhite != "37" {
 		t.Fatalf("unexpected spinner color: %q", colorProgressWhite)
 	}
-	if colorUsageBlue != "38;5;75" {
-		t.Fatalf("unexpected accent color: %q", colorUsageBlue)
+	// DESIGN-UNIFY: the legacy 256-color accent (38;5;75) and its
+	// bold variant are removed; headings use the canonical truecolor
+	// blue and values bright white.
+	if colorUsageHeading != "38;2;138;178;204" {
+		t.Fatalf("unexpected heading color: %q", colorUsageHeading)
+	}
+	if colorUsageBright != "97" {
+		t.Fatalf("unexpected bright value color: %q", colorUsageBright)
 	}
 }
 
@@ -102,8 +108,10 @@ func TestSnowFieldRendersFiveBrailleCells(t *testing.T) {
 		}
 	}
 	colored := snow.render(true)
-	if !strings.Contains(colored, "\033[38;5;") || !strings.HasSuffix(colored, resetColor) {
-		t.Fatalf("colored snow missing ANSI shades: %q", colored)
+	// DESIGN-UNIFY: truecolor gray ramp derived from uiGray, no
+	// 256-color (38;5;) shades.
+	if !strings.Contains(colored, "\033[38;2;") || strings.Contains(colored, "38;5;") || !strings.HasSuffix(colored, resetColor) {
+		t.Fatalf("colored snow missing truecolor shades: %q", colored)
 	}
 }
 

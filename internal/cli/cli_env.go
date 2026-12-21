@@ -138,7 +138,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				renderPackageChangesTo(&result, packages, time.Since(installStarted))
 			}
 			if len(planSummary.HostDependencies) > 0 {
-				fmt.Fprintf(&result, "%s %s\n", uvAccent("Dependencies provided by host:"), strings.Join(planSummary.HostDependencies, ", "))
+				fmt.Fprintf(&result, "%s %s\n", uvHeading("Dependencies provided by host:"), strings.Join(planSummary.HostDependencies, ", "))
 			}
 			if options.dryRun {
 				fmt.Fprintln(&result, uvDim("[dry-run] No changes were made."))
@@ -147,7 +147,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		} else {
 			renderResolved(planSummary.ResolvedCount, resolutionElapsed)
 			if len(planSummary.HostDependencies) > 0 {
-				fmt.Printf("%s %s\n", uvAccent("Dependencies provided by host:"), strings.Join(planSummary.HostDependencies, ", "))
+				fmt.Printf("%s %s\n", uvHeading("Dependencies provided by host:"), strings.Join(planSummary.HostDependencies, ", "))
 			}
 			if len(packages) == 0 {
 				renderInstallNoop(planSummary)
@@ -213,7 +213,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		if len(packages) == 0 {
 			if len(args) == 1 {
-				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvAccent("Removed"), uvPackageRef(name, version))
+				fmt.Fprintf(&removeOut, "%s %s from explicit profile requests; files remain referenced by a package dependency.\n", uvSummaryLabel("Removed"), uvPackageRef(name, version))
 				// PERF-11: reuse the pre-op target settings and Bootstrap
 				// DB instead of reloading both. Print safety: this branch
 				// is the single-spec retained-by-dependency case; the
@@ -226,10 +226,10 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				// maps are not mutated by the remove commit (it clones
 				// before writing), so the snapshot is intact here.
 				if why, whyErr := app.InspectPackageReverseDependencies(targetProfile, db, name); whyErr == nil && len(why.DeclaredBy) > 0 {
-					fmt.Fprintf(&removeOut, "  %s %s\n", uvAccent("Declared by:"), strings.Join(why.DeclaredBy, ", "))
+					fmt.Fprintf(&removeOut, "%s %s\n", uvHeading("Declared by:"), formatPackageRefList(why.DeclaredBy))
 				}
 			} else {
-				fmt.Fprintf(&removeOut, "%s %s package requests; package files remain referenced by a package dependency.\n", uvAccent("Removed"), uvBold(fmt.Sprintf("%d", len(args))))
+				fmt.Fprintf(&removeOut, "%s %s package requests; package files remain referenced by a package dependency.\n", uvSummaryLabel("Removed"), uvBright(fmt.Sprintf("%d", len(args))))
 			}
 		} else if options.dryRun {
 			renderDryRunChangesTo(&removeOut, packages)

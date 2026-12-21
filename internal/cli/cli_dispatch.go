@@ -195,7 +195,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 				return reportError(ctx, err)
 			}
 			wouldRemove := app.CountPrunableGenerations(generations, current, keep)
-			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvAccent("Would prune"), wouldRemove, len(generations)-wouldRemove)
+			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvSummaryLabel("Would prune"), wouldRemove, len(generations)-wouldRemove)
 			if gc {
 				gcReport, err := app.CollectStoreGC(paths, db, true)
 				if err != nil {
@@ -214,14 +214,14 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			return reportError(ctx, err)
 		}
 		if gc {
-			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvAccent("Pruned"), removed, len(remaining))
+			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvSummaryLabel("Pruned"), removed, len(remaining))
 			gcReport, err := app.CollectStoreGC(paths, db, execOpts.DryRun)
 			if err != nil {
 				return reportError(ctx, err)
 			}
 			renderStoreGCReport(gcReport)
 		} else {
-			fmt.Printf("%s %d profile generations; %d remain with current retained. Run %s to reclaim unreferenced Store files.\n", uvAccent("Pruned"), removed, len(remaining), uvAccent("snowman store gc"))
+			fmt.Printf("%s %d profile generations; %d remain with current retained. Run %s to reclaim unreferenced Store files.\n", uvSummaryLabel("Pruned"), removed, len(remaining), uvBright("snowman store gc"))
 		}
 	case "profiles show":
 		selector := ""
@@ -271,7 +271,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		}
 		renderActionSuccess("Edited profile", arg, "")
 		if changed {
-			fmt.Printf("%s %s %s\n", uvDim("Profile"), uvBold(arg), uvDim("changed; run 'profiles update "+arg+"' to apply."))
+			fmt.Printf("%s %s %s\n", uvDim("Profile"), uvBright(arg), uvDim("changed; run 'profiles update "+arg+"' to apply."))
 		}
 	case "profiles generations":
 		if err := renderProfileGenerations(paths, arg); err != nil {
@@ -366,7 +366,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		}
 		execOpts.OnResolveStep = func(name, version string) {
 			if progress != nil {
-				progress.setResolving(name + "==" + version)
+				progress.setResolving(name + "#" + version)
 			}
 		}
 		execOpts.OnDownloadStart = func(items []app.DownloadProgressItem) {
@@ -469,18 +469,22 @@ func renderProfileGeneration(generation ProfileGeneration, current bool) {
 	if current {
 		marker = " (current)"
 	}
-	fmt.Printf("%s %s%s\n", uvAccent("Generation:"), uvBold(generation.ID), uvAccent(marker))
-	fmt.Printf("%s %s\n", uvDim("Created:"), generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST"))
-	fmt.Printf("%s\n", uvDim("Enabled:"))
+	// Canonical field lines: heading-color labels, bright values,
+	// column zero. Enabled entries are package refs (uvPackageRef
+	// for two-part name#version; qualified three-part refs verbatim
+	// bright via formatPackageRefList).
+	fmt.Printf("%s %s%s\n", uvHeading("Generation:"), uvBright(generation.ID), styleUsage(marker, colorUsageGray, uvColorsEnabled()))
+	fmt.Printf("%s %s\n", uvHeading("Created:"), uvBright(generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST")))
+	fmt.Println(uvHeading("Enabled:"))
 	if len(generation.Enabled) == 0 {
-		fmt.Printf("  %s\n", uvDim("(none)"))
+		fmt.Println(uvDim("(none)"))
 	}
 	for _, name := range generation.Enabled {
-		fmt.Printf("  %s\n", name)
+		fmt.Println(formatPackageRefList([]string{name}))
 	}
-	fmt.Printf("%s\n", uvDim("Closure:"))
+	fmt.Println(uvHeading("Closure:"))
 	printSortedGenerationMap(generation.Closure)
-	fmt.Printf("%s\n", uvDim("Frozen:"))
+	fmt.Println(uvHeading("Frozen:"))
 	printSortedGenerationMap(generation.Frozen)
 }
 
@@ -498,10 +502,10 @@ func diffChangeMarker(marker string) string {
 func renderProfileGenerationDiff(diff app.ProfileGenerationDiff) {
 	enabledDiff := len(diff.EnabledAdded) > 0 || len(diff.EnabledRemoved) > 0 || len(diff.EnabledChanged) > 0
 	if len(diff.Added) == 0 && len(diff.Removed) == 0 && len(diff.Changed) == 0 && !enabledDiff {
-		fmt.Printf("%s between generation %s and %s (%d unchanged).\n", uvDim("No differences"), diff.From, diff.To, diff.Unchanged)
+		fmt.Printf("%s between generation %s and %s (%d unchanged).\n", uvDim("No differences"), uvBright(diff.From), uvBright(diff.To), diff.Unchanged)
 		return
 	}
-	fmt.Printf("%s %s -> %s\n", uvDim("Generation diff:"), diff.From, diff.To)
+	fmt.Printf("%s %s -> %s\n", uvHeading("Generation diff:"), uvBright(diff.From), uvBright(diff.To))
 	for _, pkg := range diff.Added {
 		fmt.Println(uvPackageChange("Install", InstalledPackage{Name: pkg.Name, Version: pkg.Version}))
 	}
@@ -512,27 +516,29 @@ func renderProfileGenerationDiff(diff app.ProfileGenerationDiff) {
 		fmt.Printf(" %s %s -> %s\n", diffChangeMarker("~"), uvPackageRef(pkg.Name, pkg.OldVersion), uvPackageRef(pkg.Name, pkg.NewVersion))
 	}
 	if enabledDiff {
-		fmt.Printf("%s\n", uvDim("Enabled:"))
+		fmt.Println(uvHeading("Enabled:"))
+		// Enabled refs verbatim bright (qualified three-part refs
+		// stay intact; two-part refs via uvPackageRef).
 		for _, change := range diff.EnabledChanged {
-			fmt.Printf(" %s %s -> %s\n", diffChangeMarker("~"), change.Old, change.New)
+			fmt.Printf(" %s %s -> %s\n", diffChangeMarker("~"), formatPackageRefList([]string{change.Old}), formatPackageRefList([]string{change.New}))
 		}
 		for _, entry := range diff.EnabledAdded {
-			fmt.Printf(" %s %s\n", diffChangeMarker("+"), entry)
+			fmt.Printf(" %s %s\n", diffChangeMarker("+"), formatPackageRefList([]string{entry}))
 		}
 		for _, entry := range diff.EnabledRemoved {
-			fmt.Printf(" %s %s\n", diffChangeMarker("-"), entry)
+			fmt.Printf(" %s %s\n", diffChangeMarker("-"), formatPackageRefList([]string{entry}))
 		}
 	}
 	summary := fmt.Sprintf("%d added, %d removed, %d changed, %d unchanged", len(diff.Added), len(diff.Removed), len(diff.Changed), diff.Unchanged)
 	if enabledDiff {
 		summary += fmt.Sprintf("; enabled: %d added, %d removed, %d changed", len(diff.EnabledAdded), len(diff.EnabledRemoved), len(diff.EnabledChanged))
 	}
-	fmt.Printf("%s %s\n", uvDim("Summary:"), summary)
+	fmt.Printf("%s %s\n", uvHeading("Summary:"), uvBright(summary))
 }
 
 func printSortedGenerationMap(values map[string]string) {
 	if len(values) == 0 {
-		fmt.Printf("  %s\n", uvDim("(none)"))
+		fmt.Println(uvDim("(none)"))
 		return
 	}
 	names := make([]string, 0, len(values))
@@ -540,8 +546,10 @@ func printSortedGenerationMap(values map[string]string) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	colored := uvColorsEnabled()
 	for _, name := range names {
-		fmt.Printf("  %s -> %s\n", name, values[name])
+		// Column zero: bright name, gray " -> value".
+		fmt.Printf("%s -> %s\n", styleUsage(name, colorUsageBright, colored), styleUsage(values[name], colorUsageGray, colored))
 	}
 }
 
@@ -656,9 +664,9 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			if report.InstalledPath != "" {
 				ui.PrintReady()
 			} else if report.UpdateAvail {
-				fmt.Fprintf(os.Stdout, "update available: %s (run without --check to install)\n", report.Latest)
+				fmt.Fprintf(os.Stdout, "%s %s (run without --check to install)\n", uvHeading("update available:"), uvBright(report.Latest))
 			} else {
-				fmt.Fprintln(os.Stdout, "already up to date")
+				fmt.Fprintln(os.Stdout, uvDim("already up to date"))
 			}
 			return 0
 		}
