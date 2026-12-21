@@ -298,15 +298,22 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			return reportError(ctx, appError("too_many_args", strings.Join(options.positional[1:], " ")))
 		}
 		if len(options.positional) >= 1 {
+			if len(options.positional) == 1 && options.positional[0] == "all" {
+				fmt.Fprintln(os.Stdout, formatUsageFull(false))
+				return 0
+			}
 			// Per-command help (spec 02 §D): "env install --help" and
 			// shortcut forms ("install --help") render the command's own
-			// help; groups and unknown topics keep their group usage.
+			// help; known groups render their group usage.
 			if definition, ok := resolveHelpCommand(options.positional); ok {
 				fmt.Fprintln(os.Stdout, formatCommandHelp(definition, terminalColorsEnabled(os.Stdout)))
 				return 0
 			}
 			if len(options.positional) > 1 {
 				return reportError(ctx, appError("too_many_args", strings.Join(options.positional[1:], " ")))
+			}
+			if !isKnownCLIGroup(options.positional[0]) {
+				return reportError(ctx, appError("unknown_command", options.positional[0]))
 			}
 			fmt.Fprintln(os.Stdout, formatGroupUsage(options.positional[0], terminalColorsEnabled(os.Stdout)))
 		} else {
@@ -356,14 +363,21 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		}
 		if len(positional) == 1 {
 			renderUsage(os.Stdout)
+		} else if len(positional) == 2 && positional[1] == "all" {
+			fmt.Fprintln(os.Stdout, formatUsageFull(false))
 		} else if definition, ok := resolveHelpCommand(positional[1:]); ok {
 			// Per-command help (spec 02 §D): "help env install" and
 			// shortcut words ("help install") render the command help.
 			fmt.Fprintln(os.Stdout, formatCommandHelp(definition, terminalColorsEnabled(os.Stdout)))
-		} else if len(positional) == 2 {
+		} else if len(positional) == 2 && isKnownCLIGroup(positional[1]) {
 			fmt.Fprintln(os.Stdout, formatGroupUsage(positional[1], terminalColorsEnabled(os.Stdout)))
+		} else if len(positional) == 2 {
+			return reportError(ctx, appError("unknown_command", positional[1]))
 		} else {
-			return reportError(ctx, appError("too_many_args", strings.Join(positional[2:], " ")))
+			if isKnownCLIGroup(positional[1]) {
+				return reportError(ctx, appError("unknown_subcommand", positional[1]+": "+positional[2]))
+			}
+			return reportError(ctx, appError("unknown_command", positional[1]))
 		}
 		return 0
 	}
@@ -410,6 +424,49 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		}
 		return 0
 	}
+	if (len(positional) > 0 && positional[0] == "spkg-key") || (len(positional) >= 2 && positional[0] == "system" && positional[1] == "spkg-key") {
+		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
+			return code
+		}
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.noDeps || options.reinstall || options.force {
+			return reportError(ctx, appError("invalid_args", "spkg-key cannot be combined with operation flags"))
+		}
+		keyArgs := positional[1:]
+		if positional[0] == "system" {
+			keyArgs = positional[2:]
+		}
+		if len(keyArgs) > 0 {
+			return reportError(ctx, appError("too_many_args", strings.Join(keyArgs, " ")))
+		}
+		home, err := platform.FetchHome()
+		if err != nil {
+			return reportError(ctx, appError("io_error", err.Error()))
+		}
+		keyring, err := spkgKeyringPathForHome(home)
+		if err != nil {
+			return reportError(ctx, appError("invalid_config", err.Error()))
+		}
+		if options.debug {
+			paths := platform.PathsForHome(home)
+			logger, logPath, logErr := openDebugLog(paths.Root)
+			if logErr != nil {
+				reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
+			} else {
+				started := time.Now()
+				ctx = contextWithDebugLogger(ctx, logger)
+				logDebugEvent(ctx, "debug_started", "log", logPath)
+				logDebugEvent(ctx, "command_selected", "command", "system spkg-key")
+				defer func() {
+					logDebugEvent(ctx, "command_finished", "exit_code", exitCode, "duration", time.Since(started).Round(time.Millisecond))
+					logDebugEvent(ctx, "debug_stopped")
+					if closeErr := logger.close(); closeErr != nil {
+						reportWarning("Debug log could not be closed cleanly.")
+					}
+				}()
+			}
+		}
+		return runSpkgKeyCommand(ctx, keyring)
+	}
 	if len(positional) == 1 {
 		switch positional[0] {
 		case "env", "channel", "profiles", "store", "system":
@@ -432,6 +489,8 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		positional = append([]string{"system"}, positional...)
 	} else if len(positional) >= 1 && positional[0] == "shellenv" {
 		positional = append([]string{"env"}, positional...)
+	} else if len(positional) >= 1 && positional[0] == "spkg-key" {
+		positional = append([]string{"system"}, positional...)
 	} else if action, isShortcut := topLevelEnvShortcuts[positional[0]]; isShortcut {
 		// Top-level show/rdepends map to the canonical env info/env why
 		// actions (never the env show/rdepends duplicates below).
@@ -644,6 +703,9 @@ func isKnownCLIGroup(group string) bool {
 func resolveHelpCommand(tokens []string) (cliCommandDefinition, bool) {
 	switch len(tokens) {
 	case 1:
+		if tokens[0] == "spkg-key" {
+			return cliDefinition("system spkg-key")
+		}
 		action, isShortcut := topLevelEnvShortcuts[tokens[0]]
 		if !isShortcut {
 			return cliCommandDefinition{}, false

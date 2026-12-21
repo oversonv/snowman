@@ -134,8 +134,8 @@ func TestFreezeStoreOnlyArtifact(t *testing.T) {
 }
 
 // Store-wide env update: two profiles on v1 plus a distinct
-// store-only v1 artifact all move to v2; old artifact dirs are
-// physically gone. Dry-run writes nothing.
+// store-only v1 artifact all move to v2; prior generations keep old
+// artifacts available for rollback. Dry-run writes nothing.
 func TestEnvUpdateStoreWideAcrossProfilesAndStoreOnly(t *testing.T) {
 	mainArtifacts := map[string][]byte{
 		"v1": makeTestPackage(t, "demo", "1.0.0", nil, []byte("#!/bin/sh\necho v1\n")),
@@ -272,13 +272,17 @@ func TestEnvUpdateStoreWideAcrossProfilesAndStoreOnly(t *testing.T) {
 			t.Fatalf("profile %s Enabled not moved to main#demo#2.0.0: %#v", profile, named.Enabled)
 		}
 	}
-	for _, oldDir := range []string{mainV1Dir, altV1Dir} {
-		if _, err := os.Stat(filepath.Join(paths.Store, oldDir)); !os.IsNotExist(err) {
-			t.Fatalf("old artifact dir %q must be physically gone, stat err=%v", oldDir, err)
-		}
-		if _, ok := db.Artifacts[oldDir]; ok {
-			t.Fatalf("old artifact record %q must be gone", oldDir)
-		}
+	if _, err := os.Stat(filepath.Join(paths.Store, mainV1Dir)); err != nil {
+		t.Fatalf("main v1 artifact must survive while referenced by profile history: %v", err)
+	}
+	if _, ok := db.Artifacts[mainV1Dir]; !ok {
+		t.Fatal("main v1 artifact record must survive while referenced by profile history")
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, altV1Dir)); !os.IsNotExist(err) {
+		t.Fatalf("artifact with no remaining profile history should be removed, stat err=%v", err)
+	}
+	if _, ok := db.Artifacts[altV1Dir]; ok {
+		t.Fatal("artifact with no remaining profile history should have no store record")
 	}
 }
 

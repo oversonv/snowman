@@ -51,6 +51,7 @@ const (
 	CodeChannelNotFound            = "channel_not_found"
 	CodeChannelAlreadyExists       = "channel_already_exists"
 	CodeProfileNotFound            = "profile_not_found"
+	CodeGenerationNotFound         = "generation_not_found"
 	CodeProfileExists              = "profile_exists"
 	CodePackageNotInstalled        = "package_not_installed"
 	CodePackageNotFound            = "package_not_found"
@@ -103,6 +104,7 @@ var errorMessages = map[string]string{
 	CodeChannelNotFound:            "Channel was not found in channels.json.",
 	CodeChannelAlreadyExists:       "Channel with this name already exists.",
 	CodeProfileNotFound:            "Profile was not found.",
+	CodeGenerationNotFound:         "Profile generation was not found.",
 	CodeProfileExists:              "A profile with this name already exists.",
 	CodePackageNotInstalled:        "Matching package in store was not found.",
 	CodePackageNotFound:            "Package was not found in repository.",
@@ -144,6 +146,7 @@ var usageErrorCodes = map[string]bool{
 	CodeUnknownFlag:             true,
 	CodeUnknownCommand:          true,
 	CodeUnknownSubcommand:       true,
+	CodeGenerationNotFound:      true,
 	CodeUnsupportedOutput:       true,
 	CodeUnsupportedOption:       true,
 	CodeInvalidEnvInstallFormat: true,

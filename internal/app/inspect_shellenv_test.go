@@ -57,6 +57,13 @@ func renderShellenv(t *testing.T, paths platform.AppPaths, settings domain.Setti
 func TestShellEnvironmentIdempotentGuards(t *testing.T) {
 	paths, settings, db, manDir := shellenvFixture(t)
 	_ = manDir
+	cleanPaths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		out := renderShellenv(t, cleanPaths, domain.Settings{ProfileName: "default.toml"}, store.EmptyDatabase(), shell)
+		if !strings.Contains(out, cleanPaths.Bin) {
+			t.Errorf("%s shellenv omitted managed bin path: %q", shell, out)
+		}
+	}
 
 	bash := renderShellenv(t, paths, settings, db, "bash")
 	for _, want := range []string{
@@ -66,6 +73,7 @@ func TestShellEnvironmentIdempotentGuards(t *testing.T) {
 		if !strings.Contains(bash, want) {
 			t.Fatalf("bash shellenv missing guard %q:\n%s", want, bash)
 		}
+
 	}
 	if strings.Contains(bash, ":${MANPATH-};") || strings.Contains(bash, "compinit") || strings.Contains(bash, "fpath") {
 		t.Fatalf("bash shellenv retains unguarded/trailing-colon or zsh-only lines:\n%s", bash)

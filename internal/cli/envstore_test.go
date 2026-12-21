@@ -12,10 +12,9 @@ import (
 	"github.com/oversonv/snowman/internal/store"
 )
 
-// env remove is store-wide: after installing via the test repository
-// and removing with #latest, the store-wide env list is empty and the
-// physical artifact directory is gone.
-func TestEnvRemoveLatestPhysicallyDeletesFromStore(t *testing.T) {
+// env remove is store-wide, but retained generations keep their
+// artifacts available for rollback.
+func TestEnvRemoveLatestRetainsHistoryArtifacts(t *testing.T) {
 	artifact := makeTestPackage(t, "demo", "1.0.0", nil, []byte("#!/bin/sh\necho demo\n"))
 	server := newTestRepository(t, map[string][]byte{"demo": artifact})
 	defer server.Close()
@@ -44,8 +43,8 @@ func TestEnvRemoveLatestPhysicallyDeletesFromStore(t *testing.T) {
 	if code := runCLI(context.Background(), []string{"env", "remove", "demo#latest"}); code != 0 {
 		t.Fatalf("env remove demo#latest exit %d", code)
 	}
-	if _, err := os.Stat(filepath.Join(paths.Store, dir)); !os.IsNotExist(err) {
-		t.Fatalf("store dir must be physically gone after env remove, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
+		t.Fatalf("history-referenced store dir must survive env remove: %v", err)
 	}
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
 		return runCLI(context.Background(), []string{"env", "list"})
@@ -53,14 +52,14 @@ func TestEnvRemoveLatestPhysicallyDeletesFromStore(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("env list exit %d", code)
 	}
-	if strings.Contains(stdout, "demo") {
-		t.Fatalf("store-wide env list must not mention removed package, got %q", stdout)
+	if !strings.Contains(stdout, "demo#1.0.0") {
+		t.Fatalf("store-wide env list must retain the history-referenced artifact, got %q", stdout)
 	}
 	reloaded, err := store.LoadDatabase(paths.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reloaded.Artifacts[dir]; ok {
-		t.Fatal("artifact record must be gone after env remove")
+	if _, ok := reloaded.Artifacts[dir]; !ok {
+		t.Fatal("history-referenced artifact record must survive env remove")
 	}
 }

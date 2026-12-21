@@ -11,6 +11,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
 	gversion "github.com/oversonv/snowman/internal/version"
 )
@@ -208,18 +209,12 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 
 // deleteUnreferencedRemovedArtifacts physically deletes the store
 // artifacts of packages removed from a profile when no current profile
-// closure (or legacy Packages record) still references them.
+// closure, retained generation, or legacy Packages record still references them.
 //
-// The reference set is the union of the post-commit database's
-// ProfileClosures values plus db.Packages[].Dir legacy references —
-// EXCLUDING Dirs of the targets being removed: a legacy-origin DB
-// keeps each package's own Packages record (load copies Packages into
-// Artifacts but never clears Packages), so counting target Dirs would
-// let a package pin itself and physical deletion would never happen.
-// Other (non-target) packages' legacy Dirs still pin. Generations
-// deliberately do NOT pin: a rollback to a generation that references
-// a deleted artifact surfaces the normal missing-artifact closure
-// error/repair path instead of silently retaining the artifact.
+// Current closure references, retained generation manifests, and
+// non-target db.Packages[].Dir legacy references pin artifacts.
+// Target packages' own legacy records do not pin themselves: a
+// legacy-origin DB keeps those records after loading.
 //
 // Ordering: unsafe-Dir/lstat validation for every deletable target
 // happens before any mutation, then records are pruned and saved
@@ -229,7 +224,8 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 //
 // commitPackagePlan may already have deleted some of these artifacts
 // (when no retained generation referenced them either); this pass is
-// idempotent for those and additionally removes generation-pinned ones.
+// idempotent for those and cleans up remaining unreferenced targets after
+// the store-wide commit sequence.
 func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domain.InstalledPackage) error {
 	if len(removed) == 0 {
 		return nil
@@ -269,6 +265,7 @@ func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domai
 	}
 	var deletable []deletion
 	seenDirs := map[string]bool{}
+	var generationReferenced map[string]bool
 	for _, installed := range targets {
 		dir := installed.Dir
 		if seenDirs[dir] {
@@ -280,6 +277,15 @@ func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domai
 		}
 		if filepath.Base(dir) != dir {
 			return apperrors.New("io_error", fmt.Sprintf("refusing to physically remove package %s with unsafe store dir %q", gversion.FormatPackageVersion(installed.Name, installed.Version), dir))
+		}
+		if generationReferenced == nil {
+			generationReferenced, err = profilefiles.ReferencedArtifactIDs(paths.Profiles)
+			if err != nil {
+				return err
+			}
+		}
+		if generationReferenced[dir] {
+			continue
 		}
 		if _, statErr := os.Lstat(filepath.Join(paths.Store, dir)); statErr != nil && !os.IsNotExist(statErr) {
 			return apperrors.Wrap("io_error", fmt.Sprintf("inspect store artifact for package %s", gversion.FormatPackageVersion(installed.Name, installed.Version)), statErr)

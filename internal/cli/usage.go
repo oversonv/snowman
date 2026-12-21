@@ -144,6 +144,7 @@ func formatUsageMode(colored bool, full bool) string {
 			{name: "doctor"},
 			{name: "clean"},
 			{name: "self-update", args: "[--check]"},
+			{name: "spkg-key"},
 			{name: "shellenv", args: "<bash|zsh|fish>"},
 			{name: "completion", args: "<bash|zsh|fish>"},
 		}
@@ -158,7 +159,7 @@ func formatUsageMode(colored bool, full bool) string {
 			{name: "channel", args: "<command>", desc: "install, remove, list, fetch"},
 			{name: "profiles", args: "<command>", desc: "list, install, use, show, generations, rollback, update, diff"},
 			{name: "store", args: "<command>", desc: "gc"},
-			{name: "system", args: "<command>", desc: "doctor, clean, self-update"},
+			{name: "system", args: "<command>", desc: "doctor, clean, self-update, spkg-key"},
 			{name: "help", args: "[topic]", desc: "show help for a group or command ('help all' lists every command)"},
 			{name: "version", desc: "show version"},
 			{name: "shellenv", args: "<bash|zsh|fish>", desc: "print shell environment setup"},
@@ -239,7 +240,7 @@ var groupDescriptions = map[string]string{
 	"channel":  "Manage channel sources",
 	"profiles": "Manage environment profiles",
 	"store":    "Inspect and maintain the local package store",
-	"system":   "System diagnostics and cleanup",
+	"system":   "System diagnostics, cleanup, and keyring repair",
 }
 
 func formatGroupUsage(topic string, colored bool) string {

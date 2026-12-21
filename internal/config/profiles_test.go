@@ -40,12 +40,12 @@ func TestResolveGenerationSelector(t *testing.T) {
 		{name: "empty unknown mode", current: "gen2", selector: "", mode: GenerationSelectorEmptyMode(99), wantCode: "invalid_config", wantDetail: "unknown generation selector mode"},
 		{name: "numeric first", current: "gen3", selector: "1", mode: GenerationSelectorCurrent, wantID: "gen1"},
 		{name: "numeric last previous mode", current: "gen3", selector: "3", mode: GenerationSelectorPrevious, wantID: "gen3"},
-		{name: "numeric out of range", current: "gen3", selector: "99", mode: GenerationSelectorCurrent, wantCode: "profile_not_found", wantDetail: "generation 99"},
-		{name: "numeric zero falls through to id", current: "gen3", selector: "0", mode: GenerationSelectorCurrent, wantCode: "profile_not_found", wantDetail: "generation 0"},
-		{name: "numeric leading zero falls through to id", current: "gen3", selector: "01", mode: GenerationSelectorPrevious, wantCode: "profile_not_found", wantDetail: "generation 01"},
-		{name: "numeric signed falls through to id", current: "gen3", selector: "+1", mode: GenerationSelectorCurrent, wantCode: "profile_not_found", wantDetail: "generation +1"},
+		{name: "numeric out of range", current: "gen3", selector: "99", mode: GenerationSelectorCurrent, wantCode: "generation_not_found", wantDetail: "99"},
+		{name: "numeric zero falls through to id", current: "gen3", selector: "0", mode: GenerationSelectorCurrent, wantCode: "generation_not_found", wantDetail: "0"},
+		{name: "numeric leading zero falls through to id", current: "gen3", selector: "01", mode: GenerationSelectorPrevious, wantCode: "generation_not_found", wantDetail: "01"},
+		{name: "numeric signed falls through to id", current: "gen3", selector: "+1", mode: GenerationSelectorCurrent, wantCode: "generation_not_found", wantDetail: "+1"},
 		{name: "exact id", current: "gen3", selector: "gen2", mode: GenerationSelectorPrevious, wantID: "gen2"},
-		{name: "unknown id", current: "gen3", selector: "nope", mode: GenerationSelectorCurrent, wantCode: "profile_not_found", wantDetail: "generation nope"},
+		{name: "unknown id", current: "gen3", selector: "nope", mode: GenerationSelectorCurrent, wantCode: "generation_not_found", wantDetail: "nope"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

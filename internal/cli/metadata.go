@@ -43,7 +43,7 @@ func renderVersion(writer io.Writer) error {
 	if !colored {
 		_, err = fmt.Fprintf(
 			writer,
-			"name: %s\nversion: %s\nstatus: %s\ndata: %s\n",
+			"name: %s\nversion: %s\nstatus: %s\ndate: %s\n",
 			metadata.Name,
 			metadata.Version,
 			metadata.Status,
@@ -57,7 +57,7 @@ func renderVersion(writer io.Writer) error {
 		styleUsage("name:", colorUsageHeading, colored), styleUsage(metadata.Name, colorUsageBright, colored),
 		styleUsage("version:", colorUsageHeading, colored), styleUsage(metadata.Version, colorUsageBright, colored),
 		styleUsage("status:", colorUsageHeading, colored), styleUsage(metadata.Status, colorUsageBright, colored),
-		styleUsage("data:", colorUsageHeading, colored), styleUsage(metadata.Data, colorUsageBright, colored),
+		styleUsage("date:", colorUsageHeading, colored), styleUsage(metadata.Data, colorUsageBright, colored),
 	)
 	return err
 }

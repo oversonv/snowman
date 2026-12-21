@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -347,6 +348,26 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)
+		}
+		if profile != "" {
+			filename, profileErr := config.ProfileFilename(profile)
+			if profileErr != nil {
+				return reportError(cliCtx, profileErr)
+			}
+			profilePath, profileErr := config.ProfilePath(paths, filename)
+			if profileErr != nil {
+				return reportError(cliCtx, profileErr)
+			}
+			if _, statErr := os.Lstat(profilePath); os.IsNotExist(statErr) {
+				generationsDir := filepath.Join(paths.Profiles, strings.TrimSuffix(filename, ".toml"))
+				if _, dirErr := os.Stat(generationsDir); os.IsNotExist(dirErr) {
+					return reportError(cliCtx, appError("profile_not_found", profile))
+				} else if dirErr != nil {
+					return reportError(cliCtx, appError("io_error", dirErr.Error()))
+				}
+			} else if statErr != nil {
+				return reportError(cliCtx, appError("io_error", statErr.Error()))
+			}
 		}
 		if options.jsonOutput {
 			pkgs := app.AllInstalledPackages(db)

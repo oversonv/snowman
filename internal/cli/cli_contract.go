@@ -123,6 +123,7 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "system doctor", Group: "system", Action: "doctor", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "system clean", Group: "system", Action: "clean", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true},
 	{Name: "system self-update", Group: "system", Action: "self-update", Args: "[--check]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, JSON: true, Check: true},
+	{Name: "system spkg-key", Group: "system", Action: "spkg-key", MinArgs: 0, MaxArgs: 0, Mutating: true, Quiet: true, Example: "snowman spkg-key"},
 }
 
 var (
@@ -212,7 +213,7 @@ func cliCompletionActions(group string) []string {
 }
 
 func cliTopLevelCompletionWords() []string {
-	words := []string{"help", "version", "doctor", "clean", "self-update", "completion", "shellenv", "env", "channel", "profiles", "store", "system"}
+	words := []string{"help", "version", "doctor", "clean", "self-update", "spkg-key", "completion", "shellenv", "env", "channel", "profiles", "store", "system"}
 	for _, alias := range cliAliasDefinitions {
 		words = append(words, alias.Words...)
 	}

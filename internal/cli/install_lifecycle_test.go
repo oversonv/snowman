@@ -230,6 +230,55 @@ func TestInstallingNewVersionKeepsOldArtifactAndEnvUpdateAllTargetsEnabledRoot(t
 	}
 }
 
+func TestEnvUpdateRetainsPreviousArtifactForRollback(t *testing.T) {
+	artifacts := map[string][]byte{
+		"python-old": makeTestPackage(t, "python", "3.14.0", nil, []byte("#!/bin/sh\necho python 3.14\n")),
+		"python-new": makeTestPackage(t, "python", "3.15.2", nil, []byte("#!/bin/sh\necho python 3.15\n")),
+	}
+	server := newTestRepository(t, artifacts)
+	defer server.Close()
+	paths := sandboxPaths(t)
+	if err := config.SaveSettings(paths.Settings, Settings{
+		Channels: []Channel{{Name: "fixture", URL: server.URL}},
+		Enabled:  []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnvInstallManyForProfileWithProgressWithOptions(paths, []string{"fixture#python#3.14.0"}, "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("install old Python: %v", err)
+	}
+	oldSettings, err := config.LoadSettings(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDir := loadDB(t, paths).ProfileClosures[oldSettings.ProfileName]["python"]
+	if oldDir == "" {
+		t.Fatal("old Python artifact is missing from initial profile closure")
+	}
+
+	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(paths, "fixture#python#latest", "", app.ExecutionOptions{}, nil, nil); err != nil {
+		t.Fatalf("update Python: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, oldDir)); err != nil {
+		t.Fatalf("update deleted artifact still referenced by rollback generation: %v", err)
+	}
+	db := loadDB(t, paths)
+	if _, ok := db.Artifacts[oldDir]; !ok {
+		t.Fatal("update deleted database record still referenced by rollback generation")
+	}
+
+	if err := app.RollbackProfileWithPlan(paths, "default", oldSettings.GenerationID, nil); err != nil {
+		t.Fatalf("rollback to pre-update generation: %v", err)
+	}
+	rolledBack := loadDB(t, paths)
+	if got := rolledBack.ProfileClosures[oldSettings.ProfileName]["python"]; got != oldDir {
+		t.Fatalf("rollback closure = %q, want pre-update artifact %q", got, oldDir)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Store, oldDir)); err != nil {
+		t.Fatalf("rollback artifact is unavailable after update: %v", err)
+	}
+}
+
 func TestEnvInstallRemoveAndReinstallUpdatesEnabledAndCommandLinks(t *testing.T) {
 	artifact := makeTestPackage(t, "neofetch", "1.0.0", nil, []byte("#!/bin/sh\nprintf 'neofetch fixture\\n'\n"))
 	server := newTestRepository(t, map[string][]byte{"neofetch": artifact})

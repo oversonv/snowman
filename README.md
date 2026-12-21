@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-1.8.5-7c3aed?style=for-the-badge" alt="Snowman 1.8.5">
+  <img src="https://img.shields.io/badge/Snowman-1.9.0-7c3aed?style=for-the-badge" alt="Snowman 1.9.0">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v1.8.4">Release v1.8.4</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v1.9.0">Release v1.9.0</a>
 </p>
 
 ---
@@ -23,7 +23,7 @@
 
 ### Install
 
-The `v1.8.4` release provides:
+The `v1.9.0` release provides:
 
 | Binary | Platform |
 |---|---|
@@ -111,6 +111,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `system doctor` / `doctor` | Health check |
 | `system clean` / `clean` | Garbage-collect store, caches, staging |
 | `system self-update [--check]` / `self-update` | Install the latest release |
+| `spkg-key` | Check and restore the Snowpkg repository keyring |
 | `store gc` | Remove unreferenced store artifacts and caches |
 | `help [group]`, `version` | Help and version |
 | `completion <bash\|zsh\|fish>` | Shell completions |
@@ -151,7 +152,7 @@ snowman profiles rollback work 2
 
 ### Установка
 
-В релизе `v1.8.4` доступны бинарники:
+В релизе `v1.9.0` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
@@ -239,6 +240,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 | `system doctor` / `doctor` | Проверка здоровья |
 | `system clean` / `clean` | Чистка store, кэшей и staging |
 | `system self-update [--check]` / `self-update` | Поставить последнюю версию |
+| `spkg-key` | Проверить и восстановить ключ канала Snowpkg |
 | `store gc` | Удалить неиспользуемые артефакты и кэши |
 | `help [group]`, `version` | Справка и версия |
 | `completion <bash\|zsh\|fish>` | Автодополнение shell |

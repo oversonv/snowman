@@ -259,7 +259,8 @@ type envUpdateJob struct {
 // references move when the new version satisfies dependents), replaces
 // store-only artifacts, skips frozen packages with an explicit report,
 // and finally physically deletes replaced artifacts that no current
-// closure references (deleteUnreferencedRemovedArtifacts).
+// closure, retained generation, or legacy record references
+// (deleteUnreferencedRemovedArtifacts).
 //
 // Commit route (ATOMIC-P4): planning, resolution AND downloads for
 // all profiles happen first against the original snapshot (so the
@@ -791,8 +792,9 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 		}
 		currentDB = reloaded
 	}
-	// Physical pass: replaced artifacts no current closure references
-	// are deleted through the single L1 mechanism.
+	// Physical pass: replaced artifacts unreferenced by current closures,
+	// retained generations, and legacy records are deleted through the
+	// single L1 mechanism.
 	if len(deletionCandidates) > 0 {
 		if err := deleteUnreferencedRemovedArtifacts(paths, deletionCandidates); err != nil {
 			return err

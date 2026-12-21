@@ -40,6 +40,9 @@ func writeEnvStoreDir(t *testing.T, paths platform.AppPaths, pkg domain.Installe
 
 func TestDeleteUnreferencedRemovedArtifactsKeepsOtherProfileReference(t *testing.T) {
 	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	if err := os.MkdirAll(paths.Profiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	shared := envStorePkg("shared", "1.0.0", "a")
 	writeEnvStoreDir(t, paths, shared)
 	db := store.EmptyDatabase()
@@ -65,6 +68,9 @@ func TestDeleteUnreferencedRemovedArtifactsKeepsOtherProfileReference(t *testing
 
 func TestDeleteUnreferencedRemovedArtifactsDeletesUnreferenced(t *testing.T) {
 	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	if err := os.MkdirAll(paths.Profiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	shared := envStorePkg("shared", "1.0.0", "a")
 	writeEnvStoreDir(t, paths, shared)
 	db := store.EmptyDatabase()
@@ -101,6 +107,9 @@ func TestDeleteUnreferencedRemovedArtifactsDeletesUnreferenced(t *testing.T) {
 // record still pins its Dir.
 func TestDeleteUnreferencedRemovedArtifactsLegacyPackagesSelfPin(t *testing.T) {
 	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	if err := os.MkdirAll(paths.Profiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	shared := envStorePkg("shared", "1.0.0", "a")
 	other := envStorePkg("other", "1.0.0", "d")
 	writeEnvStoreDir(t, paths, shared)
@@ -156,6 +165,9 @@ func TestDeleteUnreferencedRemovedArtifactsLegacyPackagesSelfPin(t *testing.T) {
 
 func TestDeleteUnreferencedRemovedArtifactsRefusesUnsafeDir(t *testing.T) {
 	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	if err := os.MkdirAll(paths.Profiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.SaveDatabase(paths.Database, store.EmptyDatabase()); err != nil {
 		t.Fatal(err)
 	}

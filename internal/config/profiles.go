@@ -140,7 +140,7 @@ func ResolveGenerationSelector(generations []domain.ProfileGeneration, current, 
 	}
 	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector {
 		if number > len(generations) {
-			return domain.ProfileGeneration{}, apperrors.New("profile_not_found", "generation "+selector)
+			return domain.ProfileGeneration{}, apperrors.New("generation_not_found", selector)
 		}
 		return generations[number-1], nil
 	}
@@ -149,5 +149,5 @@ func ResolveGenerationSelector(generations []domain.ProfileGeneration, current, 
 			return generation, nil
 		}
 	}
-	return domain.ProfileGeneration{}, apperrors.New("profile_not_found", "generation "+selector)
+	return domain.ProfileGeneration{}, apperrors.New("generation_not_found", selector)
 }

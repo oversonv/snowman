@@ -160,12 +160,12 @@ func TestContractFlagPlacement(t *testing.T) {
 		"profiles use", "profiles switch", "profiles generations", "profiles show",
 		"profiles rollback", "profiles prune", "profiles update", "profiles diff",
 		"profiles clone", "profiles edit",
-		"store gc", "system clean", "system self-update",
+		"store gc", "system clean", "system self-update", "system spkg-key",
 	} {
 		wantQuiet[name] = true
 	}
-	if len(cliCommandDefinitions) != 39 {
-		t.Fatalf("command catalog = %d definitions, want 39", len(cliCommandDefinitions))
+	if len(cliCommandDefinitions) != 40 {
+		t.Fatalf("command catalog = %d definitions, want 40", len(cliCommandDefinitions))
 	}
 	for _, definition := range cliCommandDefinitions {
 		name := definition.Name
@@ -200,13 +200,13 @@ func TestContractFlagPlacement(t *testing.T) {
 	}
 }
 
-// TestPerCommandHelp covers spec §D: every one of the 39 definitions
+// TestPerCommandHelp covers spec §D: every one of the 40 definitions
 // renders command help, and the help entry points route to it.
 func TestPerCommandHelp(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 
-	if len(cliCommandDefinitions) != 39 {
-		t.Fatalf("command catalog = %d definitions, want 39", len(cliCommandDefinitions))
+	if len(cliCommandDefinitions) != 40 {
+		t.Fatalf("command catalog = %d definitions, want 40", len(cliCommandDefinitions))
 	}
 	for _, definition := range cliCommandDefinitions {
 		help := formatCommandHelp(definition, false)
@@ -296,18 +296,24 @@ func TestPerCommandHelp(t *testing.T) {
 		})
 	}
 
-	// Group help, unknown topics, and bare --help keep their existing shapes.
+	// Group help and bare --help keep their existing shapes.
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
 		return runCLI(context.Background(), []string{"help", "profiles"})
 	})
 	if code != 0 || !strings.Contains(stdout, "profiles rollback") || !strings.Contains(stdout, "Usage: snowman profiles <action> [argument]") {
 		t.Fatalf("help profiles = (%d, %q), want group usage", code, stdout)
 	}
-	code, stdout = captureOutputFile(t, &os.Stdout, func() int {
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"help", "bogus"})
 	})
-	if code != 0 || !strings.Contains(stdout, "Environment and channel package manager.") {
-		t.Fatalf("help bogus = (%d, %q), want global usage fallback", code, stdout)
+	if code != 2 || !strings.Contains(stderr, "Unknown command. (bogus)") {
+		t.Fatalf("help bogus = (%d, %q), want unknown-topic error", code, stderr)
+	}
+	code, stderr = captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"--help", "bogus"})
+	})
+	if code != 2 || !strings.Contains(stderr, "Unknown command. (bogus)") {
+		t.Fatalf("--help bogus = (%d, %q), want unknown-topic error", code, stderr)
 	}
 	code, stdout = captureOutputFile(t, &os.Stdout, func() int {
 		return runCLI(context.Background(), []string{"help"})
@@ -321,12 +327,12 @@ func TestPerCommandHelp(t *testing.T) {
 	if code != 0 || stdout != formatUsage(false)+"\n" {
 		t.Fatalf("bare --help changed: code=%d", code)
 	}
-	// Unknown two-token topic keeps the pre-existing too_many_args error.
-	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+	// Unknown grouped topics are reported as unknown subcommands.
+	code, stderr = captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"help", "env", "bogus"})
 	})
-	if code != 2 || !strings.Contains(stderr, "Too many CLI arguments") {
-		t.Fatalf("help env bogus = (%d, %q), want existing too_many_args", code, stderr)
+	if code != 2 || !strings.Contains(stderr, "Unknown subcommand. (env: bogus)") {
+		t.Fatalf("help env bogus = (%d, %q), want unknown-subcommand error", code, stderr)
 	}
 }
 

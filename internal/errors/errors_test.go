@@ -163,6 +163,7 @@ func TestIsUsageCodeExhaustive(t *testing.T) {
 		"unsupported_option", "invalid_env_install_format",
 		"invalid_env_update_format", "invalid_env_remove_format",
 		"invalid_package_spec", "invalid_package_name", "invalid_version",
+		"generation_not_found",
 	}
 	if len(usageErrorCodes) != len(wantUsage) {
 		t.Fatalf("usage set size = %d (%v), want %d codes", len(usageErrorCodes), usageErrorCodes, len(wantUsage))

@@ -21,9 +21,18 @@ func TestProfileLifecycleUseDefaultRemoveAndPrune(t *testing.T) {
 	if _, err := config.LoadSettings(paths); err != nil {
 		t.Fatalf("initialize profile configuration: %v", err)
 	}
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"profiles", "rollback", "default", "999"})
+	})
+	if code != 2 || !strings.Contains(stderr, "Profile generation was not found.") ||
+		strings.Contains(stderr, "Profile was not found.") {
+		t.Fatalf("rollback unknown generation = (%d, %q), want generation-specific error", code, stderr)
+	}
+
 	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatalf("create work profile: %v", err)
 	}
+
 	if err := config.SetDefaultProfile(paths, "work"); err != nil {
 		t.Fatalf("set work as default: %v", err)
 	}
@@ -467,13 +476,10 @@ func TestEnvRemoveKeepsStoreArtifactReferencedByAnotherProfile(t *testing.T) {
 	if err := app.EnvRemoveManyForProfileWithProgressWithOptions(paths, []string{"shared#1.0.0"}, "work", app.ExecutionOptions{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// env remove is store-wide: once no current profile closure
-	// references the artifact it is physically deleted, even though
-	// retained generations still mention it (generations do not pin;
-	// rollback to such a generation surfaces the normal
-	// missing-artifact repair path).
-	if _, err := os.Stat(filepath.Join(paths.Store, dir)); !os.IsNotExist(err) {
-		t.Fatalf("Store artifact must be physically removed once no current closure references it, stat err=%v", err)
+	// Retained generations pin artifacts after their current closures
+	// stop referencing them; pruning history makes them collectible.
+	if _, err := os.Stat(filepath.Join(paths.Store, dir)); err != nil {
+		t.Fatalf("Store artifact must survive while retained generations reference it: %v", err)
 	}
 	for _, profile := range []string{"default", "work"} {
 		if _, err := app.PruneProfileGenerations(paths, profile, 1); err != nil {

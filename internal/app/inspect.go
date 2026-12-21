@@ -365,6 +365,13 @@ func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings doma
 	}
 	manPaths, bashPaths, zshPaths, fishPaths := sortedPathKeys(manDirs), sortedPathKeys(bashDirs), sortedPathKeys(zshDirs), sortedPathKeys(fishDirs)
 	var out strings.Builder
+	if paths.Bin != "" {
+		if shell == "fish" {
+			fmt.Fprintf(&out, "if not contains -- %s $PATH; set -gx PATH %s $PATH; end\n", fishQuote(paths.Bin), fishQuote(paths.Bin))
+		} else {
+			fmt.Fprintf(&out, "_snowman_path_dir=%s; case \":${PATH-}:\" in *\":${_snowman_path_dir}:\") ;; *) export PATH=\"${_snowman_path_dir}${PATH:+:$PATH}\" ;; esac; unset _snowman_path_dir;\n", shellQuote(paths.Bin))
+		}
+	}
 	if shell == "fish" {
 		if goos == "android" {
 			// INT-02: preload termux-exec when present so Debian

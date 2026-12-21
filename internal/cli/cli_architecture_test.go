@@ -172,6 +172,7 @@ func TestProfileFlagSelectsReadOnlyTarget(t *testing.T) {
 	if err := app.InstallProfile(paths, "work"); err != nil {
 		t.Fatal(err)
 	}
+
 	before := snapshotTestTree(t, paths.Root)
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
 		return runCLI(context.Background(), []string{"--profile", "work", "--json", "env", "list"})
@@ -179,9 +180,16 @@ func TestProfileFlagSelectsReadOnlyTarget(t *testing.T) {
 	if code != 0 || strings.TrimSpace(stdout) != "[]" {
 		t.Fatalf("--profile work env list failed: code=%d stdout=%q", code, stdout)
 	}
+
 	after := snapshotTestTree(t, paths.Root)
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("read-only --profile command changed state:\nbefore=%v\nafter=%v", before, after)
+	}
+	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
+		return runCLI(context.Background(), []string{"--profile", "ghost", "env", "list"})
+	})
+	if code != 1 || !strings.Contains(stderr, "Profile was not found.") {
+		t.Fatalf("--profile ghost env list = (%d, %q), want profile-not-found error", code, stderr)
 	}
 }
 
