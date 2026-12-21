@@ -373,24 +373,24 @@ func renderPackageListing(lines []string) {
 }
 
 func renderChannelFetch(entry Channel, status ChannelStatus) {
-	finalURL := status.FinalURL
-	if finalURL == "" {
-		finalURL = entry.URL
-	}
-	// Canonical info.py-style field lines: heading-color label+colon,
-	// single space, bright-white value, column zero. The numeric
-	// status code uses the B/W ladder (97/37/2), never green/red.
+	colored := uvColorsEnabled()
 	field := func(label, value string) {
-		fmt.Printf("%s %s\n", uvHeading(label+":"), uvBright(value))
+		if value != "" {
+			fmt.Printf("  %s %s\n", styleUsage(label+":", colorUsageHeading, colored), styleUsage(value, colorUsageBright, colored))
+		}
 	}
-	field("Channel", entry.Name)
+	fmt.Println(styleUsage("Channel: "+entry.Name, colorUsageHeading, colored))
 	field("URL", entry.URL)
-	fmt.Printf("%s %s %s\n", uvHeading("Status:"), statusCodeStyle(fmt.Sprintf("%d", status.Status), status.Status), uvBright(status.Reason))
+	if status.Status != 0 || status.Reason != "" {
+		field("Status", strings.TrimSpace(fmt.Sprintf("%d %s", status.Status, status.Reason)))
+	}
 	field("Type", status.ContentType)
-	field("Packages", fmt.Sprintf("%d", status.PackageCount))
-	field("Fetched in", formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond))
-	if finalURL != entry.URL {
-		field("Final URL", finalURL)
+	if status.Status != 0 || status.Reason != "" {
+		field("Packages", fmt.Sprintf("%d", status.PackageCount))
+		field("Fetched in", formatOperationDuration(time.Duration(status.ElapsedMS)*time.Millisecond))
+	}
+	if status.FinalURL != "" && status.FinalURL != entry.URL {
+		field("Final URL", status.FinalURL)
 	}
 }
 
@@ -481,12 +481,20 @@ func levenshtein(a, b string) int {
 }
 
 func reportError(ctx context.Context, err error) int {
+	return reportErrorWithCorrection(ctx, err, "")
+}
+
+func reportErrorWithCorrection(ctx context.Context, err error, correction string) int {
 	if err == nil {
 		return 0
 	}
 	logDebugError(debugLoggerFromContext(ctx), err)
 	if errors.Is(err, context.Canceled) {
-		renderErrorTree(os.Stderr, "Interrupted.", "", "", terminalColorsEnabled(os.Stderr))
+		cause := ""
+		if appErr, ok := apperrors.As(err); ok {
+			cause = appErr.Detail
+		}
+		renderErrorTree(os.Stderr, "Interrupted.", cause, correction, terminalColorsEnabled(os.Stderr))
 		return 130
 	}
 	appErr, ok := apperrors.As(err)
@@ -511,6 +519,9 @@ func reportError(ctx context.Context, err error) int {
 		}
 		if suggestion := closestKnownFlag(appErr.Code, appErr.Detail); suggestion != "" {
 			hint = "did you mean " + suggestion + "? (run 'snowman help' for usage)"
+		}
+		if correction != "" {
+			hint = correction
 		}
 		renderErrorTree(os.Stderr, appErr.Headline(), appErr.Detail, hint, colored)
 		return 2
@@ -552,6 +563,9 @@ func reportError(ctx context.Context, err error) int {
 			strings.Contains(appErr.Detail, "must be a concrete name#version") {
 			hint = "edit the profile file named above to fix the enabled entries, then try again"
 		}
+	}
+	if correction != "" {
+		hint = correction
 	}
 	renderErrorTree(os.Stderr, appErr.Headline(), appErr.Detail, hint, colored)
 	return 1

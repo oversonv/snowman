@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -163,9 +164,16 @@ func TestDerivedDatabaseDeletedCacheRebuildsIdenticalView(t *testing.T) {
 	if err := os.Remove(paths.Database); err != nil {
 		t.Fatal(err)
 	}
-	rebuilt, err := LoadDatabaseWithOptions(paths.Database, true)
-	if err != nil {
-		t.Fatalf("load after cache deletion: %v", err)
+	var rebuilt domain.Database
+	stderr := captureStoreStderr(t, func() {
+		var err error
+		rebuilt, err = LoadDatabaseWithOptions(paths.Database, true)
+		if err != nil {
+			t.Fatalf("load after cache deletion: %v", err)
+		}
+	})
+	if stderr != "" {
+		t.Fatalf("missing store.json emitted a warning: %q", stderr)
 	}
 	assertDerivedEquality(t, db, rebuilt)
 	if _, err := os.Stat(paths.Database); !os.IsNotExist(err) {
@@ -187,9 +195,16 @@ func TestDerivedDatabaseCorruptCacheRebuilds(t *testing.T) {
 		if err := os.WriteFile(paths.Database, []byte(corrupt), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		rebuilt, err := LoadDatabaseWithOptions(paths.Database, false)
-		if err != nil {
-			t.Fatalf("load of corrupt cache %q: %v", corrupt, err)
+		var rebuilt domain.Database
+		stderr := captureStoreStderr(t, func() {
+			var err error
+			rebuilt, err = LoadDatabaseWithOptions(paths.Database, false)
+			if err != nil {
+				t.Fatalf("load of corrupt cache %q: %v", corrupt, err)
+			}
+		})
+		if !strings.Contains(stderr, "Warning: store database ") || !strings.Contains(stderr, " is corrupt (") {
+			t.Fatalf("corrupt cache warning missing or inaccurate: %q", stderr)
 		}
 		assertDerivedEquality(t, db, rebuilt)
 		after, err := os.ReadFile(paths.Database)
@@ -199,6 +214,52 @@ func TestDerivedDatabaseCorruptCacheRebuilds(t *testing.T) {
 		if string(after) != corrupt {
 			t.Fatalf("rebuild load must not write store.json:\nbefore %q\nafter  %q", corrupt, after)
 		}
+	}
+}
+
+func captureStoreStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = writer
+	t.Cleanup(func() { os.Stderr = original })
+	fn()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = original
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return string(output)
+}
+
+func TestDerivedDatabaseFreshMissingCacheIsSilent(t *testing.T) {
+	root := t.TempDir()
+	paths := platform.PathsForPlatform(root, "linux", "")
+	var loaded domain.Database
+	stderr := captureStoreStderr(t, func() {
+		var err error
+		loaded, err = LoadDatabaseWithOptions(paths.Database, true)
+		if err != nil {
+			t.Fatalf("load fresh missing cache: %v", err)
+		}
+	})
+	if stderr != "" {
+		t.Fatalf("fresh missing cache emitted a warning: %q", stderr)
+	}
+	if len(loaded.Artifacts) != 0 || len(loaded.ProfileClosures) != 0 {
+		t.Fatalf("fresh derived database is not empty: %+v", loaded)
+	}
+	if _, err := os.Stat(paths.Database); !os.IsNotExist(err) {
+		t.Fatalf("read-only load created store.json, stat err=%v", err)
 	}
 }
 

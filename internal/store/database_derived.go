@@ -384,10 +384,10 @@ func rebuildDatabaseFromGenerations(storePath, profilesDir string, view derivedV
 
 // warnRebuild reports a cache rebuild on stderr. LoadDatabase has no
 // context/logger plumbing; a single stderr line is the user-visible
-// signal that store.json was treated as corrupt/missing evidence and
-// the view was derived instead.
+// signal that an existing store.json was corrupt and the view was
+// derived instead.
 func warnRebuild(path, reason string) {
 	console.RenderWarningTree(os.Stderr,
-		fmt.Sprintf("store database %s is unreadable (%s); rebuilt cache from generation manifests and store artifacts", path, reason),
+		fmt.Sprintf("store database %s is corrupt (%s); rebuilt cache from generation manifests and store artifacts", path, reason),
 		"", "", console.ColorsEnabled(os.Stderr))
 }

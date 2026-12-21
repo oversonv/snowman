@@ -75,16 +75,14 @@ func TestChannelFetchFieldLinesPlain(t *testing.T) {
 		)
 		return 0
 	})
-	for _, want := range []string{
-		"Channel: main\n", "URL: https://example.invalid/apt\n",
-		"Status: 200 OK\n", "Type: text/html\n", "Packages: 3\n", "Fetched in: 12ms\n",
-	} {
-		if !strings.Contains(stdout, want) {
-			t.Errorf("channel fetch output missing %q:\n%s", want, stdout)
-		}
-	}
-	if strings.Contains(stdout, "  ") {
-		t.Errorf("channel fetch output contains padding:\n%s", stdout)
+	want := "Channel: main\n" +
+		"  URL: https://example.invalid/apt\n" +
+		"  Status: 200 OK\n" +
+		"  Type: text/html\n" +
+		"  Packages: 3\n" +
+		"  Fetched in: 12ms\n"
+	if stdout != want {
+		t.Fatalf("channel fetch output = %q, want %q", stdout, want)
 	}
 }
 
