@@ -39,6 +39,15 @@ func formatUsageLine(name, args, desc string, colored bool) string {
 }
 
 func formatUsage(colored bool) string {
+	return formatUsageMode(colored, false)
+}
+
+// formatUsageFull renders the complete flat command list (help all).
+func formatUsageFull(colored bool) string {
+	return formatUsageMode(colored, true)
+}
+
+func formatUsageMode(colored bool, full bool) string {
 	var b strings.Builder
 	b.WriteString(styleUsage("Environment and channel package manager.", colorUsageBright, colored))
 	b.WriteString("\n\n")
@@ -48,31 +57,51 @@ func formatUsage(colored bool) string {
 	b.WriteByte(' ')
 	b.WriteString(styleUsage("[options]", colorUsageCyan, colored))
 	b.WriteByte(' ')
-	b.WriteString(styleUsage("[-h] [-n] [-y] [-q] [--refresh] [--json] [--no-deps] [--reinstall] [--force] [--no-color] [--version] [--debug] [--profile NAME]", colorUsageCyan, colored))
-	b.WriteByte(' ')
 	b.WriteString(styleUsage("<command> [argument]", colorUsageGray, colored))
 	b.WriteString("\n\n")
 
-	// Top-level commands are ordinary commands (like help/version,
-	// which have no grouped form): bare doctor/clean/self-update/
-	// shellenv and the env shortcuts are listed inline in Commands
-	// with no Aliases block and no deprecation labelling.
-	commands := []usageEntry{
-		{name: "help"}, {name: "version"},
-		{name: "doctor"},
-		{name: "clean"},
-		{name: "self-update", args: "[--check]"},
-		{name: "shellenv", args: "<bash|zsh|fish>"},
-		{name: "completion", args: "<bash|zsh|fish>"},
-	}
-	commands = append(commands, cliAliasUsageEntries()...)
-	for _, definition := range cliCommandDefinitions {
-		commands = append(commands, usageEntry{name: definition.Name, args: definition.Args})
-	}
 	b.WriteString(styleUsage("Commands:", colorUsageHeading, colored))
 	b.WriteByte('\n')
-	for _, entry := range commands {
-		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
+	if full {
+		// Top-level commands are ordinary commands (like help/version,
+		// which have no grouped form): bare doctor/clean/self-update/
+		// shellenv and the env shortcuts are listed inline in Commands
+		// with no Aliases block and no deprecation labelling.
+		commands := []usageEntry{
+			{name: "help"}, {name: "version"},
+			{name: "doctor"},
+			{name: "clean"},
+			{name: "self-update", args: "[--check]"},
+			{name: "shellenv", args: "<bash|zsh|fish>"},
+			{name: "completion", args: "<bash|zsh|fish>"},
+		}
+		commands = append(commands, cliAliasUsageEntries()...)
+		for _, definition := range cliCommandDefinitions {
+			commands = append(commands, usageEntry{name: definition.Name, args: definition.Args})
+		}
+		for _, entry := range commands {
+			b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
+		}
+	} else {
+		groups := []usageEntry{
+			{name: "env", args: "<command>", desc: "install, remove, update, list, search, info, files, freeze"},
+			{name: "channel", args: "<command>", desc: "install, remove, list, fetch"},
+			{name: "profiles", args: "<command>", desc: "list, install, use, show, generations, rollback, update, diff"},
+			{name: "store", args: "<command>", desc: "gc"},
+			{name: "system", args: "<command>", desc: "doctor, clean, self-update"},
+			{name: "help", args: "[topic]", desc: "show help for a group or command ('help all' lists every command)"},
+			{name: "version", desc: "show version"},
+			{name: "shellenv", args: "<bash|zsh|fish>", desc: "print shell environment setup"},
+			{name: "completion", args: "<bash|zsh|fish>", desc: "generate shell completion"},
+		}
+		for _, entry := range groups {
+			b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
+		}
+		b.WriteByte('\n')
+		b.WriteString(styleUsage("Shortcuts:", colorUsageHeading, colored))
+		b.WriteByte('\n')
+		b.WriteString(styleUsage("install, remove, update, list, search, info, show, files, owns, why, rdepends, freeze, unfreeze, frozen, catalogs, doctor, clean, self-update", colorUsageGray, colored))
+		b.WriteByte('\n')
 	}
 	b.WriteByte('\n')
 
@@ -81,14 +110,29 @@ func formatUsage(colored bool) string {
 	profileEntry := flagHelpEntries["--profile"]
 	b.WriteString(formatUsageLine(profileEntry.name, profileEntry.args, profileEntry.desc, colored))
 	b.WriteByte('\n')
-	b.WriteString(styleUsage("Flags:", colorUsageHeading, colored))
-	b.WriteByte('\n')
-	for _, token := range globalFlagOrder {
-		entry := flagHelpEntries[token]
-		b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
+	// Flags grouped by scope (uv-style subsections instead of one
+	// flat block): package operations, output control, global.
+	flagGroups := []struct {
+		title  string
+		tokens []string
+	}{
+		{"Package options:", []string{"--dry-run", "--yes", "--refresh", "--installed", "--gc", "--no-deps", "--reinstall", "--force"}},
+		{"Output options:", []string{"--json", "--quiet", "--no-color"}},
+		{"Global options:", []string{"--help", "--keyring", "--name", "--format", "--version", "--debug"}},
+	}
+	for gi, group := range flagGroups {
+		if gi > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(styleUsage(group.title, colorUsageHeading, colored))
+		b.WriteByte('\n')
+		for _, token := range group.tokens {
+			entry := flagHelpEntries[token]
+			b.WriteString(formatUsageLine(entry.name, entry.args, entry.desc, colored))
+		}
 	}
 	b.WriteString("\n")
-	b.WriteString(styleUsage("Use 'snowman help' for more details.", colorUsageGray, colored))
+	b.WriteString(styleUsage("Use 'snowman help <group>', 'snowman help <command>', or 'snowman help all' for details.", colorUsageGray, colored))
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
@@ -117,14 +161,6 @@ var flagHelpEntries = map[string]usageEntry{
 	"--check":     {name: "--check", desc: "report available updates without installing (system self-update)"},
 }
 
-// globalFlagOrder is the display order of the global Flags: block.
-// --profile lives under Options:, --check only in command help.
-var globalFlagOrder = []string{
-	"--help", "--dry-run", "--yes", "--refresh", "--keyring", "--name",
-	"--format", "--installed", "--gc", "--json", "--no-deps", "--reinstall",
-	"--force", "--quiet", "--no-color", "--version", "--debug",
-}
-
 func renderUsage(file *os.File) {
 	fmt.Fprintln(file, formatUsage(terminalColorsEnabled(file)))
 }
@@ -147,7 +183,7 @@ func formatGroupUsage(topic string, colored bool) string {
 		group = "system"
 	}
 	if group != "env" && group != "channel" && group != "profiles" && group != "store" && group != "system" {
-		return formatUsage(colored)
+		return formatUsageFull(colored)
 	}
 	groupDesc := groupDescriptions[group]
 	var b strings.Builder
