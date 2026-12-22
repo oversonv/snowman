@@ -505,13 +505,9 @@ func EnsureProfileClosureLight(paths platform.AppPaths, db *domain.Database, set
 	return ensureProfileClosure(paths, db, settings, closureCheckOptions{})
 }
 
-func EnsureProfileClosureWithMissingArtifacts(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool) error {
-	return ensureProfileClosure(paths, db, settings, closureCheckOptions{allowMissing: allowMissing, verifyContent: true})
-}
-
-// EnsureProfileClosureWithMissingArtifactsWithCache is
-// EnsureProfileClosureWithMissingArtifacts sharing one invocation-wide
-// verification cache. A nil cache preserves the uncached behavior.
+// EnsureProfileClosureWithMissingArtifactsWithCache verifies the profile
+// closure allowing missing artifacts when allowMissing is set, sharing one
+// invocation-wide verification cache. A nil cache disables caching.
 func EnsureProfileClosureWithMissingArtifactsWithCache(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verified map[string]error) error {
 	return ensureProfileClosure(paths, db, settings, closureCheckOptions{allowMissing: allowMissing, verifyContent: true, verified: verified})
 }
