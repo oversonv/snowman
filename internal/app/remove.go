@@ -60,7 +60,7 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 		gate.notice(settings)
 	}
 	// One invocation-wide verification cache: the strict closure pass
-	// below hashes every artifact once; closureFromEnabled reuses those
+	// below hashes every artifact once; closureFromEnabledWithPlanned reuses those
 	// results for retained packages instead of re-hashing them.
 	verified := map[string]error{}
 	if gate.staged {
@@ -319,10 +319,6 @@ func deleteUnreferencedRemovedArtifacts(paths platform.AppPaths, removed []domai
 		}
 	}
 	return nil
-}
-
-func closureFromEnabled(paths platform.AppPaths, settings domain.Settings, available map[string]domain.InstalledPackage) (map[string]domain.InstalledPackage, error) {
-	return closureFromEnabledWithPlanned(paths, settings, available, nil, nil)
 }
 
 func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Settings, available, planned map[string]domain.InstalledPackage, verified map[string]error) (map[string]domain.InstalledPackage, error) {
