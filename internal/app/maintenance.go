@@ -144,6 +144,25 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 		if !inPath {
 			add(DoctorWarn, "bin directory not in PATH", paths.Bin)
 		}
+		// ENV-ROOTS: shellenv puts the active env bin first in PATH; warn
+		// when an existing env root is missing from PATH (the farm alone
+		// still resolves tools, so this is a warning, not a failure).
+		if settings.ProfileName != "" {
+			if envBin, envErr := profilefiles.EnvBinPath(paths.Profiles, settings.ProfileName); envErr == nil {
+				if info, statErr := os.Stat(envBin); statErr == nil && info.IsDir() {
+					envInPath := false
+					for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+						if filepath.Clean(entry) == filepath.Clean(envBin) {
+							envInPath = true
+							break
+						}
+					}
+					if !envInPath {
+						add(DoctorWarn, "active profile env bin not in PATH", envBin)
+					}
+				}
+			}
+		}
 	}
 	for _, ch := range settings.Channels {
 		if ch.Keyring != "" {

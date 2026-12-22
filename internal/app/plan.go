@@ -1172,7 +1172,18 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if plan.ActivateGeneration != "" && plan.ActivateGeneration != activeGeneration {
 		closureChanged = true
 	}
-	if len(plan.Artifacts) == 0 && !profileChanged && !declarationChanged && !closureChanged && !metadataChanged && !frozenChanged && !loadedChanged && !activeChanged {
+	// ENV-ROOTS legacy migration: a profile whose env root has not been
+	// materialized yet (links only in the global Bin from before the
+	// upgrade) must not take the no-op early exit — the first
+	// post-upgrade mutating op syncs its env root from the current
+	// generation while the (already correct) farm links stay untouched.
+	envStale := false
+	if newSettings.ProfileName != "" {
+		if stale, staleErr := config.EnvRootStale(paths, db, newSettings); staleErr == nil {
+			envStale = stale
+		}
+	}
+	if len(plan.Artifacts) == 0 && !profileChanged && !declarationChanged && !closureChanged && !metadataChanged && !frozenChanged && !loadedChanged && !activeChanged && !envStale {
 		return nil
 	}
 	// PROFILE-P3 Phase A validation: refuse destination collisions in
@@ -1456,6 +1467,20 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if err != nil {
 		return err
 	}
+	// ENV-ROOTS: the target profile's env-root links ride the same
+	// journal (Dir-scoped links). The farm links above are computed
+	// from oldActive->newActive only, so a commit for a non-active
+	// profile leaves the global farm untouched; a commit that switches
+	// the active profile re-syncs the farm to the new active map.
+	buildEnvLinks := config.BuildEnvLinkChanges
+	if collisionRepair {
+		buildEnvLinks = config.BuildEnvLinkChangesRepairTolerant
+	}
+	envLinks, err := buildEnvLinks(paths, oldDB, newDB, oldSettings, newSettings)
+	if err != nil {
+		return err
+	}
+	links = append(links, envLinks...)
 	exists, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		return apperrors.New("io_error", err.Error())

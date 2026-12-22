@@ -39,6 +39,41 @@ type Hooks struct {
 	ResolveProfilePath func(profilesDir, filename string) (string, error)
 }
 
+// linkDirPath resolves the directory a journal link lives in: Dir when
+// set (per-profile env bin), else the global compat bin.
+func linkDirPath(paths platform.AppPaths, link Link) string {
+	if link.Dir != "" {
+		return link.Dir
+	}
+	return paths.Bin
+}
+
+// farmThroughTarget reports whether target is a compat-farm
+// through-current link target (<profiles>/.farm/current/bin/<name>),
+// returning the farm root and the `current` path to validate instead.
+func farmThroughTarget(profilesDir, target string) (string, string, bool) {
+	farmRoot := filepath.Join(profilesDir, ".farm")
+	currentPath := filepath.Join(farmRoot, "current")
+	binPrefix := filepath.Join(currentPath, "bin") + string(filepath.Separator)
+	if !strings.HasPrefix(target, binPrefix) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(target, binPrefix)
+	if rest == "" || strings.ContainsRune(rest, filepath.Separator) {
+		return "", "", false
+	}
+	return farmRoot, currentPath, true
+}
+
+// linkDirRoot is the confinement root for symlink-parent checks on a
+// link path: Bin for farm links, Profiles for env-root links.
+func linkDirRoot(paths platform.AppPaths, link Link) string {
+	if link.Dir != "" {
+		return paths.Profiles
+	}
+	return paths.Bin
+}
+
 func hooksFrom(opts []Hooks) Hooks {
 	if len(opts) == 0 {
 		return Hooks{}
@@ -55,6 +90,12 @@ type Link struct {
 	Name      string `json:"name"`
 	OldTarget string `json:"old_target"`
 	NewTarget string `json:"new_target"`
+	// Dir is the directory the link lives in. Empty means the global
+	// compat bin (paths.Bin) — the pre-env-roots journal shape. Env-root
+	// links (ENV-ROOTS Phase 5) set Dir to the absolute per-profile
+	// profiles/<name>/env/bin directory; the same tool name may then
+	// appear once per Dir in one journal.
+	Dir string `json:"dir,omitempty"`
 }
 type FileChange struct {
 	Path    string `json:"path"`
@@ -273,10 +314,14 @@ func ValidateJournal(paths platform.AppPaths, journal Journal, hooks ...Hooks) e
 		if link.Name == "" || filepath.Base(link.Name) != link.Name || strings.ContainsAny(link.Name, `/\`) || link.Name == "." || link.Name == ".." {
 			return fmt.Errorf("invalid entrypoint name in transaction")
 		}
-		if linkNames[link.Name] {
+		if link.Dir != "" && (!filepath.IsAbs(link.Dir) || filepath.Clean(link.Dir) != link.Dir || !platform.PathWithin(paths.Profiles, link.Dir)) {
+			return fmt.Errorf("invalid entrypoint link directory in transaction")
+		}
+		linkKey := link.Dir + "\x00" + link.Name
+		if linkNames[linkKey] {
 			return fmt.Errorf("transaction contains duplicate command link mutations")
 		}
-		linkNames[link.Name] = true
+		linkNames[linkKey] = true
 		for _, target := range []struct {
 			path    string
 			command string
@@ -286,10 +331,18 @@ func ValidateJournal(paths platform.AppPaths, journal Journal, hooks ...Hooks) e
 			}
 			if target.path != "" {
 				root := paths.Store
+				checkPath := target.path
 				if !platform.PathWithin(paths.Store, target.path) {
 					root = paths.Profiles
+					// ENV-ROOTS farm targets (.farm/current/bin/<name>)
+					// traverse the intentional `current` symlink by
+					// design; validate parents only up to `current`
+					// itself (the farm root must be a real dir).
+					if farmRoot, currentPath, ok := farmThroughTarget(paths.Profiles, target.path); ok {
+						root, checkPath = farmRoot, currentPath
+					}
 				}
-				if err := platform.ValidateNoSymlinkParents(root, target.path); err != nil {
+				if err := platform.ValidateNoSymlinkParents(root, checkPath); err != nil {
 					return fmt.Errorf("unsafe entrypoint target: %w", err)
 				}
 			}
@@ -432,8 +485,8 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 			cleanupUnprepared()
 			return err
 		}
-		path := filepath.Join(paths.Bin, link.Name)
-		if err := platform.ValidateNoSymlinkParents(paths.Bin, path); err != nil {
+		path := filepath.Join(linkDirPath(paths, link), link.Name)
+		if err := platform.ValidateNoSymlinkParents(linkDirRoot(paths, link), path); err != nil {
 			cleanupUnprepared()
 			return apperrors.Wrap("invalid_config", "unsafe command link path", err)
 		}
@@ -555,7 +608,16 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 		if err := cancelledErr(); err != nil {
 			return fail(err)
 		}
-		path := filepath.Join(paths.Bin, link.Name)
+		dir := linkDirPath(paths, link)
+		path := filepath.Join(dir, link.Name)
+		if link.Dir != "" {
+			// Env-root dirs are created lazily (per-profile, dynamic):
+			// the journal apply owns creating the target dir so a
+			// crash-recovered journal never depends on pre-created dirs.
+			if err := platform.EnsureDirectory(dir, 0o755); err != nil {
+				return fail(err)
+			}
+		}
 		if link.NewTarget == "" {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return fail(err)
@@ -563,7 +625,7 @@ func applyObserved(ctx context.Context, paths platform.AppPaths, journal Journal
 		} else if err := platform.AtomicSymlinkDeferredDirSync(link.NewTarget, path); err != nil {
 			return fail(err)
 		}
-		markDir(paths.Bin)
+		markDir(dir)
 		if err := checkpoint(fmt.Sprintf("link:%d", index)); err != nil {
 			return err
 		}
@@ -726,14 +788,18 @@ func rollbackJournalLinks(paths platform.AppPaths, links []Link, syncDir func(st
 	}
 	for i := len(links) - 1; i >= 0; i-- {
 		link := links[i]
-		path := filepath.Join(paths.Bin, link.Name)
+		dir := linkDirPath(paths, link)
+		path := filepath.Join(dir, link.Name)
 		if link.OldTarget == "" {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				recordErr(err)
 			} else {
-				recordErr(syncDir(paths.Bin))
+				recordErr(syncDir(dir))
 			}
 			continue
+		}
+		if link.Dir != "" {
+			recordErr(platform.EnsureDirectory(dir, 0o755))
 		}
 		recordErr(platform.AtomicSymlink(link.OldTarget, path))
 	}

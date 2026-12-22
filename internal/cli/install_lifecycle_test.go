@@ -65,8 +65,12 @@ func TestInstallFreezeSetUpdateAndRemove(t *testing.T) {
 		t.Fatal(profileErr)
 	}
 	wantLink, linkErr := app.ProfileLauncherPath(paths, profile.ProfileName, profile.GenerationID, "demo")
-	if err != nil || linkErr != nil || linkTarget != wantLink {
-		t.Fatalf("binary link was not created correctly: got %q, want %q; read=%v launcher=%v", linkTarget, wantLink, err, linkErr)
+	// ENV-ROOTS: farm link string is through .farm/current; it must
+	// resolve (via the active env root) to the generation launcher.
+	wantThrough := filepath.Join(paths.Profiles, ".farm", "current", "bin", "demo")
+	resolvedLink, resolveErr := filepath.EvalSymlinks(linkPath)
+	if err != nil || linkErr != nil || linkTarget != wantThrough || resolveErr != nil || resolvedLink != wantLink {
+		t.Fatalf("binary link was not created correctly: got %q (resolved %q), want through %q -> launcher %q; read=%v launcher=%v resolve=%v", linkTarget, resolvedLink, wantThrough, wantLink, err, linkErr, resolveErr)
 	}
 	linkInfo, err := os.Stat(linkPath)
 	if err != nil || !linkInfo.Mode().IsRegular() || linkInfo.Mode().Perm()&0o111 == 0 {

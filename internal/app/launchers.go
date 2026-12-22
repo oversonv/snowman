@@ -232,8 +232,45 @@ func EnsureProfileLaunchers(paths platform.AppPaths, db domain.Database, setting
 	return nil
 }
 
+// generationEffectiveSettings returns settings with Enabled replaced by
+// the sealed generation's Enabled when a generation is selected and
+// readable. Heal/reconcile paths must derive links from the sealed
+// generation (the runtime source of truth), never from the raw
+// declaration: a declaration whose normalized Enabled does not match
+// the installed closure (e.g. a staged duplicate max-picked to an
+// uninstalled version) would otherwise compute an empty desired map
+// and DELETE the active profile's env-root and farm links during a
+// load that later refuses. On any manifest/canonicalization problem
+// the original settings are returned unchanged. An explicitly empty
+// Enabled is respected as-is (direct callers use it to disable a
+// package's links); the override targets non-empty declaration skew.
+func generationEffectiveSettings(paths platform.AppPaths, settings domain.Settings) domain.Settings {
+	if settings.GenerationID == "" || settings.ProfileName == "" || len(settings.Enabled) == 0 {
+		return settings
+	}
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, settings.GenerationID)
+	if err != nil {
+		return settings
+	}
+	generation, err := profilefiles.ReadManifest(manifestPath, settings.ProfileName, settings.GenerationID)
+	if err != nil {
+		return settings
+	}
+	enabled := make([]string, 0, len(generation.Enabled))
+	for _, spec := range generation.Enabled {
+		canonical, _, err := gversion.CanonicalizeStoredSpec(spec)
+		if err != nil {
+			return settings
+		}
+		enabled = append(enabled, canonical)
+	}
+	effective := settings
+	effective.Enabled = enabled
+	return effective
+}
+
 func ReconcileCommandLinks(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {
-	desired, err := config.PackageLinkMap(paths, db, settings)
+	desired, err := config.PackageLinkMap(paths, db, generationEffectiveSettings(paths, settings))
 	if err != nil {
 		return err
 	}
@@ -245,15 +282,152 @@ func ReconcileCommandLinks(paths platform.AppPaths, db domain.Database, settings
 			delete(desired, name)
 		}
 	}
+	// ENV-ROOTS: settings describes the active profile, so heal both its
+	// env root and the global compat farm (which mirrors the active map
+	// through the single .farm/current symlink flip).
+	if settings.ProfileName == "" {
+		return reconcileLinksInDir(paths, paths.Bin, desired)
+	}
+	envBin, envErr := profilefiles.EnvBinPath(paths.Profiles, settings.ProfileName)
+	if envErr != nil {
+		return envErr
+	}
+	if err := reconcileLinksInDir(paths, envBin, desired); err != nil {
+		return err
+	}
+	envRoot, envErr := profilefiles.EnvRootPath(paths.Profiles, settings.ProfileName)
+	if envErr != nil {
+		return envErr
+	}
+	return reconcileFarmLinks(paths, desired, envRoot)
+}
+
+// reconcileFarmLinks syncs the global compat farm to the active env
+// root with the switch-safe ordering: add/update farm names first
+// (through-current targets, dangling harmlessly until the flip), flip
+// the single `current` symlink atomically, then remove stale names.
+// A crash therefore leaves the farm resolving fully to the old env
+// root (pre-flip) or fully to the new one (post-flip), never mixed.
+func reconcileFarmLinks(paths platform.AppPaths, desired map[string]string, envRoot string) error {
 	if err := platform.EnsureDirectory(paths.Bin, 0o755); err != nil {
 		return err
 	}
+	farmRoot := profilefiles.FarmRootPath(paths.Profiles)
+	if err := platform.EnsureDirectory(farmRoot, 0o755); err != nil {
+		return err
+	}
+	through := func(name string) string { return profilefiles.FarmLinkTarget(paths.Profiles, name) }
+	placed := map[string]bool{}
 	entries, err := os.ReadDir(paths.Bin)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
+		_, wanted := desired[entry.Name()]
 		path := filepath.Join(paths.Bin, entry.Name())
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			if wanted {
+				return apperrors.New("binary_conflict", entry.Name())
+			}
+			continue
+		}
+		current, linkErr := os.Readlink(path)
+		if linkErr != nil {
+			return linkErr
+		}
+		if !filepath.IsAbs(current) || !config.ManagedCommandTargetWithLegacy(paths, "", current) {
+			if wanted {
+				return apperrors.New("binary_conflict", entry.Name())
+			}
+			continue
+		}
+		if !wanted {
+			continue // stale: removed only after the flip, below
+		}
+		if current != through(entry.Name()) {
+			if err := platform.AtomicSymlink(through(entry.Name()), path); err != nil {
+				return err
+			}
+		}
+		placed[entry.Name()] = true
+	}
+	for name := range desired {
+		if !placed[name] {
+			if err := platform.AtomicSymlink(through(name), filepath.Join(paths.Bin, name)); err != nil {
+				return err
+			}
+		}
+	}
+	// The one atomic flip.
+	currentPath := profilefiles.FarmCurrentPath(paths.Profiles)
+	if current, readErr := os.Readlink(currentPath); readErr != nil || current != envRoot {
+		if readErr != nil && !os.IsNotExist(readErr) {
+			if _, conflictErr := transaction.ReadLink(currentPath); conflictErr != nil {
+				return conflictErr
+			}
+		}
+		if err := platform.AtomicSymlink(envRoot, currentPath); err != nil {
+			return err
+		}
+	}
+	// Stale-name removal after the flip.
+	entries, err = os.ReadDir(paths.Bin)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if _, wanted := desired[entry.Name()]; wanted {
+			continue
+		}
+		path := filepath.Join(paths.Bin, entry.Name())
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		current, linkErr := os.Readlink(path)
+		if linkErr != nil {
+			return linkErr
+		}
+		if !filepath.IsAbs(current) || !config.ManagedCommandTargetWithLegacy(paths, "", current) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := platform.SyncDirectory(paths.Bin); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reconcileLinksInDir syncs dir's snowman-managed links to desired
+// (name -> target), removing managed orphans and refusing foreign
+// entries that collide with a desired name.
+func reconcileLinksInDir(paths platform.AppPaths, dir string, desired map[string]string) error {
+	// Copy: the caller reconciles the same desired map into both the
+	// env root and the farm, and entries are deleted as they are placed.
+	remaining := make(map[string]string, len(desired))
+	for name, target := range desired {
+		remaining[name] = target
+	}
+	desired = remaining
+	if err := platform.EnsureDirectory(dir, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
 		info, statErr := os.Lstat(path)
 		if statErr != nil {
 			return statErr
@@ -279,7 +453,7 @@ func ReconcileCommandLinks(paths platform.AppPaths, db domain.Database, settings
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			if err := platform.SyncDirectory(paths.Bin); err != nil {
+			if err := platform.SyncDirectory(dir); err != nil {
 				return err
 			}
 			continue
@@ -295,7 +469,7 @@ func ReconcileCommandLinks(paths platform.AppPaths, db domain.Database, settings
 		if _, err := os.Lstat(target); err != nil {
 			return fmt.Errorf("enabled command target for %s is unavailable: %w", name, err)
 		}
-		if err := platform.AtomicSymlink(target, filepath.Join(paths.Bin, name)); err != nil {
+		if err := platform.AtomicSymlink(target, filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}

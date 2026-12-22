@@ -311,6 +311,16 @@ func snapshotTestTree(t *testing.T, root string) map[string]string {
 			result[rel] = "dir"
 			return nil
 		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			// ENV-ROOTS: record link targets instead of following
+			// (.farm/current points at a directory).
+			target, linkErr := os.Readlink(path)
+			if linkErr != nil {
+				return linkErr
+			}
+			result[rel] = fmt.Sprintf("%s:link:%s", entry.Type(), target)
+			return nil
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err

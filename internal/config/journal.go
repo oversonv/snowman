@@ -272,6 +272,112 @@ func buildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 			return nil, err
 		}
 	}
+	// ENV-ROOTS farm: global-bin links resolve through the single
+	// .farm/current symlink, so the farm map is profile-invariant —
+	// name -> <profiles>/.farm/current/bin/<name> — for both old and
+	// new. A profile switch therefore never rewrites retained farm
+	// links; it only adds new names, flips `current`, and removes
+	// stale names, in that order (see orderFarmChanges).
+	farmChanges, err := diffLinksInDir(paths, paths.Bin, "", farmLinkMap(paths, oldLinks), farmLinkMap(paths, newLinks))
+	if err != nil {
+		return nil, err
+	}
+	flip, err := farmFlipLink(paths, oldSettings, newSettings, farmChanges)
+	if err != nil {
+		return nil, err
+	}
+	return orderFarmChanges(farmChanges, flip), nil
+}
+
+// farmLinkMap rewrites a raw PackageLinkMap (name -> launcher/payload
+// target) into farm form (name -> through-current target). Names —
+// the tool set — are preserved exactly; only targets change shape.
+func farmLinkMap(paths platform.AppPaths, links map[string]string) map[string]string {
+	farm := make(map[string]string, len(links))
+	for name := range links {
+		farm[name] = profilefiles.FarmLinkTarget(paths.Profiles, name)
+	}
+	return farm
+}
+
+// farmFlipLink builds the `current` symlink flip journal link when the
+// active profile's env root changes, or when farm changes are being
+// applied while `current` does not yet point at the new active env
+// root (first materialization / legacy direct-link migration). The
+// flip's OldTarget is the on-disk current target ("" when missing),
+// which is what journal apply pre-checks and rollback restores.
+// hadFarmChanges gates the same-profile ensure case: a genuine no-op
+// commit must not invent a flip.
+func farmFlipLink(paths platform.AppPaths, oldSettings, newSettings domain.Settings, farmChanges []transaction.Link) (*transaction.Link, error) {
+	if newSettings.ProfileName == "" {
+		return nil, nil
+	}
+	desired, err := profilefiles.EnvRootPath(paths.Profiles, newSettings.ProfileName)
+	if err != nil {
+		return nil, err
+	}
+	actual := ""
+	if target, readErr := os.Readlink(profilefiles.FarmCurrentPath(paths.Profiles)); readErr == nil {
+		actual = target
+	} else if !os.IsNotExist(readErr) {
+		// A non-symlink at the current path: surface via the
+		// transaction.ReadLink conflict shape.
+		if _, err := transaction.ReadLink(profilefiles.FarmCurrentPath(paths.Profiles)); err != nil {
+			return nil, err
+		}
+	}
+	profileSwitch := false
+	if oldSettings.ProfileName != "" && oldSettings.ProfileName != newSettings.ProfileName {
+		profileSwitch = true
+	}
+	if !profileSwitch && actual == desired {
+		return nil, nil
+	}
+	if !profileSwitch && len(farmChanges) == 0 {
+		return nil, nil
+	}
+	return &transaction.Link{
+		Name:      "current",
+		Dir:       profilefiles.FarmRootPath(paths.Profiles),
+		OldTarget: actual,
+		NewTarget: desired,
+	}, nil
+}
+
+// orderFarmChanges sequences a farm journal: name additions/updates
+// first (they resolve through the still-old `current`, dangling
+// harmlessly for not-yet-active names), then the atomic `current`
+// flip, then stale-name removals. A crash therefore resolves the farm
+// fully to the old profile (pre-flip) or fully to the new one
+// (post-flip); never a mixed per-link rewrite. Removals after the
+// flip may leave dangling through-links only if recovery somehow
+// skipped them — cosmetic, healed by the next farm sync.
+func orderFarmChanges(changes []transaction.Link, flip *transaction.Link) []transaction.Link {
+	ordered := make([]transaction.Link, 0, len(changes)+1)
+	for _, change := range changes {
+		if change.NewTarget != "" {
+			ordered = append(ordered, change)
+		}
+	}
+	if flip != nil {
+		ordered = append(ordered, *flip)
+	}
+	for _, change := range changes {
+		if change.NewTarget == "" {
+			ordered = append(ordered, change)
+		}
+	}
+	return ordered
+}
+
+// diffLinksInDir computes the journal link changes that take dir from
+// oldLinks to newLinks, scanning dir for stale managed links (orphans
+// published by older versions or by a since-removed closure) exactly as
+// the farm diff always has. journalDir is stamped on each Link ("" for
+// the global farm = paths.Bin; the env bin path for env-root links).
+// A missing dir scans as empty. Foreign (unmanaged) entries are left
+// alone unless a new target claims the name, which is a conflict.
+func diffLinksInDir(paths platform.AppPaths, dir, journalDir string, oldLinks, newLinks map[string]string) ([]transaction.Link, error) {
 	all := map[string]bool{}
 	for name := range oldLinks {
 		all[name] = true
@@ -282,7 +388,7 @@ func buildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 	// Include stale links created by older Snowman versions, which published
 	// every installed package regardless of settings.enabled. This scan is
 	// load-bearing (PERF-14): it is the only source of managed-target-shaped
-	// names present in Bin but in neither link map, i.e. orphan detection.
+	// names present in dir but in neither link map, i.e. orphan detection.
 	// Its per-entry results are cached below so the candidate loop does not
 	// Lstat+Readlink (and re-validate the target) a second time.
 	type binEntry struct {
@@ -291,12 +397,12 @@ func buildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 		managed bool
 	}
 	scanned := map[string]binEntry{}
-	entries, readDirErr := os.ReadDir(paths.Bin)
+	entries, readDirErr := os.ReadDir(dir)
 	if readDirErr != nil && !os.IsNotExist(readDirErr) {
 		return nil, readDirErr
 	}
 	for _, entry := range entries {
-		path := filepath.Join(paths.Bin, entry.Name())
+		path := filepath.Join(dir, entry.Name())
 		info, statErr := os.Lstat(path)
 		if statErr != nil {
 			return nil, statErr
@@ -327,12 +433,12 @@ func buildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 			if !entry.symlink {
 				// Exactly transaction.ReadLink's outcome for a
 				// non-symlink at this path.
-				return nil, apperrors.New("binary_conflict", filepath.Base(filepath.Join(paths.Bin, name)))
+				return nil, apperrors.New("binary_conflict", filepath.Base(filepath.Join(dir, name)))
 			}
 			current = entry.target
 			managed = entry.managed
 		} else {
-			currentTarget, readErr := transaction.ReadLink(filepath.Join(paths.Bin, name))
+			currentTarget, readErr := transaction.ReadLink(filepath.Join(dir, name))
 			if readErr != nil {
 				return nil, readErr
 			}
@@ -348,13 +454,80 @@ func buildLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, old
 			}
 		}
 		if current != newTarget {
-			changes = append(changes, transaction.Link{Name: name, OldTarget: current, NewTarget: newTarget})
+			changes = append(changes, transaction.Link{Name: name, OldTarget: current, NewTarget: newTarget, Dir: journalDir})
 		}
 	}
 	// Names are unique (keys of `all`), so this total order needs no stable
 	// tie-breaking; output is deterministic.
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Name < changes[j].Name })
 	return changes, nil
+}
+
+// BuildEnvLinkChanges computes the env-root link diff for the target
+// profile (oldSettings -> newSettings, same profile): names map to the
+// same PackageLinkMap targets as the farm, rooted at
+// profiles/<name>/env/bin instead of the global Bin. Empty when the
+// profile name is unset or changes (profile switching is expressed
+// through the farm diff plus each profile's own already-synced root).
+func BuildEnvLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings) ([]transaction.Link, error) {
+	return buildEnvLinkChanges(paths, oldDB, newDB, oldSettings, newSettings, false)
+}
+
+// BuildEnvLinkChangesRepairTolerant is BuildEnvLinkChanges with a
+// lenient NEW-side map, mirroring BuildLinkChangesRepairTolerant for
+// commitPackagePlan's repair-progress path.
+func BuildEnvLinkChangesRepairTolerant(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings) ([]transaction.Link, error) {
+	return buildEnvLinkChanges(paths, oldDB, newDB, oldSettings, newSettings, true)
+}
+
+func buildEnvLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, oldSettings, newSettings domain.Settings, lenientNew bool) ([]transaction.Link, error) {
+	if newSettings.ProfileName == "" || oldSettings.ProfileName != newSettings.ProfileName {
+		return nil, nil
+	}
+	envBin, err := profilefiles.EnvBinPath(paths.Profiles, newSettings.ProfileName)
+	if err != nil {
+		return nil, err
+	}
+	oldLinks, err := packageLinkMapFromPackagesLenient(paths, store.PackagesForProfile(oldDB, oldSettings.ProfileName), oldSettings)
+	if err != nil {
+		return nil, err
+	}
+	var newLinks map[string]string
+	if lenientNew {
+		newLinks, err = packageLinkMapFromPackagesLenient(paths, store.PackagesForProfile(newDB, newSettings.ProfileName), newSettings)
+	} else {
+		newLinks, err = packageLinkMapFromPackages(paths, store.PackagesForProfile(newDB, newSettings.ProfileName), newSettings)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return diffLinksInDir(paths, envBin, envBin, oldLinks, newLinks)
+}
+
+// EnvRootStale reports whether the profile's env root does not yet
+// mirror settings' desired link map (missing dir, missing/wrong links,
+// or managed orphans). Legacy installs (links only in the global Bin)
+// report stale until the first post-upgrade mutating op materializes
+// the env root; an empty desired map never reports stale.
+func EnvRootStale(paths platform.AppPaths, db domain.Database, settings domain.Settings) (bool, error) {
+	if settings.ProfileName == "" {
+		return false, nil
+	}
+	desired, err := PackageLinkMap(paths, db, settings)
+	if err != nil || len(desired) == 0 {
+		return false, err
+	}
+	envBin, err := profilefiles.EnvBinPath(paths.Profiles, settings.ProfileName)
+	if err != nil {
+		return false, err
+	}
+	changes, err := diffLinksInDir(paths, envBin, envBin, desired, desired)
+	if err != nil {
+		// A conflicted env entry must go through the real commit path,
+		// which re-derives and refuses properly.
+		return true, nil
+	}
+	return len(changes) > 0, nil
 }
 
 // linkPackagesReusable reports whether PackagesForProfile(newDB,
@@ -547,6 +720,26 @@ func managedCommandTarget(paths platform.AppPaths, command, target string) bool 
 		return false
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
+	// Compat-farm through-current target: .farm/current/bin/<name>
+	// (the farm link string is profile-invariant; `current` decides
+	// which profile's env root resolves).
+	if len(parts) == 4 && parts[0] == ".farm" && parts[1] == "current" && parts[2] == "bin" {
+		if command != "" && parts[3] != command {
+			return false
+		}
+		return target == profilefiles.FarmLinkTarget(paths.Profiles, parts[3])
+	}
+	// Farm `current` flip target (and generic scan): a profile env root
+	// <name>/env. Validated as a real env-root path for a valid profile.
+	if len(parts) == 2 && parts[1] == "env" && (command == "" || command == "current") {
+		expected, pathErr := profilefiles.EnvRootPath(paths.Profiles, parts[0]+".toml")
+		return pathErr == nil && expected == target
+	}
+	// Direct env-bin link target: <name>/env/bin/<tool>.
+	if len(parts) == 4 && parts[1] == "env" && parts[2] == "bin" && (command == "" || parts[3] == command) {
+		expected, pathErr := profilefiles.EnvBinPath(paths.Profiles, parts[0]+".toml")
+		return pathErr == nil && filepath.Join(expected, parts[3]) == target
+	}
 	if len(parts) != 4 || parts[1] != "launchers" || (command != "" && parts[3] != command) {
 		return false
 	}

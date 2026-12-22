@@ -97,6 +97,79 @@ func ManifestPath(profilesDir, profile, id string) (string, error) {
 	return filepath.Join(dir, id+".json"), nil
 }
 
+// EnvRootPath returns the per-profile environment root directory
+// (profiles/<name>/env). It is created lazily at profile creation or
+// first commit — never via the global catalog list.
+func EnvRootPath(profilesDir, profile string) (string, error) {
+	filename, err := Filename(strings.TrimSuffix(profile, ".toml"))
+	if err != nil {
+		return "", err
+	}
+	if _, err := ProfilePath(profilesDir, filename); err != nil {
+		return "", err
+	}
+	name := strings.TrimSuffix(filename, ".toml")
+	profileDir := filepath.Join(profilesDir, name)
+	envRoot := filepath.Join(profileDir, "env")
+	for _, dir := range []string{profileDir, envRoot} {
+		info, statErr := os.Lstat(dir)
+		if os.IsNotExist(statErr) {
+			continue
+		}
+		if statErr != nil {
+			return "", apperrors.Wrap("io_error", "inspect profile env root", statErr)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", apperrors.New("invalid_config", "profile env root path must contain only real directories")
+		}
+	}
+	if !platform.PathWithin(profilesDir, envRoot) {
+		return "", apperrors.New("invalid_config", "profile env root is outside the profiles directory")
+	}
+	return envRoot, nil
+}
+
+// EnvBinPath returns the per-profile env bin directory
+// (profiles/<name>/env/bin) holding that profile's tool links.
+func EnvBinPath(profilesDir, profile string) (string, error) {
+	envRoot, err := EnvRootPath(profilesDir, profile)
+	if err != nil {
+		return "", err
+	}
+	binDir := filepath.Join(envRoot, "bin")
+	info, statErr := os.Lstat(binDir)
+	if statErr == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", apperrors.New("invalid_config", "profile env bin path must be a real directory")
+		}
+	} else if !os.IsNotExist(statErr) {
+		return "", apperrors.Wrap("io_error", "inspect profile env bin", statErr)
+	}
+	return binDir, nil
+}
+
+// FarmRootPath returns the compat-farm root (profiles/.farm). The
+// farm's single `current` symlink lives here and points at the active
+// profile's env root; global-bin farm links resolve through it, so
+// switching profiles is one atomic symlink flip, never a per-link
+// rewrite of the global bin.
+func FarmRootPath(profilesDir string) string {
+	return filepath.Join(profilesDir, ".farm")
+}
+
+// FarmCurrentPath returns the farm `current` symlink path.
+func FarmCurrentPath(profilesDir string) string {
+	return filepath.Join(FarmRootPath(profilesDir), "current")
+}
+
+// FarmLinkTarget returns the through-current target every global-bin
+// farm link for name carries, regardless of which profile is active:
+// <profiles>/.farm/current/bin/<name>. The string is profile-invariant;
+// only the `current` flip changes resolution.
+func FarmLinkTarget(profilesDir, name string) string {
+	return filepath.Join(FarmRootPath(profilesDir), "current", "bin", name)
+}
+
 // PointerPath returns the path of the current-generation pointer file.
 func PointerPath(profilesDir, profile string) (string, error) {
 	dir, err := Directory(profilesDir, profile)
