@@ -312,10 +312,15 @@ func PreviewCloneProfileDeclaration(paths platform.AppPaths, src, dst string) er
 // generation, seeds the destination with a fresh generation carrying
 // the same Enabled/Closure/Frozen/channel snapshot (rebuilt for the
 // destination profile name, with a new ID and digest) so the clone is
-// usable immediately without a profiles update. A source with no
-// generations yields a declaration-only clone. The current profile is
-// not switched and no bin links are touched. If seeding fails, the
-// partially written destination is removed.
+// usable immediately without a profiles update. The seeded generation
+// seals the CURRENT store freeze registry (like every other
+// post-change seal), not the source generation's older snapshot: the
+// seed's fresh CreatedAt would otherwise make the stale snapshot the
+// newest one and regress FrozenPackages on a cache rebuild. A source
+// with no generations yields a declaration-only clone; a source whose
+// current generation manifest is corrupt/missing fails the clone. The
+// current profile is not switched and no bin links are touched. If
+// seeding fails, the partially written destination is removed.
 func CloneProfileDeclaration(paths platform.AppPaths, src, dst string) error {
 	if err := config.EnsureConfiguration(paths); err != nil {
 		return err
@@ -359,7 +364,10 @@ func CloneProfileDeclaration(paths platform.AppPaths, src, dst string) error {
 
 // seedClonedGeneration writes dst's first generation from src's current
 // generation snapshot, plus dst's current-generation pointer. A src
-// with no generations (or no current pointer) seeds nothing.
+// with no generations (or no current pointer) seeds nothing. A src
+// whose current pointer names a generation that List did not return
+// (corrupt/skipped or missing manifest) fails: silently falling back
+// to a declaration-only clone would resurrect the dead-copy bug.
 func seedClonedGeneration(paths platform.AppPaths, src, dst, srcFilename, dstFilename string) error {
 	generations, current, err := config.ListProfileGenerations(paths, src)
 	if err != nil {
@@ -378,17 +386,24 @@ func seedClonedGeneration(paths platform.AppPaths, src, dst, srcFilename, dstFil
 		}
 	}
 	if !found {
-		return nil
+		return apperrors.New("invalid_database", fmt.Sprintf("source profile %s current generation %s is corrupt or missing (manifest %s.json)", src, current, current))
 	}
 	seeded, err := profilefiles.NewGenerationWithSnapshot(srcGen.Enabled, srcGen.Closure, srcGen.Frozen, dstFilename, srcGen.Channels)
 	if err != nil {
 		return err
 	}
-	if srcGen.FrozenGlobal != nil {
-		seeded, err = profilefiles.WithFrozenGlobal(seeded, *srcGen.FrozenGlobal)
-		if err != nil {
-			return err
-		}
+	// Seal the CURRENT store freeze registry, mirroring InstallProfile
+	// and commitPackagePlan. Never copy srcGen.FrozenGlobal: the seed
+	// is stamped CreatedAt=now, so a copied stale snapshot would win
+	// newest-snapshot derivation and regress FrozenPackages on rebuild.
+	// A DB load failure aborts the clone rather than sealing a guess.
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		return err
+	}
+	seeded, err = profilefiles.WithFrozenGlobal(seeded, db.FrozenPackages)
+	if err != nil {
+		return err
 	}
 	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, seeded.Profile, seeded.ID)
 	if err != nil {

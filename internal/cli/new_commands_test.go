@@ -14,7 +14,9 @@ import (
 
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
+	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/settingsformat"
 	"github.com/oversonv/snowman/internal/store"
 )
@@ -383,6 +385,146 @@ func TestProfilesCloneEnvListMatchesSrcImmediately(t *testing.T) {
 	binAfter := binSnapshot()
 	if binAfter != binBefore {
 		t.Fatalf("clone touched global bin farm:\nbefore %s\nafter  %s", binBefore, binAfter)
+	}
+}
+
+// sealCloneGenFixture writes a current generation for filename with explicit
+// CreatedAt, channel snapshot and sealed FrozenGlobal (when global != nil),
+// and points .generation at it. Returns the generation ID.
+func sealCloneGenFixture(t *testing.T, paths AppPaths, filename string, createdAt time.Time, enabled []string, closure, frozen, global map[string]string, channels []domain.ChannelSnapshot) string {
+	t.Helper()
+	generation, err := profilefiles.NewGenerationWithSnapshot(enabled, closure, frozen, filename, channels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation.CreatedAt = createdAt
+	if global != nil {
+		generation, err = profilefiles.WithFrozenGlobal(generation, global)
+	} else {
+		generation.Digest, err = profilefiles.Digest(generation)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, filename, generation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := profilefiles.Encode(generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.AtomicWriteFile(manifestPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pointerPath, err := profilefiles.PointerPath(paths.Profiles, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.AtomicWriteFile(pointerPath, []byte(generation.ID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return generation.ID
+}
+
+// Police Finding 1 regression: the seeded clone generation is stamped
+// CreatedAt=now, so copying src's stale FrozenGlobal snapshot would make
+// it the NEWEST snapshot and regress FrozenPackages on rebuild. The clone
+// must seal the CURRENT registry (S2), exactly like production seals.
+func TestProfilesCloneSealsCurrentRegistryNotSrcSnapshot(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	paths := sandboxPathsForHome(t, t.TempDir())
+	if _, err := config.LoadSettings(paths); err != nil {
+		t.Fatalf("initialize profile configuration: %v", err)
+	}
+	if err := app.InstallProfile(paths, "src"); err != nil {
+		t.Fatalf("install src: %v", err)
+	}
+	if err := app.InstallProfile(paths, "other"); err != nil {
+		t.Fatalf("install other: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	channels := []domain.ChannelSnapshot{{Name: "main", URL: "https://example.invalid/main", Format: "deb", IndexIdentity: "idx1"}}
+	// T1: src sealed with registry S1 = {x frozen}.
+	sealCloneGenFixture(t, paths, "src.toml", base,
+		[]string{}, map[string]string{}, map[string]string{"x": "1.0.0"},
+		map[string]string{"x": "1.0.0"}, channels)
+	// T2: other profile changes the registry: x unfrozen, y frozen (S2).
+	sealCloneGenFixture(t, paths, "other.toml", base.Add(time.Hour),
+		[]string{}, map[string]string{}, map[string]string{"y": "2.0.0"},
+		map[string]string{"y": "2.0.0"}, nil)
+	// Current DB registry is S2 (post-T2 committed state).
+	db, err := store.LoadDatabase(paths.Database)
+	if err != nil {
+		t.Fatalf("load db: %v", err)
+	}
+	db.FrozenPackages = map[string]string{"y": "2.0.0"}
+	if err := store.SaveDatabase(paths.Database, db); err != nil {
+		t.Fatalf("save db: %v", err)
+	}
+
+	if err := app.CloneProfileDeclaration(paths, "src", "dst"); err != nil {
+		t.Fatalf("clone src->dst: %v", err)
+	}
+	gens, current, err := config.ListProfileGenerations(paths, "dst")
+	if err != nil || len(gens) != 1 || current == "" || gens[0].ID != current {
+		t.Fatalf("dst generations=%d current=%q err=%v; want one seeded current", len(gens), current, err)
+	}
+	seeded := gens[0]
+	if seeded.Profile != "dst.toml" {
+		t.Errorf("seeded profile=%q, want dst.toml", seeded.Profile)
+	}
+	if seeded.FrozenGlobal == nil {
+		t.Fatal("seeded FrozenGlobal is nil, want sealed current registry snapshot")
+	}
+	if len(*seeded.FrozenGlobal) != 1 || (*seeded.FrozenGlobal)["y"] != "2.0.0" {
+		t.Errorf("seeded FrozenGlobal=%v, want S2 {y:2.0.0}, not src S1 {x:1.0.0}", *seeded.FrozenGlobal)
+	}
+	if len(seeded.Channels) != 1 || seeded.Channels[0] != channels[0] {
+		t.Errorf("seeded Channels=%v, want src snapshot %v", seeded.Channels, channels)
+	}
+	if seeded.Frozen["x"] != "1.0.0" {
+		t.Errorf("seeded per-profile Frozen=%v, want src pin x retained", seeded.Frozen)
+	}
+
+	// Delete the cache: rebuild derivation must yield S2, not stale S1.
+	if err := os.Remove(paths.Database); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := store.LoadDatabaseWithOptions(paths.Database, true)
+	if err != nil {
+		t.Fatalf("rebuild load: %v", err)
+	}
+	if len(rebuilt.FrozenPackages) != 1 || rebuilt.FrozenPackages["y"] != "2.0.0" {
+		t.Fatalf("rebuilt FrozenPackages=%v, want S2 {y:2.0.0} (x must not resurrect, y must not vanish)", rebuilt.FrozenPackages)
+	}
+}
+
+// Corrupt current manifest in src: List skips it, so the current ID is
+// unresolvable. Clone must FAIL naming the corrupt generation and roll
+// back (no dst declaration left), not silently produce a dead clone.
+// This also exercises the seed-failure rollback path.
+func TestProfilesCloneCorruptCurrentSrcFailsAndRollsBack(t *testing.T) {
+	paths := setupCloneEditHome(t)
+	manifestPath := filepath.Join(paths.Profiles, "work", "generations", "showgen2.json")
+	if err := os.WriteFile(manifestPath, []byte("this is not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCaptureBoth(t, []string{"profiles", "clone", "work", "play"})
+	if code == 0 {
+		t.Fatalf("clone of corrupt-current src succeeded, want failure; stderr=%q", stderr)
+	}
+	if !strings.Contains(stderr, "showgen2") {
+		t.Errorf("clone error should name corrupt current generation showgen2, stderr=%q", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Profiles, "play.toml")); !os.IsNotExist(err) {
+		t.Errorf("rolled-back clone left play.toml behind (stat err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Profiles, "play")); !os.IsNotExist(err) {
+		t.Errorf("rolled-back clone left profiles/play dir behind (stat err=%v)", err)
 	}
 }
 
