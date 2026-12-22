@@ -97,16 +97,6 @@ func channelInstallPlan(paths platform.AppPaths, repoURLs []string, keyring, exp
 	return probe.Channels, added, overwritten, nil
 }
 
-// PreviewChannelInstall validates a channel install (arguments, name,
-// keyring/format via NormalizeSettings) and returns the channels that
-// would be added or overwritten, without writing channels.json. No
-// network fetch is attempted: URL/keyring reachability cannot be
-// previewed offline and is not claimed by the preview output.
-func PreviewChannelInstall(paths platform.AppPaths, repoURLs []string, keyring, explicitName, format string, force bool) (added, overwritten []domain.Channel, err error) {
-	_, added, overwritten, err = channelInstallPlan(paths, repoURLs, keyring, explicitName, format, "", force, true)
-	return added, overwritten, err
-}
-
 // ChannelInstallManyWithForceDryRun commits a channel install planned
 // by channelInstallPlan (used by the CLI so --force/--dry-run share the
 // exact validation path).
