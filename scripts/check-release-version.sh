@@ -30,7 +30,7 @@ if [ -n "$tag_version" ]; then
 	*[!0-9A-Za-z.+-]*|'') fail "invalid release tag '$tag' (expected vX.Y.Z)" ;;
 	esac
 	if [ "$tag_version" != "$json_version" ]; then
-		fail "tag $tag (version $tag_version) != internal/cli/snowman.json version $json_version; bump snowman.json (and snowman_test.go expectations) to match the tag before releasing"
+		fail "tag $tag (version $tag_version) != internal/cli/snowman.json version $json_version; bump snowman.json (and internal/cli/cli_usage_test.go expectations) to match the tag before releasing"
 	fi
 fi
 
