@@ -11,7 +11,7 @@ import (
 var knownFlagTokens = []string{
 	"-h", "--help", "-n", "--dry-run", "-y", "--yes", "-q", "--quiet",
 	"--refresh", "--installed", "--json", "--version", "--debug",
-	"--profile", "--keyring", "--name", "--format", "--gc", "--check",
+	"--profile", "--keyring", "--name", "--gc", "--check",
 	"--no-deps", "--reinstall", "--force", "--no-color",
 }
 

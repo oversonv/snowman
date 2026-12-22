@@ -15,8 +15,8 @@ import (
 )
 
 // writeMaintainerFixture writes a store artifact in the exact legacy
-// shape produced by inspection+extraction for a package with
-// maintainer scripts (e.g. Termux uv postinst): the script file exists
+// shape produced by SPKG inspection+extraction for a package with
+// a recorded maintainer script: the script file exists
 // on disk under maintainer/, but InstalledPackage.Files (payload +
 // package.toml + checksums.sha256) excludes it. includeInFiles
 // additionally records maintainer/* in Files (hand-built records).

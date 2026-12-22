@@ -60,20 +60,20 @@ func TestInstalledPackageWireFormat(t *testing.T) {
 		"dir", "source", "dependencies", "files", "entrypoints",
 	})
 	assertNoKeys(t, "zero InstalledPackage", got,
-		"frozen", "description", "architecture", "size", "provides",
+		"frozen", "description", "architecture", "size",
 		"maintainer_scripts", "modes")
 
 	full := domain.InstalledPackage{
 		Name: "demo", Version: "1.0", Hash: "h", ManifestHash: "mh",
 		ChecksumsHash: "ch", Dir: "d", Source: "main", Description: "demo pkg",
-		Architecture: "amd64", Size: 42, Provides: "virt",
+		Architecture: "amd64", Size: 42,
 		Dependencies: []string{"dep#1"}, Files: []string{"bin/demo"},
 		Entrypoints: []string{"demo"}, MaintainerScripts: []string{"postinst"},
 		Modes: map[string]uint32{"bin/demo": 0o755},
 	}
 	got = marshalMap(t, full)
 	assertKeys(t, "full InstalledPackage", got, []string{
-		"description", "architecture", "size", "provides",
+		"description", "architecture", "size",
 		"maintainer_scripts", "modes",
 	})
 	assertNoKeys(t, "full InstalledPackage", got, "frozen")
@@ -138,26 +138,19 @@ func TestSettingsWireFormatExcludesRuntimeState(t *testing.T) {
 func TestChannelWireFormat(t *testing.T) {
 	minimal := marshalMap(t, domain.Channel{Name: "main", URL: "https://example.org/repo"})
 	assertKeys(t, "minimal Channel", minimal, []string{"name", "url"})
-	assertNoKeys(t, "minimal Channel", minimal,
-		"distribution", "component", "architecture", "keyring")
+	assertNoKeys(t, "minimal Channel", minimal, "keyring")
 
 	full := marshalMap(t, domain.Channel{
-		Name: "main", URL: "https://example.org/repo", Distribution: "stable",
-		Component: "main", Architecture: "amd64", Keyring: "/keys/main.gpg",
+		Name: "main", URL: "https://example.org/repo", Keyring: "/keys/main.gpg",
 	})
-	assertKeys(t, "full Channel", full, []string{
-		"distribution", "component", "architecture", "keyring",
-	})
+	assertKeys(t, "full Channel", full, []string{"name", "url", "keyring"})
 }
 
 func TestRepositoryIndexIsNeverSerialized(t *testing.T) {
 	// Every field is json:"-": an index is a transient parse result.
 	// Serializing it (even as {}) must not grow keys if a field is added.
 	idx := domain.RepositoryIndex{
-		Packages:         map[string]map[string]domain.RepositoryVersion{"demo": {}},
-		Provides:         map[string][]string{"virt": {"demo"}},
-		ProvidesVersions: map[string][]domain.ProvidedPackage{"virt": {{Package: "demo", Version: "1.0"}}},
-		Debian:           true,
+		Packages: map[string]map[string]domain.RepositoryVersion{"demo": {}},
 	}
 	raw, err := json.Marshal(idx)
 	if err != nil {
@@ -167,10 +160,10 @@ func TestRepositoryIndexIsNeverSerialized(t *testing.T) {
 		t.Fatalf("RepositoryIndex marshaled to %s, want {}", raw)
 	}
 	var back domain.RepositoryIndex
-	if err := json.Unmarshal([]byte(`{"Packages":{},"Debian":true}`), &back); err != nil {
+	if err := json.Unmarshal([]byte(`{"Packages":{}}`), &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Packages != nil || back.Debian {
+	if back.Packages != nil {
 		t.Fatalf("json:\"-\" fields populated from JSON: %#v", back)
 	}
 }

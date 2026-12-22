@@ -24,12 +24,10 @@ var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // ValidChannelName reports whether name is a valid channel name.
 func ValidChannelName(name string) bool { return channelNamePattern.MatchString(name) }
 
-// SEC-07: plain-HTTP channels. Package integrity over http still rests on
-// the signed Release + SHA-256 chain, so http is accepted (LAN/local
-// mirrors are legitimate Debian-ecosystem usage and there is no
-// allow-insecure opt-out flag to escape a refusal through); but a
-// non-loopback http channel exposes repository metadata and download
-// patterns in cleartext, so it is surfaced once per URL per process —
+// SEC-07: plain-HTTP channels. Package integrity over HTTP still rests on
+// the signed SPKG index plus per-package SHA-256 values, so HTTP is accepted
+// for local/LAN mirrors; but a non-loopback HTTP channel exposes repository
+// metadata and download patterns in cleartext, so it is surfaced once per URL per process —
 // NormalizeSettings is the single ingest point for every loader and for
 // channel install, so install-time and load-time both warn. Loopback
 // (127.0.0.0/8, ::1, localhost/*.localhost) stays silent: local mirrors
@@ -59,7 +57,7 @@ func warnPlainHTTPChannelOnce(channel domain.Channel) {
 	plainHTTPChannelWarned.seen[channel.URL] = true
 	plainHTTPChannelWarned.Unlock()
 	console.RenderWarningTree(os.Stderr,
-		fmt.Sprintf("channel %q uses plain HTTP (%s); repository metadata and package downloads are not encrypted — use HTTPS where possible; package integrity is still verified via the signed Release and package hashes", channel.Name, channel.URL),
+		fmt.Sprintf("channel %q uses plain HTTP (%s); repository metadata and package downloads are not encrypted — use HTTPS where possible; package integrity is still verified via the signed SPKG index and package hashes", channel.Name, channel.URL),
 		"", "", console.ColorsEnabled(os.Stderr))
 }
 
@@ -78,25 +76,15 @@ func NormalizeSettings(settings *domain.Settings) error {
 	for _, channel := range settings.Channels {
 		channel.Name = strings.TrimSpace(channel.Name)
 		channel.URL = strings.TrimSpace(channel.URL)
-		channel.Format = strings.TrimSpace(channel.Format)
-		switch channel.Format {
-		case "", "apt", "spkg":
-		default:
-			return apperrors.New("invalid_config", "channel format must be \"apt\" or \"spkg\"")
-		}
 		channel.Keyring = os.ExpandEnv(strings.TrimSpace(channel.Keyring))
 		if strings.HasPrefix(channel.Keyring, "~/") {
 			if home, err := os.UserHomeDir(); err == nil {
 				channel.Keyring = filepath.Join(home, channel.Keyring[2:])
 			}
 		}
-		channel = domain.DefaultChannel(channel)
 		parsedURL, urlErr := url.Parse(channel.URL)
 		if !channelNamePattern.MatchString(channel.Name) || urlErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 			return apperrors.New("invalid_config", "channels require a valid name and a clean HTTP(S) repository URL")
-		}
-		if !domain.ValidToken(channel.Distribution) || !domain.ValidToken(channel.Component) || !domain.ValidDebianArchitecture(channel.Architecture) {
-			return apperrors.New("invalid_config", "channel distribution, component, or architecture is invalid")
 		}
 		if channel.Keyring != "" {
 			if !filepath.IsAbs(channel.Keyring) {
@@ -240,13 +228,8 @@ func EncodeSettingsTOML(settings domain.Settings) string {
 	} else {
 		out.WriteString("channels = [\n")
 		for _, channel := range settings.Channels {
-			formatPart := ""
-			if channel.Format != "" {
-				formatPart = ", format = " + toml.Quote(channel.Format)
-			}
-			fmt.Fprintf(&out, "  { name = %s, url = %s, distribution = %s, component = %s, architecture = %s, keyring = %s%s },\n",
-				toml.Quote(channel.Name), toml.Quote(channel.URL), toml.Quote(channel.Distribution),
-				toml.Quote(channel.Component), toml.Quote(channel.Architecture), toml.Quote(channel.Keyring), formatPart)
+			fmt.Fprintf(&out, "  { name = %s, url = %s, keyring = %s },\n",
+				toml.Quote(channel.Name), toml.Quote(channel.URL), toml.Quote(channel.Keyring))
 		}
 		out.WriteString("]\n")
 	}
@@ -277,7 +260,9 @@ func ParseSettingsTOML(input string) (domain.Settings, error) {
 			if !ok {
 				return settings, fmt.Errorf("each channel must be a TOML table")
 			}
-			tomlWarnUnknownKeys(fields, "channel entry", "name", "url", "distribution", "component", "architecture", "keyring", "format")
+			if err := tomlRejectUnknownKeys(fields, "channel entry", "name", "url", "keyring"); err != nil {
+				return settings, err
+			}
 			name, nameOK := tomlString(fields, "name")
 			repoURL, urlOK := tomlString(fields, "url")
 			if !nameOK || !urlOK {
@@ -285,11 +270,7 @@ func ParseSettingsTOML(input string) (domain.Settings, error) {
 			}
 			channel := domain.Channel{Name: name, URL: repoURL}
 			for key, target := range map[string]*string{
-				"distribution": &channel.Distribution,
-				"component":    &channel.Component,
-				"architecture": &channel.Architecture,
-				"keyring":      &channel.Keyring,
-				"format":       &channel.Format,
+				"keyring": &channel.Keyring,
 			} {
 				if value, exists := fields[key]; exists {
 					text, ok := value.(string)
@@ -340,24 +321,22 @@ func EncodeProfileTOML(enabled []string) string {
 }
 
 func DefaultSettings() domain.Settings {
-	channels := []domain.Channel{}
+	var keyring string
 	switch platform.GOOS {
 	case "android":
 		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
 		if prefix == "" {
 			prefix = "/data/data/com.termux/files/usr"
 		}
-		channels = append(channels, domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main", Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(), Keyring: filepath.Join(prefix, "share", "termux-keyring")})
-		channels = append(channels, domain.Channel{Name: "spkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")})
+		keyring = filepath.Join(prefix, "share", "snowman", "snowpkg.gpg")
 	case "linux":
-		arch := platform.DebianArchitecture()
-		channels = append(channels, domain.Channel{Name: "debian", URL: "https://deb.debian.org/debian", Distribution: "stable", Component: "main", Architecture: arch, Keyring: "/usr/share/keyrings/debian-archive-keyring.gpg"})
 		home, _ := os.UserHomeDir()
 		if home == "" {
 			home = os.Getenv("HOME")
 		}
-		channels = append(channels, domain.Channel{Name: "spkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg", Keyring: filepath.Join(home, ".local", "share", "snowman", "snowpkg.gpg")})
+		keyring = filepath.Join(home, ".local", "share", "snowman", "snowpkg.gpg")
 	}
+	channels := []domain.Channel{{Name: "spkg", URL: "https://oversonv.github.io/snowpkg", Keyring: keyring}}
 	return domain.Settings{Channels: channels, Enabled: []string{}}
 }
 
@@ -374,6 +353,19 @@ func DefaultSettings() domain.Settings {
 // duplicate-channel warning in NormalizeSettings already does) because
 // config's reportWarning cannot be used without an import cycle, and the
 // parse entry points have no warning callback.
+func tomlRejectUnknownKeys(values map[string]any, context string, allowed ...string) error {
+	known := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		known[key] = true
+	}
+	for key := range values {
+		if !known[key] {
+			return fmt.Errorf("unsupported field %q in %s", key, context)
+		}
+	}
+	return nil
+}
+
 func tomlWarnUnknownKeys(values map[string]any, context string, allowed ...string) {
 	known := make(map[string]bool, len(allowed))
 	for _, key := range allowed {

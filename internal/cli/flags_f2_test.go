@@ -14,8 +14,7 @@ import (
 	"github.com/oversonv/snowman/internal/store"
 )
 
-// Lane F2 (spec 02 §A/§B.1) end-to-end CLI tests over the signed APT
-// fixture repository (newTestRepository/makeTestPackage).
+// Lane F2 end-to-end CLI tests over the signed SPKG fixture repository.
 
 func f2SetupHome(t *testing.T, serverURL string) AppPaths {
 	t.Helper()
@@ -23,18 +22,9 @@ func f2SetupHome(t *testing.T, serverURL string) AppPaths {
 	prefix := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PREFIX", prefix)
-	statusPath := filepath.Join(prefix, "var", "lib", "dpkg", "status")
-	if err := os.MkdirAll(filepath.Dir(statusPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Deterministic system packages: nothing f2 depends on is "system".
-	if err := os.WriteFile(statusPath, []byte("Package: fixture-system-pkg\nStatus: install ok installed\nVersion: 1.0\nArchitecture: "+platform.DebianArchitecture()+"\n\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SNOWMAN_DPKG_STATUS", statusPath)
 	paths := platform.PathsForHome(home)
 	settings := Settings{Channels: []Channel{{
-		Name: "fixture", URL: serverURL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(),
+		Name: "fixture", URL: serverURL,
 	}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
@@ -213,12 +203,12 @@ func TestF2CLIForceDowngrade(t *testing.T) {
 // --reinstall re-downloads the already-installed same version; without
 // the flag the same request downloads nothing.
 func TestF2CLIReinstallRedownloads(t *testing.T) {
-	var debDownloads atomic.Int64
+	var spkgDownloads atomic.Int64
 	server := newTestRepositoryWithRequestHook(t, map[string][]byte{
 		"demo-1": makeTestPackage(t, "demo", "1.0.0", nil, []byte("#!/bin/sh\nprintf 'demo-v1\\n'\n")),
 	}, func(w http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, ".deb") {
-			debDownloads.Add(1)
+		if strings.HasSuffix(r.URL.Path, ".spkg") {
+			spkgDownloads.Add(1)
 		}
 		return false
 	})
@@ -228,23 +218,23 @@ func TestF2CLIReinstallRedownloads(t *testing.T) {
 	if code := f2Install(t, "fixture#demo#1.0.0"); code != 0 {
 		t.Fatalf("install demo exited %d", code)
 	}
-	if debDownloads.Load() == 0 {
-		t.Fatal("first install downloaded no .deb, fixture broken")
+	if spkgDownloads.Load() == 0 {
+		t.Fatal("first install downloaded no .spkg, fixture broken")
 	}
 
-	debDownloads.Store(0)
+	spkgDownloads.Store(0)
 	if code := f2Install(t, "fixture#demo#1.0.0"); code != 0 {
 		t.Fatalf("repeat install exited %d", code)
 	}
-	if got := debDownloads.Load(); got != 0 {
-		t.Fatalf("repeat install without --reinstall downloaded %d .deb(s), want 0 (skip as up-to-date)", got)
+	if got := spkgDownloads.Load(); got != 0 {
+		t.Fatalf("repeat install without --reinstall downloaded %d .spkg(s), want 0 (skip as up-to-date)", got)
 	}
 
 	if code := f2Install(t, "fixture#demo#1.0.0", "--reinstall"); code != 0 {
 		t.Fatalf("reinstall exited %d", code)
 	}
-	if got := debDownloads.Load(); got == 0 {
-		t.Fatal("--reinstall downloaded no .deb, want a fresh download of the installed version")
+	if got := spkgDownloads.Load(); got == 0 {
+		t.Fatal("--reinstall downloaded no .spkg, want a fresh download of the installed version")
 	}
 	if got := f2ProfilePackages(t, paths)["demo"]; got.Version != "1.0.0" {
 		t.Fatalf("after --reinstall demo = %+v, want still 1.0.0", got)

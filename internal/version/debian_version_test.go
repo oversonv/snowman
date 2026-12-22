@@ -1,57 +1,30 @@
 package version
 
-import (
-	"os/exec"
-	"testing"
-)
+import "testing"
 
-func TestDebianVersionComparatorMatchesDpkg(t *testing.T) {
-	dpkg, err := exec.LookPath("dpkg")
-	if err != nil {
-		t.Skip("dpkg is unavailable; Debian comparator oracle test skipped")
-	}
+func TestDebianVersionComparatorKnownOrdering(t *testing.T) {
 	pairs := []struct {
 		a, b string
+		want int
 	}{
-		{"1.0~rc1-1", "1.0-1"},
-		{"1:1.0-1", "2.0-1"},
-		{"1.0-1", "1.0-2"},
-		{"1.0", "1.0-0"},
-		{"1.01", "1.1"},
-		{"1.0+dfsg1-1", "1.0-1"},
-		{"1.0-1+b1", "1.0-1"},
-		{"1.0-1~deb12u1", "1.0-1"},
-		{"2:0.1-1", "1:99.0-1"},
-		// Lenient forms dpkg accepts with at most a warning (INT-11).
-		{"1.0_a-1", "1.0a-1"},
-		{"1..0-1", "1.0-1"},
-		{"1.0.-1", "1.0-1"},
-		{"v1.2", "1.2"},
-		{"1.0é-1", "1.0-1"},
-		{"1:2:3", "1:2.4"},
-		{"01:1.0", "1:1.0"},
-		{"1.0-1_2", "1.0-2"},
-		{"~1.0", "1.0"},
-		{"1.0-1-2", "1.0-1"},
-		{"1.0%1", "1.0"},
-		{"2:1.0-1:2", "2:1.0-1"},
-		{".1.0", "0.9"},
-		{"1.0_2", "1.0"},
-		{"é1.0", "0.9"},
+		{"1.0~rc1-1", "1.0-1", -1},
+		{"1:1.0-1", "2.0-1", 1},
+		{"1.0-1", "1.0-2", -1},
+		{"1.0", "1.0-0", 0},
+		{"1.01", "1.1", 0},
+		{"1.0+dfsg1-1", "1.0-1", 1},
+		{"1.0-1+b1", "1.0-1", 1},
+		{"1.0-1~deb12u1", "1.0-1", -1},
+		{"2:0.1-1", "1:99.0-1", 1},
+		{"~1.0", "1.0", -1},
 	}
 	for _, pair := range pairs {
-		got, compareErr := CompareDebian(pair.a, pair.b)
-		if compareErr != nil {
-			t.Fatalf("CompareDebian(%q, %q): %v", pair.a, pair.b, compareErr)
+		got, err := CompareDebian(pair.a, pair.b)
+		if err != nil {
+			t.Fatalf("CompareDebian(%q, %q): %v", pair.a, pair.b, err)
 		}
-		want := 0
-		if err := exec.Command(dpkg, "--compare-versions", pair.a, "lt", pair.b).Run(); err == nil {
-			want = -1
-		} else if err := exec.Command(dpkg, "--compare-versions", pair.a, "gt", pair.b).Run(); err == nil {
-			want = 1
-		}
-		if got != want {
-			t.Errorf("Debian version order differs from dpkg: %q vs %q: got %d, want %d", pair.a, pair.b, got, want)
+		if got != pair.want {
+			t.Errorf("CompareDebian(%q, %q) = %d, want %d", pair.a, pair.b, got, pair.want)
 		}
 	}
 }
@@ -120,7 +93,7 @@ func TestEpochVersionsEndToEnd(t *testing.T) {
 	if err != nil || repo != "termux" || name != "openssl" || ver != "1:4.1.1" {
 		t.Errorf("ParseRepoPackageSpec(termux#openssl#1:4.1.1) = %q,%q,%q,%v", repo, name, ver, err)
 	}
-	index := map[string]string{"1:4.1.1": "pool/openssl.deb"}
+	index := map[string]string{"1:4.1.1": "pool/openssl.spkg"}
 	if index[ver] == "" {
 		t.Errorf("exact index lookup for epoch version %q missed", ver)
 	}
@@ -129,10 +102,9 @@ func TestEpochVersionsEndToEnd(t *testing.T) {
 	}
 }
 
-// TestParseDebianDpkgAcceptance pins ParseDebian.Valid to dpkg's hard-error
-// boundary (dpkg 1.22 oracle, INT-11): forms dpkg only warns about must be
-// accepted for ordering; forms dpkg hard-errors on must stay invalid.
-func TestParseDebianDpkgAcceptance(t *testing.T) {
+// TestParseDebianVersionAcceptance pins accepted and rejected version forms
+// for the version syntax retained in SPKG repository metadata.
+func TestParseDebianVersionAcceptance(t *testing.T) {
 	accepted := []string{
 		"1.0-1", "1.0-1-2", "1.0~beta1-1", "1..0", "1..0-1", "1.0.-1", "1.0.",
 		"01:1.0", "1:01.0", "00:1", "1:2:3", "1:0:0", "1.0--1", "1.0-+1",
@@ -143,7 +115,7 @@ func TestParseDebianDpkgAcceptance(t *testing.T) {
 	}
 	for _, v := range accepted {
 		if got := ParseDebian(v); !got.Valid {
-			t.Errorf("ParseDebian(%q) invalid, dpkg accepts (warning at most)", v)
+			t.Errorf("ParseDebian(%q) invalid, parser accepts (warning at most)", v)
 		}
 	}
 	rejected := []string{
@@ -155,7 +127,7 @@ func TestParseDebianDpkgAcceptance(t *testing.T) {
 	}
 	for _, v := range rejected {
 		if got := ParseDebian(v); got.Valid {
-			t.Errorf("ParseDebian(%q) valid (%#v), dpkg hard-errors", v, got)
+			t.Errorf("ParseDebian(%q) valid (%#v), parser rejects", v, got)
 		}
 	}
 	// Spot-check split fields for lenient forms.

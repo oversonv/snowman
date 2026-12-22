@@ -14,7 +14,7 @@ import (
 // sink must return to the default stderr writer byte-for-byte.
 func TestWarningSinkCapturesProfileConflictWarning(t *testing.T) {
 	paths := duplicateTestPaths(t)
-	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo", Distribution: "stable", Component: "main", Architecture: "amd64"}}
+	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo"}}
 	if err := WriteChannels(paths.Channels, channels); err != nil {
 		t.Fatal(err)
 	}

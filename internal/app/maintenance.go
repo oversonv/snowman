@@ -75,7 +75,7 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 		}
 	}
 
-	for _, name := range []string{"gpgv", "xz"} {
+	for _, name := range []string{"gpgv", "zstd"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			add(DoctorFail, name+" not found in PATH", "")

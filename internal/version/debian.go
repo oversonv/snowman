@@ -14,17 +14,17 @@ type DebianVersion struct {
 
 // ParseDebian parses a Debian version string into epoch, upstream, and revision.
 //
-// Valid means "dpkg can order this string" (INT-11), mirroring dpkg's
+// Valid means "the Debian version ordering rules accept this string" (INT-11), matching Debian's
 // parse_version hard-error boundary rather than full Debian Policy:
-// dpkg hard-errors (rc 2) only on an empty/non-numeric/oversized epoch,
+// the Debian version parser rejects (rc 2) only on an empty/non-numeric/oversized epoch,
 // nothing after the epoch colon, an empty upstream, an empty revision,
 // and embedded whitespace. Everything else — a non-digit first upstream
 // character, "..", a trailing ".", characters outside the Policy sets
-// such as "_" — is a dpkg warning at most and still orders normally, so
-// it is accepted here and ordered bytewise like dpkg. Bytes <= 0x20 and
+// such as "_" — is a warning at most and still orders normally, so
+// it is accepted here and ordered bytewise using Debian version ordering. Bytes <= 0x20 and
 // 0x7f are rejected (embedded-space class / control bytes cannot appear
 // in a parsed control field); bytes >= 0x80 order as unsigned bytes,
-// matching dpkgCharOrder. An empty string is invalid even though dpkg's
+// matching Debian version ordering. An empty string is invalid even though the Debian version grammar
 // CLI treats it as version 0: here it denotes a missing field.
 func ParseDebian(value string) DebianVersion {
 	if value == "" {
@@ -45,7 +45,7 @@ func ParseDebian(value string) DebianVersion {
 				return DebianVersion{}
 			}
 		}
-		if !epochWithinDPKGLimit(value[:colon]) {
+		if !epochWithinDebianVersionLimit(value[:colon]) {
 			return DebianVersion{}
 		}
 		v.Epoch = value[:colon]
@@ -68,11 +68,11 @@ func ParseDebian(value string) DebianVersion {
 
 // parseDebianStrict is the pre-INT-11 strict Debian validity check,
 // retained ONLY for IsValid (user-spec validation). ParseDebian above is
-// deliberately lenient (dpkg-can-order) for repository/index and .deb
+// deliberately lenient (Debian-version-orderable) for repository/index and SPKG metadata
 // data; user-supplied versions in install/freeze specs must stay strict
 // so garbage like "latest" or "1..0" is rejected at parse time with a
 // usage error instead of flowing into store lookups. Do not use this
-// for index/deb data paths.
+// for repository-index and SPKG package metadata paths.
 func parseDebianStrict(value string) DebianVersion {
 	if value == "" || value != strings.TrimSpace(value) {
 		return DebianVersion{}
@@ -128,9 +128,9 @@ func isDebianRevisionChar(ch rune) bool {
 	return ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'Z' || strings.ContainsRune(".+~", ch)
 }
 
-// epochWithinDPKGLimit reports whether a digit-string epoch fits dpkg's
+// epochWithinDebianVersionLimit reports whether a digit-string epoch fits Debian's
 // signed-int epoch ("epoch in version is too big" above 2147483647).
-func epochWithinDPKGLimit(epoch string) bool {
+func epochWithinDebianVersionLimit(epoch string) bool {
 	trimmed := strings.TrimLeft(epoch, "0")
 	if len(trimmed) > 10 {
 		return false
@@ -207,7 +207,9 @@ func debianRevisionCompare(a, b string) int {
 	return 0
 }
 
-// CompareDebian compares two Debian version strings.
+// CompareDebian compares two Debian-compatible package version strings.
+// SPKG metadata may retain upstream versions in this syntax; no host package
+// manager is used to parse or compare them.
 func CompareDebian(a, b string) (int, error) {
 	va, vb := ParseDebian(a), ParseDebian(b)
 	if !va.Valid || !vb.Valid {

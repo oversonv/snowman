@@ -18,14 +18,14 @@ import (
 // zero on both parses). Profile gets the same treatment below.
 func FuzzParseSettingsTOMLNoPanic(f *testing.F) {
 	f.Add("channels = []\nenabled = []\n")
-	f.Add("[[channels]]\nname = \"termux\"\nurl = \"https://example.invalid/repo\"\n")
+	f.Add("[[channels]]\nname = \"custom\"\nurl = \"https://example.invalid/repo\"\n")
 	f.Add("enabled = true")
-	f.Add("# Termux main APT repository.\n" +
+	f.Add("# SPKG repository.\n" +
 		"channels = [\n" +
-		"  { name = \"termux\", url = \"https://packages-cf.termux.dev/apt/termux-main\", distribution = \"stable\", component = \"main\" },\n" +
+		"  { name = \"spkg\", url = \"https://example.invalid/snowpkg\" },\n" +
 		"]\n\n" +
 		"enabled = []\n")
-	f.Add("channels = [{ name = \"m\", url = \"https://example.invalid/r\", distribution = 123 }]\n")
+	f.Add("channels = [{ name = \"m\", url = \"https://example.invalid/r\", keyring = 123 }]\n")
 	f.Add("channels = []\n[telemetry]\nendpoint = \"https://example.invalid\"\n")
 	f.Add("enabled = [\"demo#1.0\", \"demo==1.0\"]\n")
 	f.Add("x = " + strings.Repeat("[", 101) + strings.Repeat("]", 101) + "\n")

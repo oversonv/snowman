@@ -7,7 +7,7 @@ import (
 	"sort"
 
 	"github.com/oversonv/snowman/internal/domain"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
@@ -23,9 +23,9 @@ import (
 // are excluded, as are channels never loaded.
 //
 // IndexIdentity comes from RepositoryIndex.IndexIdentity populated
-// by the loaders (apt: hash of decompressed Packages bytes; spkg:
-// hash of raw index.json). Synthetic/legacy loaders that leave it
-// empty fall back to a deterministic SHA-256 of the marshaled
+// by the SPKG loader (hash of the raw signed index.json bytes).
+// Synthetic loaders that leave it empty fall back to a deterministic
+// SHA-256 of the marshaled
 // Packages map, so the snapshot still records a stable identity.
 func channelSnapshotForPlan(plan *PackagePlan, settings domain.Settings) []domain.ChannelSnapshot {
 	if plan == nil || len(plan.Indexes) == 0 || len(plan.Resolved) == 0 {
@@ -39,7 +39,7 @@ func channelSnapshotForPlan(plan *PackagePlan, settings domain.Settings) []domai
 	}
 	var snapshot []domain.ChannelSnapshot
 	for _, ch := range settings.Channels {
-		index, ok := plan.Indexes[apt.RepositoryIndexCacheKey(ch)]
+		index, ok := plan.Indexes[repository.RepositoryIndexCacheKey(ch)]
 		if !ok {
 			continue
 		}
@@ -47,7 +47,7 @@ func channelSnapshotForPlan(plan *PackagePlan, settings domain.Settings) []domai
 		if !consulted {
 			for _, pkg := range plan.Resolved {
 				versions := index.Packages[gversion.NormalizePackageName(pkg.Name)]
-				if _, _, found := apt.LookupRepositoryVersion(versions, pkg.Version); found {
+				if _, _, found := repository.LookupRepositoryVersion(versions, pkg.Version); found {
 					consulted = true
 					break
 				}
@@ -63,10 +63,7 @@ func channelSnapshotForPlan(plan *PackagePlan, settings domain.Settings) []domai
 				identity = hex.EncodeToString(sum[:])
 			}
 		}
-		format := "apt"
-		if apt.IsSnowpkgChannel(ch) {
-			format = "spkg"
-		}
+		format := "spkg"
 		snapshot = append(snapshot, domain.ChannelSnapshot{
 			Name:          ch.Name,
 			URL:           ch.URL,

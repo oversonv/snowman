@@ -100,7 +100,7 @@ var errorMessages = map[string]string{
 	CodeInvalidEnvRemoveFormat:     "Package must be specified as <package>#<version|latest>.",
 	CodeInvalidPackageSpec:         "Package must be specified as <package>#<version>.",
 	CodeInvalidPackageName:         "Invalid package name.",
-	CodeInvalidVersion:             "Version does not conform to Debian or PEP 440 syntax.",
+	CodeInvalidVersion:             "Version does not conform to the supported SPKG package-version syntax.",
 	CodeChannelNotFound:            "Channel was not found in channels.json.",
 	CodeChannelAlreadyExists:       "Channel with this name already exists.",
 	CodeProfileNotFound:            "Profile was not found.",

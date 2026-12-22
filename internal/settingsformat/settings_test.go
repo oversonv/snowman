@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/oversonv/snowman/internal/domain"
-	"github.com/oversonv/snowman/internal/platform"
 )
 
 func captureSettingsStderr(t *testing.T, fn func()) string {
@@ -31,45 +30,25 @@ func captureSettingsStderr(t *testing.T, fn func()) string {
 	return string(raw)
 }
 
-func TestTermuxChannelDefaultsAndSettingsTOMLRoundTrip(t *testing.T) {
-	channel := domain.DefaultChannel(domain.Channel{Name: "termux", URL: "https://packages-cf.termux.dev/apt/termux-main"})
-	if channel.Distribution != "stable" || channel.Component != "main" || channel.Architecture != platform.DebianArchitecture() {
-		t.Fatalf("wrong Termux main defaults: %#v", channel)
+func TestSettingsParserRejectsRemovedRepositoryFields(t *testing.T) {
+	inputs := []string{
+		`channels = [{ name = "old", url = "https://example.invalid/repo", format = "apt" }]`,
+		`channels = [{ name = "old", url = "https://example.invalid/repo", distribution = "stable" }]`,
+		`channels = [{ name = "old", url = "https://example.invalid/repo", component = "main" }]`,
+		`channels = [{ name = "old", url = "https://example.invalid/repo", architecture = "arm64" }]`,
 	}
-	root := domain.DefaultChannel(domain.Channel{Name: "root", URL: "https://packages-cf.termux.dev/apt/termux-root"})
-	if root.Distribution != "root" || root.Component != "stable" {
-		t.Fatalf("wrong Termux root defaults: %#v", root)
-	}
-	x11 := domain.DefaultChannel(domain.Channel{Name: "x11", URL: "https://packages-cf.termux.dev/apt/termux-x11"})
-	if x11.Distribution != "x11" || x11.Component != "main" {
-		t.Fatalf("wrong Termux X11 defaults: %#v", x11)
-	}
-	settings := domain.Settings{Channels: []domain.Channel{channel}, Enabled: []string{}}
-	encoded := EncodeSettingsTOML(settings)
-	parsed, err := ParseSettingsTOML(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := NormalizeSettings(&parsed); err != nil {
-		t.Fatal(err)
-	}
-	if len(parsed.Channels) != 1 || parsed.Channels[0].Distribution != "stable" || parsed.Channels[0].Component != "main" {
-		t.Fatalf("APT channel did not survive TOML round trip: %#v", parsed.Channels)
-	}
-	empty, err := ParseSettingsTOML("channels = []\nenabled = []\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(empty.Channels) != 0 {
-		t.Fatalf("explicit empty channels array should remain empty: %#v", empty.Channels)
+	for _, input := range inputs {
+		if _, err := ParseSettingsTOML(input); err == nil {
+			t.Errorf("legacy repository field was accepted: %s", input)
+		}
 	}
 }
-func TestSettingsParserAcceptsStandardChannelArrayTables(t *testing.T) {
+
+func TestSettingsParserAcceptsStandardSPKGChannelTables(t *testing.T) {
 	input := `[[channels]]
-name = "termux"
-url = "https://packages-cf.termux.dev/apt/termux-main"
-distribution = "stable"
-component = "main"
+name = "custom"
+url = "https://example.invalid/snowpkg"
+keyring = "/keys/snowpkg.gpg"
 
 enabled = []
 `
@@ -80,15 +59,16 @@ enabled = []
 	if err := NormalizeSettings(&settings); err != nil {
 		t.Fatal(err)
 	}
-	if len(settings.Channels) != 1 || settings.Channels[0].Name != "termux" || settings.Channels[0].Distribution != "stable" || settings.Channels[0].Component != "main" {
+	if len(settings.Channels) != 1 || settings.Channels[0].Name != "custom" || settings.Channels[0].Keyring != "/keys/snowpkg.gpg" {
 		t.Fatalf("unexpected parsed channel: %#v", settings.Channels)
 	}
 }
+
 func TestSettingsParserRejectsMixedChannelTableSyntax(t *testing.T) {
 	input := `channels = []
 [[channels]]
-name = "termux"
-url = "https://packages-cf.termux.dev/apt/termux-main"
+name = "custom"
+url = "https://example.invalid/snowpkg"
 `
 	if _, err := ParseSettingsTOML(input); err == nil {
 		t.Fatal("mixed channels array and array-table syntax was accepted")
@@ -102,7 +82,6 @@ func TestSettingsUnknownKeysWarnAndIgnore(t *testing.T) {
 	cases := map[string]string{
 		"top level":          "channels = []\nenabled = []\nfuture_opt = \"x\"\n",
 		"typo of known key":  "channels = []\nenbled = []\n",
-		"nested in channel":  "channels = [{ name = \"m\", url = \"https://example.invalid/r\", mirror = \"https://mirror.invalid\" }]\nenabled = []\n",
 		"unknown table":      "channels = []\n[telemetry]\nendpoint = \"https://example.invalid\"\n",
 		"unknown dotted key": "channels = []\nenabled = []\nchannel.mirror = \"https://mirror.invalid\"\n",
 	}
@@ -158,10 +137,10 @@ func TestProfileDottedEnabledKeyParses(t *testing.T) {
 
 func TestSettingsKnownKeyWrongTypeStillFatal(t *testing.T) {
 	cases := map[string]string{
-		"channel distribution int": "channels = [{ name = \"m\", url = \"https://example.invalid/r\", distribution = 123 }]\n",
-		"enabled int":              "enabled = 123\n",
-		"channels string":          "channels = \"nope\"\n",
-		"malformed":                "channels = [\n",
+		"channel keyring int": "channels = [{ name = \"m\", url = \"https://example.invalid/r\", keyring = 123 }]\n",
+		"enabled int":         "enabled = 123\n",
+		"channels string":     "channels = \"nope\"\n",
+		"malformed":           "channels = [\n",
 	}
 	for name, input := range cases {
 		if _, err := ParseSettingsTOML(input); err == nil {
@@ -188,7 +167,7 @@ func TestLegacySettingsExampleParses(t *testing.T) {
 	if err := NormalizeSettings(&settings); err != nil {
 		t.Fatal(err)
 	}
-	if len(settings.Channels) != 1 || settings.Channels[0].Name != "termux" {
+	if len(settings.Channels) != 1 || settings.Channels[0].Name != "legacy" {
 		t.Fatalf("unexpected example channels: %#v", settings.Channels)
 	}
 }
@@ -217,7 +196,7 @@ func TestPlainHTTPChannelWarnsOnceNonLoopback(t *testing.T) {
 	resetPlainHTTPChannelWarnings()
 	defer resetPlainHTTPChannelWarnings()
 	settings := domain.Settings{Channels: []domain.Channel{
-		{Name: "lanmirror", URL: "http://192.168.1.10/apt/stable", Distribution: "stable", Component: "main", Architecture: "amd64"},
+		{Name: "lanmirror", URL: "http://192.168.1.10/repository"},
 	}}
 	var err error
 	warning := captureSettingsStderr(t, func() { err = NormalizeSettings(&settings) })
@@ -227,12 +206,12 @@ func TestPlainHTTPChannelWarnsOnceNonLoopback(t *testing.T) {
 	if len(settings.Channels) != 1 {
 		t.Fatalf("plain-HTTP channel dropped: %#v", settings.Channels)
 	}
-	if !strings.Contains(warning, "Warning:") || !strings.Contains(warning, "plain HTTP") || !strings.Contains(warning, "http://192.168.1.10/apt/stable") {
+	if !strings.Contains(warning, "Warning:") || !strings.Contains(warning, "plain HTTP") || !strings.Contains(warning, "http://192.168.1.10/repository") {
 		t.Fatalf("missing plain-HTTP warning naming the URL: %q", warning)
 	}
 	// Once per URL per process: a second load in the same invocation is silent.
 	again := domain.Settings{Channels: []domain.Channel{
-		{Name: "lanmirror", URL: "http://192.168.1.10/apt/stable", Distribution: "stable", Component: "main", Architecture: "amd64"},
+		{Name: "lanmirror", URL: "http://192.168.1.10/repository"},
 	}}
 	warning = captureSettingsStderr(t, func() { err = NormalizeSettings(&again) })
 	if err != nil {
@@ -247,16 +226,16 @@ func TestPlainHTTPChannelSilentForLoopbackAndHTTPS(t *testing.T) {
 	resetPlainHTTPChannelWarnings()
 	defer resetPlainHTTPChannelWarnings()
 	for name, rawURL := range map[string]string{
-		"loopback v4":   "http://127.0.0.1:8080/apt/stable",
-		"loopback v6":   "http://[::1]:8080/apt/stable",
-		"localhost":     "http://localhost/apt/stable",
-		"sub localhost": "http://mirror.localhost/apt/stable",
-		"https remote":  "https://deb.example.org/debian",
-		"https lan ip":  "https://192.168.1.10/apt/stable",
+		"loopback v4":   "http://127.0.0.1:8080/repository",
+		"loopback v6":   "http://[::1]:8080/repository",
+		"localhost":     "http://localhost/repository",
+		"sub localhost": "http://mirror.localhost/repository",
+		"https remote":  "https://packages.example.org/repository",
+		"https lan ip":  "https://192.168.1.10/repository",
 	} {
 		t.Run(name, func(t *testing.T) {
 			settings := domain.Settings{Channels: []domain.Channel{
-				{Name: "m", URL: rawURL, Distribution: "stable", Component: "main", Architecture: "amd64"},
+				{Name: "m", URL: rawURL},
 			}}
 			var err error
 			warning := captureSettingsStderr(t, func() { err = NormalizeSettings(&settings) })
@@ -272,7 +251,7 @@ func TestPlainHTTPChannelSilentForLoopbackAndHTTPS(t *testing.T) {
 
 func TestChannelInvalidSchemeStillRejected(t *testing.T) {
 	settings := domain.Settings{Channels: []domain.Channel{
-		{Name: "m", URL: "ftp://deb.example.org/debian", Distribution: "stable", Component: "main", Architecture: "amd64"},
+		{Name: "m", URL: "ftp://packages.example.org/repository"},
 	}}
 	if err := NormalizeSettings(&settings); err == nil {
 		t.Fatal("non-HTTP(S) channel scheme must still be rejected")

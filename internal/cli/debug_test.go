@@ -21,9 +21,9 @@ func (c *captureDebugLogger) Debugf(format string, args ...any) {
 
 func TestSanitizeDebugTextStripsURLSecretsAndControls(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"https://user:pass@example.com/pkg.deb?token=secret#frag failed",
-			"https://example.com/pkg.deb failed"},
-		{"see https://example.com/a.deb.", "see https://example.com/a.deb."},
+		{"https://user:pass@example.com/pkg.spkg?token=secret#frag failed",
+			"https://example.com/pkg.spkg failed"},
+		{"see https://example.com/a.spkg.", "see https://example.com/a.spkg."},
 		{"broken https://exa\x00mple.com/x\tline", "broken https://example.com/x line"},
 		{"no url here", "no url here"},
 	}
@@ -49,12 +49,12 @@ func TestDebugPrintfSanitizesEveryLine(t *testing.T) {
 	var buf bytes.Buffer
 	entry := &debugLog{}
 	entry.logger = log.New(&buf, "", 0)
-	entry.printf("fetch https://user:pass@example.com/x.deb?token=s3cr3t#frag")
+	entry.printf("fetch https://user:pass@example.com/x.spkg?token=s3cr3t#frag")
 	out := buf.String()
 	if strings.Contains(out, "pass") || strings.Contains(out, "token") || strings.Contains(out, "s3cr3t") {
 		t.Errorf("printf bypassed sanitizer: %q", out)
 	}
-	if !strings.Contains(out, "https://example.com/x.deb") {
+	if !strings.Contains(out, "https://example.com/x.spkg") {
 		t.Errorf("printf lost sanitized URL: %q", out)
 	}
 }

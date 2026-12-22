@@ -690,12 +690,6 @@ func ensureProfileClosure(paths platform.AppPaths, db *domain.Database, settings
 						break
 					}
 				}
-				if version, ok := systemPackageVersion(name); ok {
-					if matches, versionErr := versionpkg.Satisfies(version, constraint); versionErr == nil && matches {
-						satisfied = true
-						break
-					}
-				}
 			}
 			if !satisfied {
 				if opts.allowUnsatisfiedDeps {
@@ -928,7 +922,7 @@ func validateDatabase(db domain.Database, storePath string) error {
 			}
 		}
 		for _, script := range p.MaintainerScripts {
-			if !isKnownDebianMaintainerScript(script) {
+			if !isSupportedSPKGMaintainerScript(script) {
 				return fmt.Errorf("invalid maintainer script in package database: %q", script)
 			}
 		}
@@ -1221,7 +1215,7 @@ func verifyStoredDirectoryTree(root string, p domain.InstalledPackage, checked m
 	// presence, declared name, and regular-file type.
 	declaredMaintainer := map[string]bool{}
 	for _, script := range p.MaintainerScripts {
-		if !isKnownDebianMaintainerScript(script) {
+		if !isSupportedSPKGMaintainerScript(script) {
 			return fmt.Errorf("invalid maintainer script record: %s", script)
 		}
 		name := "maintainer/" + script
@@ -1272,14 +1266,6 @@ func verifyStoredDirectoryTree(root string, p domain.InstalledPackage, checked m
 		}
 	}
 	return nil
-}
-
-func systemPackageVersion(name string) (string, bool) {
-	v, ok := platform.SystemPackageVersion(name)
-	if !ok || !versionpkg.ParseDebian(v).Valid {
-		return "", false
-	}
-	return v, true
 }
 
 // ValidateProfileGeneration delegates owner/digest/frozen checks to

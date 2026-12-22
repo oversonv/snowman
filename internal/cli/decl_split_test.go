@@ -42,23 +42,23 @@ func declWriteRaw(t *testing.T, path string, entries []string) []byte {
 
 type declFixture struct {
 	seedClosureFixture
-	debC []byte
-	debD []byte
+	spkgC []byte
+	spkgD []byte
 }
 
 func newDeclFixture(t *testing.T) declFixture {
 	t.Helper()
 	fix := newSeedClosureFixture(t)
-	debC := makeTestPackage(t, "pkgc", "1.0.0", nil, []byte("#!/bin/sh\necho pkgc-v1\n"))
-	debD := makeTestPackage(t, "pkgd", "1.0.0", nil, []byte("#!/bin/sh\necho pkgd-v1\n"))
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "b": fix.debB, "c": debC, "d": debD})
+	spkgC := makeTestPackage(t, "pkgc", "1.0.0", nil, []byte("#!/bin/sh\necho pkgc-v1\n"))
+	spkgD := makeTestPackage(t, "pkgd", "1.0.0", nil, []byte("#!/bin/sh\necho pkgd-v1\n"))
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "b": fix.spkgB, "c": spkgC, "d": spkgD})
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("install pkga: %v", err)
 	}
 	if _, err := fix.install(t, "fixture#pkgb#1.0.0"); err != nil {
 		t.Fatalf("install pkgb: %v", err)
 	}
-	return declFixture{seedClosureFixture: fix, debC: debC, debD: debD}
+	return declFixture{seedClosureFixture: fix, spkgC: spkgC, spkgD: spkgD}
 }
 
 func (f declFixture) profilePath(t *testing.T) string {
@@ -218,7 +218,7 @@ func TestDeclSplitEnvUpdateDeltaScope(t *testing.T) {
 	}
 
 	// Bump pkga 1.0.0 -> 2.0.0 (add a2 to the index).
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB, "c": fix.debC, "d": fix.debD})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "a2": fix.spkgA2, "b": fix.spkgB, "c": fix.spkgC, "d": fix.spkgD})
 	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(fix.paths, "fixture#pkga#latest", "", opts, nil, nil); err != nil {
 		t.Fatalf("env update pkga: %v", err)
 	}

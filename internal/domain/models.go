@@ -2,16 +2,14 @@ package domain
 
 import "time"
 
+// MaxPackagePayloadSize caps the expanded payload accepted by the Store.
+const MaxPackagePayloadSize = int64(512 << 20)
+
 // Channel describes a configured package repository channel.
 type Channel struct {
-	Name         string `json:"name"`
-	URL          string `json:"url"`
-	Distribution string `json:"distribution,omitempty"`
-	Component    string `json:"component,omitempty"`
-	Architecture string `json:"architecture,omitempty"`
-	Keyring      string `json:"keyring,omitempty"`
-	// Format is "" (apt, default) or "spkg" (snowpkg JSON index).
-	Format string `json:"format,omitempty"`
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Keyring string `json:"keyring,omitempty"`
 }
 
 // Settings holds the active channels and loaded profile target state.
@@ -44,9 +42,8 @@ type PackageArtifact struct {
 	Raw      []byte
 	RawPath  string
 	// RawFileHash is the sha256 of the exact bytes at RawPath captured at
-	// inspect time (SEC-10). Unlike Hash — which for deb-converted
-	// artifacts is the digest of the downloaded .deb — it always binds the
-	// file-backed zip that extraction will read, so a swap of the temp
+	// inspect time (SEC-10). It binds the staged internal ZIP that extraction
+	// will read, so a swap of the temp
 	// file between inspect and extract is detected. Empty for in-memory
 	// (Raw) artifacts; file-backed artifacts must set it (extraction
 	// fails closed when it is missing).
@@ -81,7 +78,6 @@ type InstalledPackage struct {
 	Description       string            `json:"description,omitempty"`
 	Architecture      string            `json:"architecture,omitempty"`
 	Size              int64             `json:"size,omitempty"`
-	Provides          string            `json:"provides,omitempty"`
 	Dependencies      []string          `json:"dependencies"`
 	Files             []string          `json:"files"`
 	Entrypoints       []string          `json:"entrypoints"`
@@ -146,7 +142,10 @@ type ProfileGeneration struct {
 }
 
 // ChannelSnapshot records one channel's index identity as used
-// during the resolution that sealed a ProfileGeneration.
+// during the resolution that sealed a ProfileGeneration. Format is
+// retained in the sealed wire schema for digest compatibility with
+// generations written before the SPKG-only transition; new snapshots
+// always write "spkg" and no runtime dispatch reads this field.
 type ChannelSnapshot struct {
 	Name          string `json:"name"`
 	URL           string `json:"url"`
@@ -163,44 +162,19 @@ type RepositoryVersion struct {
 	Package      string `json:"package,omitempty"`
 	Version      string `json:"version,omitempty"`
 	Architecture string `json:"architecture,omitempty"`
-	// Platform is the GOOS ("android"/"linux") for spkg entries that
-	// carry one; empty for APT entries and legacy spkg index entries
-	// without a platform field.
+	// Platform is the GOOS ("android"/"linux") for SPKG entries that
+	// carry one; empty for legacy SPKG index entries without a platform field.
 	Platform     string `json:"platform,omitempty"`
 	Dependencies string `json:"dependencies,omitempty"`
 	Conflicts    string `json:"conflicts,omitempty"`
 	Description  string `json:"description,omitempty"`
-	Provides     string `json:"provides,omitempty"`
-	Debian       bool   `json:"debian,omitempty"`
-	// Format is "apt"/"spkg" (cache-only; not part of the store schema).
-	Format string `json:"format,omitempty"`
 }
 
-// ProvidedPackage records one provider of a virtual package name.
-// Version is the version declared in a versioned Provides entry
-// (e.g. "foo (= 1.0)"); it is empty for an unversioned Provides entry,
-// which per Debian policy cannot satisfy a versioned constraint.
-type ProvidedPackage struct {
-	Package string `json:"package"`
-	Version string `json:"version,omitempty"`
-}
-
-// RepositoryIndex holds parsed package and virtual-provide mappings for a channel.
+// RepositoryIndex holds parsed SPKG package entries for a channel.
 type RepositoryIndex struct {
 	Packages map[string]map[string]RepositoryVersion `json:"-"`
-	Provides map[string][]string                     `json:"-"`
-	// ProvidesVersions retains the provided version per virtual name,
-	// keyed alongside Provides (which stays name-only for existing
-	// callers). The authoritative per-package-version value is parsed
-	// from each RepositoryVersion.Provides string at selection time.
-	ProvidesVersions map[string][]ProvidedPackage `json:"-"`
-	Debian           bool                         `json:"-"`
-	// IndexIdentity is the loader-computed identity of the index
-	// bytes this index was parsed from (apt: SHA-256 over each
-	// architecture's decompressed Packages bytes in load order;
-	// spkg: SHA-256 of the raw index.json bytes). Empty for
-	// synthetic/legacy in-memory indexes. Recorded into the
-	// generation lock snapshot at commit (PROFILE-P2).
+	// IndexIdentity is the loader-computed SHA-256 identity of the raw
+	// signed index.json bytes. Empty for synthetic/legacy in-memory indexes.
 	IndexIdentity string `json:"-"`
 }
 
@@ -232,7 +206,6 @@ type PackageInfo struct {
 	Size              int64    `json:"size"`
 	Dependencies      string   `json:"dependencies,omitempty"`
 	HostDependencies  []string `json:"host_dependencies,omitempty"`
-	Provides          string   `json:"provides,omitempty"`
 	Description       string   `json:"description,omitempty"`
 	InstalledVersion  string   `json:"installed_version,omitempty"`
 	AvailableVersions []string `json:"available_versions,omitempty"`

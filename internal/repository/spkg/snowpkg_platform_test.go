@@ -1,4 +1,4 @@
-package apt
+package spkg
 
 import (
 	"context"
@@ -107,7 +107,7 @@ func TestParseSnowpkgIndexPlatformMismatchOnlyNotFound(t *testing.T) {
 // through the real cached Find/Select entry points.
 func TestSnowpkgPlatformSelectionViaFindAndSelect(t *testing.T) {
 	raw := snowpkgPlatformIndexRaw(t, pythonPlatformEntries())
-	channel := domain.Channel{Name: "spkg", URL: "https://example.invalid/repo", Format: "spkg"}
+	channel := domain.Channel{Name: "spkg", URL: "https://example.invalid/repo"}
 	settings := domain.Settings{Channels: []domain.Channel{channel}}
 	cases := []struct {
 		goos, goarch, wantFile string

@@ -48,7 +48,7 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 		"plan.go":        read(repoPath(t, "internal/app/plan.go")),
 		"transaction.go": read(repoPath(t, "internal/transaction/transaction.go")),
 		"database.go":    read(repoPath(t, "internal/store/database.go")),
-		"aptRepository":  read(repoPath(t, "internal/repository/apt/repository.go")),
+		"spkgRepository": read(repoPath(t, "internal/repository/spkg/common.go")),
 	}
 	detected := map[string]bool{}
 	if strings.Contains(functions["cli.go"], "var cliContextState =") {
@@ -62,9 +62,6 @@ func TestArchitectureViolationAllowlist(t *testing.T) {
 	}
 	if body := architectureFunction(functions["database.go"], "LoadDatabase"); strings.Contains(body, "json.Unmarshal(raw, &legacy)") && strings.Contains(body, "db = EmptyDatabase()") && !strings.Contains(body, `strings.TrimSpace(string(raw)) == "null"`) {
 		detected["P3-09-1"] = true
-	}
-	if body := architectureFunction(functions["aptRepository"], "SelectRepositoryVersionCached"); strings.Contains(body, "LoadRepositoryIndexCached(ctx, ch, opts, cache)") && (!strings.Contains(body, "sawValidIndex") || !strings.Contains(body, "lastErr")) {
-		detected["P3-14-1"] = true
 	}
 	if err := checkArchitectureAllowlist(detected, architectureViolationAllowlist); err != nil {
 		t.Fatal(err)
@@ -168,23 +165,22 @@ func TestArchitectureASTInvariants(t *testing.T) {
 // snapshot would be brittle); an unlisted internal package is treated
 // as upward (deny-by-default) so a new package cannot bypass the rule.
 var architectureLayerRanks = map[string]int{
-	"domain":         0, // leaf: pure types
-	"errors":         0, // leaf: structured error type
-	"platform":       0, // leaf: OS/host primitives
-	"toml":           0, // leaf: codec
-	"debuglog":       0, // leaf: debug-logger context plumbing (QUAL-09)
-	"console":        0, // leaf: stdlib-only tree output primitives
-	"version":        1, // depends only on errors
-	"transaction":    1, // generic journal; leaf deps only (ARCH-04 hooks)
-	"archive/deb":    2,
-	"archive/spkg":   2,
-	"profilefiles":   2,
-	"settingsformat": 2, // low-level settings codec
-	"store":          2,
-	"repository/apt": 3, // network/repository client
-	"config":         3, // high-level orchestration over low packages
-	"app":            4, // application services
-	"cli":            5, // presentation; imports everything below
+	"domain":          0, // leaf: pure types
+	"errors":          0, // leaf: structured error type
+	"platform":        0, // leaf: OS/host primitives
+	"toml":            0, // leaf: codec
+	"debuglog":        0, // leaf: debug-logger context plumbing (QUAL-09)
+	"console":         0, // leaf: stdlib-only tree output primitives
+	"version":         1, // depends only on errors
+	"transaction":     1, // generic journal; leaf deps only (ARCH-04 hooks)
+	"archive/spkg":    2,
+	"profilefiles":    2,
+	"settingsformat":  2, // low-level settings codec
+	"store":           2,
+	"repository/spkg": 3, // signed SPKG index and package client
+	"config":          3, // high-level orchestration over low packages
+	"app":             4, // application services
+	"cli":             5, // presentation; imports everything below
 }
 
 // architectureUpwardEdgeAllowlist ratchets the upward edges that exist
@@ -194,8 +190,8 @@ var architectureLayerRanks = map[string]int{
 // the entry when the edge is removed.
 var architectureUpwardEdgeAllowlist = map[string]bool{
 	// No upward edges are currently allowlisted: ARCH-03 moved
-	// MaxPackagePayloadSize/DefaultChannel/ValidToken/
-	// ValidDebianArchitecture to domain, removing the last two.
+	// MaxPackagePayloadSize and DefaultChannel to domain, removing the
+	// previous dependencies on the repository/platform layers.
 	// Add an entry (with justification) only when a deliberate
 	// upward edge is introduced.
 }
@@ -249,13 +245,13 @@ func TestArchitectureUpwardEdgeClassification(t *testing.T) {
 	}{
 		{"transaction", "store", true}, // ARCH-04 regression shape
 		{"transaction", "settingsformat", true},
-		{"domain", "version", true},                // leaf -> anything internal
-		{"store", "repository/apt", true},          // allow-listed, still upward
-		{"settingsformat", "repository/apt", true}, // allow-listed, still upward
-		{"store", "domain", false},                 // downward
-		{"store", "profilefiles", false},           // same rank (2)
-		{"config", "repository/apt", false},        // same rank (3)
-		{"repository/apt", "archive/deb", false},
+		{"domain", "version", true},                 // leaf -> anything internal
+		{"store", "repository/spkg", true},          // upward (store must not fetch indexes)
+		{"settingsformat", "repository/spkg", true}, // upward (settings codec must not fetch indexes)
+		{"store", "domain", false},                  // downward
+		{"store", "profilefiles", false},            // same rank (2)
+		{"config", "repository/spkg", false},        // same rank (3)
+		{"repository/spkg", "archive/spkg", false},
 		{"app", "config", false},
 		{"app", "cli", true},
 		{"cli", "app", false},
@@ -282,8 +278,8 @@ func TestArchitectureUpwardEdgesRejectUnlistedAndAllowRemoval(t *testing.T) {
 	// strict subset of the allowlist) must still pass. Uses a synthetic
 	// allowlist so the test does not depend on which edges production
 	// currently allowlists (the real allowlist is now empty post-ARCH-03).
-	syntheticAllowlist := map[string]bool{prefix + "store -> " + prefix + "repository/apt": true}
-	subset := map[string]bool{prefix + "store -> " + prefix + "repository/apt": true}
+	syntheticAllowlist := map[string]bool{prefix + "store -> " + prefix + "repository/spkg": true}
+	subset := map[string]bool{prefix + "store -> " + prefix + "repository/spkg": true}
 	if err := checkArchitectureUpwardEdges(subset, syntheticAllowlist); err != nil {
 		t.Fatalf("removing an allow-listed upward edge failed (must be a ratchet): %v", err)
 	}

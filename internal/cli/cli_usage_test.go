@@ -14,11 +14,9 @@ import (
 // sandboxPathsForHome points HOME at home and PREFIX at a fresh temp dir
 // before deriving AppPaths. Both are required: on Android PathsForHome
 // takes Bin from PREFIX (platform/paths.go), not from HOME, so sandboxing
-// HOME alone publishes test commands into the real $PREFIX/bin. On linux
-// PREFIX is unused for Bin (HOME/.local/bin), so this is a no-op there
-// apart from the temp keyring/dpkg-status paths it feeds. Tests that need
-// host dpkg visibility set SNOWMAN_DPKG_STATUS explicitly (see
-// apt_integration_test.go), which takes precedence over PREFIX.
+// HOME alone publishes test commands into the real $PREFIX/bin. On Linux,
+// PREFIX is unused for Bin (HOME/.local/bin); it still isolates paths derived
+// from the host package prefix.
 func sandboxPathsForHome(t *testing.T, home string) AppPaths {
 	t.Helper()
 	t.Setenv("HOME", home)
@@ -137,7 +135,7 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"Package options:",
 		"Output options:",
 		"Global options:",
-		"-h, --help         show this message and exit",
+		"-h, --help      show this message and exit",
 		"-n, --dry-run  preview supported package changes without writing state",
 		"'help all'",
 	} {
@@ -200,7 +198,6 @@ func TestRootHelpUsesAlignedIndentedColumns(t *testing.T) {
 		"  env <command>               install, remove, update, list, list-store, search,",
 		"  completion <bash|zsh|fish>  generate shell completion",
 		"  --profile NAME  target an environment profile",
-		"  --format apt|spkg  set channel format",
 		"  install, remove, update, search, info, show, files, owns, why, rdepends,",
 	} {
 		if !strings.Contains(plain, want) {

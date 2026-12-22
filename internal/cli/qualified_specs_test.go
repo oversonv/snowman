@@ -19,11 +19,11 @@ import (
 // versions with different payloads (different hashes/Dirs).
 type qualifiedFixture struct {
 	seedClosureFixture
-	repoB  *mutableAPTRepo
-	debX1A []byte
-	debX1B []byte
-	debX2B []byte
-	debX2A []byte
+	repoB   *mutableSPKGRepo
+	spkgX1A []byte
+	spkgX1B []byte
+	spkgX2B []byte
+	spkgX2A []byte
 }
 
 func newQualifiedFixture(t *testing.T) qualifiedFixture {
@@ -38,22 +38,22 @@ func newQualifiedFixture(t *testing.T) qualifiedFixture {
 	}
 	firstURL := settings.Channels[0].URL
 
-	debX1A := makeTestPackage(t, "pkgx", "1.0.0", nil, []byte("#!/bin/sh\necho pkgx-A-v1\n"))
-	debX1B := makeTestPackage(t, "pkgx", "1.0.0", nil, []byte("#!/bin/sh\necho pkgx-B-v1-different\n"))
-	debX2B := makeTestPackage(t, "pkgx", "2.0.0", nil, []byte("#!/bin/sh\necho pkgx-B-v2\n"))
-	debX2A := makeTestPackage(t, "pkgx", "2.0.0", nil, []byte("#!/bin/sh\necho pkgx-A-v2\n"))
+	spkgX1A := makeTestPackage(t, "pkgx", "1.0.0", nil, []byte("#!/bin/sh\necho pkgx-A-v1\n"))
+	spkgX1B := makeTestPackage(t, "pkgx", "1.0.0", nil, []byte("#!/bin/sh\necho pkgx-B-v1-different\n"))
+	spkgX2B := makeTestPackage(t, "pkgx", "2.0.0", nil, []byte("#!/bin/sh\necho pkgx-B-v2\n"))
+	spkgX2A := makeTestPackage(t, "pkgx", "2.0.0", nil, []byte("#!/bin/sh\necho pkgx-A-v2\n"))
 
-	serverB, repoB := newMutableAPTRepo(t, map[string][]byte{"x1b": debX1B})
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "b": fix.debB, "x1a": debX1A})
+	serverB, repoB := newMutableSPKGRepo(t, map[string][]byte{"x1b": spkgX1B})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "b": fix.spkgB, "x1a": spkgX1A})
 
 	channels := []domain.Channel{
-		{Name: "fixture", URL: firstURL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture()},
-		{Name: "second", URL: serverB.URL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture()},
+		{Name: "fixture", URL: firstURL},
+		{Name: "second", URL: serverB.URL},
 	}
 	if err := config.SaveSettings(pathsSettingsFile(fix.paths), domain.Settings{Channels: channels, Enabled: settings.Enabled}); err != nil {
 		t.Fatal(err)
 	}
-	return qualifiedFixture{seedClosureFixture: fix, repoB: repoB, debX1A: debX1A, debX1B: debX1B, debX2B: debX2B, debX2A: debX2A}
+	return qualifiedFixture{seedClosureFixture: fix, repoB: repoB, spkgX1A: spkgX1A, spkgX1B: spkgX1B, spkgX2B: spkgX2B, spkgX2A: spkgX2A}
 }
 
 func pathsSettingsFile(paths platform.AppPaths) string { return paths.Settings }
@@ -165,7 +165,7 @@ func TestQualifiedSpecEnvUpdateStaysInPinnedChannel(t *testing.T) {
 	path := fix.profilePath(t)
 
 	// Newer version appears ONLY in fixture (other channel).
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "b": fix.debB, "x1a": fix.debX1A, "x2a": fix.debX2A})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "b": fix.spkgB, "x1a": fix.spkgX1A, "x2a": fix.spkgX2A})
 	opts := app.ExecutionOptions{ForceRefresh: true, Yes: true}
 	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(fix.paths, "fixture#pkgx#latest", "", opts, nil, nil); err != nil {
 		t.Fatalf("env update via fixture: %v", err)
@@ -178,7 +178,7 @@ func TestQualifiedSpecEnvUpdateStaysInPinnedChannel(t *testing.T) {
 	}
 
 	// Newer version in the pinned channel updates, entry stays qualified.
-	fix.repoB.set(t, map[string][]byte{"x1b": fix.debX1B, "x2b": fix.debX2B})
+	fix.repoB.set(t, map[string][]byte{"x1b": fix.spkgX1B, "x2b": fix.spkgX2B})
 	if err := app.UpdateEnvironmentForProfileWithPlanWithOptions(fix.paths, "second#pkgx#latest", "", opts, nil, nil); err != nil {
 		t.Fatalf("env update via second: %v", err)
 	}
@@ -261,11 +261,11 @@ func TestQualifiedStagedChannelEditInertOnUnrelatedInstall(t *testing.T) {
 		path := fix.profilePath(t)
 		declWriteRaw(t, path, []string{"second#pkgx#1.0.0"})
 		if secondHasPkgx {
-			fix.repoB.set(t, map[string][]byte{"x1b": fix.debX1B})
+			fix.repoB.set(t, map[string][]byte{"x1b": fix.spkgX1B})
 		} else {
 			// Pinned channel lacks pkgx entirely: previously this
 			// hard-failed the unrelated install with version_not_found.
-			fix.repoB.set(t, map[string][]byte{"b": fix.debB})
+			fix.repoB.set(t, map[string][]byte{"b": fix.spkgB})
 		}
 
 		plan, err := fix.install(t, "fixture#pkgb#1.0.0")

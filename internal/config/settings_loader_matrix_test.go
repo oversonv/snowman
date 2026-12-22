@@ -35,7 +35,7 @@ func matrixPaths(t *testing.T, createDirs bool) platform.AppPaths {
 }
 
 func matrixChannel(name, url string) domain.Channel {
-	return domain.Channel{Name: name, URL: url, Distribution: "stable", Component: "main", Architecture: "amd64"}
+	return domain.Channel{Name: name, URL: url}
 }
 
 func writeMatrixProfile(t *testing.T, paths platform.AppPaths, filename string, enabled []string) {
@@ -121,7 +121,7 @@ func TestLoaderMatrixReadOnlyNamedMissingSynthesizesWritableErrors(t *testing.T)
 }
 
 func TestLoaderMatrixWritableMigratesLegacyReadOnlyDoesNot(t *testing.T) {
-	legacy := "channels = [\n  { name = \"main\", url = \"https://legacy.example/repo\", distribution = \"stable\", component = \"main\", architecture = \"amd64\", keyring = \"\" },\n]\nenabled = [\"demo#1.0\"]\n"
+	legacy := "channels = [\n  { name = \"main\", url = \"https://legacy.example/repo\", keyring = \"\" },\n]\nenabled = [\"demo#1.0\"]\n"
 
 	readOnlyPaths := matrixPaths(t, true)
 	if err := os.WriteFile(readOnlyPaths.Settings, []byte(legacy), 0o644); err != nil {
@@ -131,8 +131,8 @@ func TestLoaderMatrixWritableMigratesLegacyReadOnlyDoesNot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read-only legacy load: %v", err)
 	}
-	// Legacy channels merge ahead of the synthesized defaults (termux on
-	// android), which stay unless the legacy file shadows the same name.
+	// Legacy SPKG channels merge ahead of synthesized defaults, which stay
+	// unless the legacy file shadows the same name.
 	if len(loaded.Channels) == 0 || loaded.Channels[0].URL != "https://legacy.example/repo" {
 		t.Fatalf("read-only should merge legacy channels in memory: %#v", loaded.Channels)
 	}
@@ -545,7 +545,7 @@ func TestLoaderMatrixReadOnlyPlaceholderLegacyNoDeprecationWarning(t *testing.T)
 func TestLoaderMatrixReadOnlyLegacyChannelContributionWarns(t *testing.T) {
 	resetLegacySettingsDeprecationWarnings()
 	paths := matrixPaths(t, true)
-	legacy := "channels = [\n  { name = \"main\", url = \"https://legacy.example/repo\", distribution = \"stable\", component = \"main\", architecture = \"amd64\", keyring = \"\" },\n]\nenabled = []\n"
+	legacy := "channels = [\n  { name = \"main\", url = \"https://legacy.example/repo\", keyring = \"\" },\n]\nenabled = []\n"
 	if err := os.WriteFile(paths.Settings, []byte(legacy), 0o644); err != nil {
 		t.Fatal(err)
 	}

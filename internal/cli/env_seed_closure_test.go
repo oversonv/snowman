@@ -4,108 +4,101 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/oversonv/snowman/internal/app"
-	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/store"
 )
 
-// mutableAPTRepo is a signed httptest APT repository whose index can be
+// mutableSPKGRepo is a signed httptest SPKG repository whose index can be
 // swapped between phases, modelling the rolling Termux index that drops
 // older versions. It mirrors newTestRepositoryWithRequestHook but
 // regenerates (and re-signs) the Release/Packages index on every set.
-type mutableAPTRepo struct {
-	mu         sync.Mutex
-	release    []byte
-	signature  []byte
-	compressed []byte
-	files      map[string][]byte
-	arch       string
+type mutableSPKGRepo struct {
+	mu        sync.Mutex
+	index     []byte
+	signature []byte
+	files     map[string][]byte
 }
 
-func (r *mutableAPTRepo) set(t *testing.T, artifacts map[string][]byte) {
+func (r *mutableSPKGRepo) set(t *testing.T, artifacts map[string][]byte) {
 	t.Helper()
-	artifactFiles := map[string][]byte{}
-	paragraphs := []string{}
-	for _, raw := range artifacts {
+	keys := make([]string, 0, len(artifacts))
+	for key := range artifacts {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	index := spkgFixtureIndex{Format: 2, Channel: "snowpkg", Packages: []spkgFixtureEntry{}}
+	packageFiles := map[string][]byte{}
+	for _, key := range keys {
+		raw := artifacts[key]
 		manifest, _, err := store.InspectPackageArchive(context.Background(), raw)
 		if err != nil {
-			t.Fatalf("test fixture is not a valid .deb: %v", err)
+			t.Fatalf("test fixture is not a valid SPKG/2 archive: %v", err)
 		}
-		name := manifest.Name
-		version := manifest.Version
-		arch := manifest.Architecture
-		if arch == "" {
-			arch = "all"
+		architecture := manifest.Architecture
+		if architecture == "" {
+			architecture = "all"
 		}
-		filename := fmt.Sprintf("pool/main/%s/%s/%s_%s_%s.deb", name[:1], name, name, version, arch)
-		controlRaw := testDebControl(t, raw)
-		fields, err := deb.ParseControlFieldsStrict(string(controlRaw))
-		if err != nil {
-			t.Fatal(err)
-		}
+		filename := fmt.Sprintf("packages/%s_%s_%s.spkg", manifest.Name, manifest.Version, architecture)
 		sum := sha256.Sum256(raw)
-		paragraph := fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: %s\nFilename: %s\nSize: %d\nSHA256: %s\n", name, version, arch, filename, len(raw), hex.EncodeToString(sum[:]))
-		if fields["depends"] != "" {
-			paragraph += "Depends: " + strings.ReplaceAll(fields["depends"], "\n", "\n ") + "\n"
-		}
-		paragraphs = append(paragraphs, paragraph)
-		artifactFiles[filename] = raw
+		index.Packages = append(index.Packages, spkgFixtureEntry{
+			Name: manifest.Name, Version: manifest.Version, Architecture: architecture, Platform: runtime.GOOS,
+			Filename: filename, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(raw)),
+			Dependencies: manifest.Dependencies, Entrypoints: manifest.Entrypoints, MaintainerScripts: manifest.MaintainerScripts,
+		})
+		packageFiles["/"+filename] = raw
 	}
-	compressed := gzipBytes(t, []byte(strings.Join(paragraphs, "\n")))
-	sum := sha256.Sum256(compressed)
-	release := fmt.Sprintf("Origin: Snowman test repository\nSuite: stable\nCodename: stable\nDate: %s\nArchitectures: %s\nComponents: main\nSHA256:\n %s %d main/binary-%s/Packages.gz\n", time.Now().UTC().Format(time.RFC1123), r.arch, hex.EncodeToString(sum[:]), len(compressed), r.arch)
-	signature := signAPTTestRelease(t, []byte(release))
-
+	indexRaw, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := signSPKGTestIndex(t, indexRaw)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.release = []byte(release)
-	r.signature = signature
-	r.compressed = compressed
-	r.files = artifactFiles
+	r.index, r.signature, r.files = indexRaw, signature, packageFiles
 }
 
-func (r *mutableAPTRepo) snapshot() ([]byte, []byte, []byte, map[string][]byte) {
+func (r *mutableSPKGRepo) snapshot() ([]byte, []byte, map[string][]byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	files := make(map[string][]byte, len(r.files))
 	for k, v := range r.files {
 		files[k] = v
 	}
-	return r.release, r.signature, r.compressed, files
+	return append([]byte(nil), r.index...), append([]byte(nil), r.signature...), files
 }
 
-func newMutableAPTRepo(t *testing.T, initial map[string][]byte) (*httptest.Server, *mutableAPTRepo) {
+func newMutableSPKGRepo(t *testing.T, initial map[string][]byte) (*httptest.Server, *mutableSPKGRepo) {
 	t.Helper()
-	repo := &mutableAPTRepo{arch: platform.DebianArchitecture(), files: map[string][]byte{}}
+	repo := &mutableSPKGRepo{files: map[string][]byte{}}
 	repo.set(t, initial)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		release, signature, compressed, files := repo.snapshot()
-		switch r.URL.Path {
-		case "/dists/stable/Release":
-			_, _ = w.Write(release)
-		case "/dists/stable/Release.gpg":
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		index, signature, files := repo.snapshot()
+		switch req.URL.Path {
+		case "/index.json":
+			_, _ = w.Write(index)
+		case "/index.json.sig":
 			_, _ = w.Write(signature)
-		case "/dists/stable/main/binary-" + repo.arch + "/Packages.gz":
-			_, _ = w.Write(compressed)
 		default:
-			if artifact, ok := files[strings.TrimPrefix(r.URL.Path, "/")]; ok {
+			if artifact, ok := files[req.URL.Path]; ok {
 				_, _ = w.Write(artifact)
 				return
 			}
-			http.NotFound(w, r)
+			http.NotFound(w, req)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -113,32 +106,32 @@ func newMutableAPTRepo(t *testing.T, initial map[string][]byte) (*httptest.Serve
 }
 
 type seedClosureFixture struct {
-	paths platform.AppPaths
-	repo  *mutableAPTRepo
-	debA1 []byte
-	debA2 []byte
-	debB  []byte
+	paths  platform.AppPaths
+	repo   *mutableSPKGRepo
+	spkgA1 []byte
+	spkgA2 []byte
+	spkgB  []byte
 }
 
 func newSeedClosureFixture(t *testing.T) seedClosureFixture {
 	t.Helper()
-	debA1 := makeTestPackage(t, "pkga", "1.0.0", nil, []byte("#!/bin/sh\necho pkga-v1\n"))
-	debA2 := makeTestPackage(t, "pkga", "2.0.0", nil, []byte("#!/bin/sh\necho pkga-v2\n"))
-	debB := makeTestPackage(t, "pkgb", "1.0.0", nil, []byte("#!/bin/sh\necho pkgb-v1\n"))
+	spkgA1 := makeTestPackage(t, "pkga", "1.0.0", nil, []byte("#!/bin/sh\necho pkga-v1\n"))
+	spkgA2 := makeTestPackage(t, "pkga", "2.0.0", nil, []byte("#!/bin/sh\necho pkga-v2\n"))
+	spkgB := makeTestPackage(t, "pkgb", "1.0.0", nil, []byte("#!/bin/sh\necho pkgb-v1\n"))
 
-	server, repo := newMutableAPTRepo(t, map[string][]byte{"a1": debA1, "b": debB})
+	server, repo := newMutableSPKGRepo(t, map[string][]byte{"a1": spkgA1, "b": spkgB})
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PREFIX", t.TempDir())
 	paths := platform.PathsForHome(home)
 	settings := domain.Settings{Channels: []domain.Channel{{
-		Name: "fixture", URL: server.URL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(),
+		Name: "fixture", URL: server.URL,
 	}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatal(err)
 	}
-	return seedClosureFixture{paths: paths, repo: repo, debA1: debA1, debA2: debA2, debB: debB}
+	return seedClosureFixture{paths: paths, repo: repo, spkgA1: spkgA1, spkgA2: spkgA2, spkgB: spkgB}
 }
 
 func (f seedClosureFixture) install(t *testing.T, spec string) (app.PackageInstallPlan, error) {
@@ -185,7 +178,7 @@ func TestEnvInstallSeedsInstalledRootWhenVersionLeavesIndex(t *testing.T) {
 	}
 
 	// Index now serves ONLY pkga 2.0.0 (plus pkgb).
-	fix.repo.set(t, map[string][]byte{"a2": fix.debA2, "b": fix.debB})
+	fix.repo.set(t, map[string][]byte{"a2": fix.spkgA2, "b": fix.spkgB})
 
 	plan, err := fix.install(t, "fixture#pkgb#latest")
 	if err != nil {
@@ -279,26 +272,26 @@ func TestEnvInstallRefusesLatestStoredRoot(t *testing.T) {
 // the root version may already have left the index, which used to fail
 // the unrelated install with version_not_found naming the root.
 func TestEnvInstallRepairsBrokenDependencyWithoutRootInIndex(t *testing.T) {
-	debLib := makeTestPackage(t, "pkglib", "1.0.0", nil, []byte("#!/bin/sh\necho pkglib-v1\n"))
+	spkgLib := makeTestPackage(t, "pkglib", "1.0.0", nil, []byte("#!/bin/sh\necho pkglib-v1\n"))
 	// Newer satisfying pkglib indexed only in phase 2: F2 repair must
 	// prefer the exact installed 1.0.0 over this newer constraint match.
-	debLibNewer := makeTestPackage(t, "pkglib", "1.1.0", nil, []byte("#!/bin/sh\necho pkglib-v1.1\n"))
-	debA1 := makeTestPackage(t, "pkga", "1.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v1\n"))
-	debA2 := makeTestPackage(t, "pkga", "2.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v2\n"))
-	debB := makeTestPackage(t, "pkgb", "1.0.0", nil, []byte("#!/bin/sh\necho pkgb-v1\n"))
+	spkgLibNewer := makeTestPackage(t, "pkglib", "1.1.0", nil, []byte("#!/bin/sh\necho pkglib-v1.1\n"))
+	spkgA1 := makeTestPackage(t, "pkga", "1.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v1\n"))
+	spkgA2 := makeTestPackage(t, "pkga", "2.0.0", []string{"pkglib>=1.0.0"}, []byte("#!/bin/sh\necho pkga-v2\n"))
+	spkgB := makeTestPackage(t, "pkgb", "1.0.0", nil, []byte("#!/bin/sh\necho pkgb-v1\n"))
 
-	server, repo := newMutableAPTRepo(t, map[string][]byte{"a1": debA1, "lib": debLib, "b": debB})
+	server, repo := newMutableSPKGRepo(t, map[string][]byte{"a1": spkgA1, "lib": spkgLib, "b": spkgB})
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PREFIX", t.TempDir())
 	paths := platform.PathsForHome(home)
 	settings := domain.Settings{Channels: []domain.Channel{{
-		Name: "fixture", URL: server.URL, Distribution: "stable", Component: "main", Architecture: platform.DebianArchitecture(),
+		Name: "fixture", URL: server.URL,
 	}}, Enabled: []string{}}
 	if err := config.SaveSettings(paths.Settings, settings); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}
-	fix := seedClosureFixture{paths: paths, repo: repo, debA2: debA2, debB: debB}
+	fix := seedClosureFixture{paths: paths, repo: repo, spkgA2: spkgA2, spkgB: spkgB}
 
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("phase 1 install pkga#1.0.0: %v", err)
@@ -333,7 +326,7 @@ func TestEnvInstallRepairsBrokenDependencyWithoutRootInIndex(t *testing.T) {
 	// Index now serves ONLY pkga 2.0.0 (plus pkglib 1.0.0 AND the newer
 	// satisfying pkglib 1.1.0, and pkgb). The exact installed pkglib
 	// 1.0.0 IS indexed, so F2 repair must use it with no upgrade drift.
-	repo.set(t, map[string][]byte{"a2": debA2, "lib": debLib, "libnew": debLibNewer, "b": debB})
+	repo.set(t, map[string][]byte{"a2": spkgA2, "lib": spkgLib, "libnew": spkgLibNewer, "b": spkgB})
 
 	plan, err := fix.install(t, "fixture#pkgb#latest")
 	if err != nil {

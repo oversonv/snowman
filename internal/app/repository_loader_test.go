@@ -8,14 +8,14 @@ import (
 
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
 // ARCH-07: fakeRepositoryLoader proves the app-side repository seam.
 // Before this seam, exercising Search/Inspect/ResolvePackage logic from
-// package app required duplicating the signed httptest APT fixtures used
-// by the cli/apt integration tests (gpg keygen + signing + HTTP server);
+// package app required duplicating the signed httptest SPKG fixtures used
+// by the CLI SPKG integration tests (gpg keygen + signing + HTTP server);
 // no app test covered these paths at all. These tests run with no network,
 // no gpg, and no signing fixture.
 type fakeRepositoryLoader struct {
@@ -34,21 +34,21 @@ func (f fakeRepositoryLoader) indexFor(channel domain.Channel) (domain.Repositor
 	return index, nil
 }
 
-func (f fakeRepositoryLoader) LoadIndexCached(_ context.Context, channel domain.Channel, _ apt.CacheOptions, cache map[string]domain.RepositoryIndex) (domain.RepositoryIndex, error) {
+func (f fakeRepositoryLoader) LoadIndexCached(_ context.Context, channel domain.Channel, _ repository.CacheOptions, cache map[string]domain.RepositoryIndex) (domain.RepositoryIndex, error) {
 	index, err := f.indexFor(channel)
 	if err != nil {
 		return domain.RepositoryIndex{}, err
 	}
 	if cache != nil {
-		cache[apt.RepositoryIndexCacheKey(channel)] = index
+		cache[repository.RepositoryIndexCacheKey(channel)] = index
 	}
 	return index, nil
 }
 
-func (f fakeRepositoryLoader) FindVersionCached(_ context.Context, settings domain.Settings, requestedName, wantedVersion, preferred string, _ apt.CacheOptions, _ map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
+func (f fakeRepositoryLoader) FindVersionCached(_ context.Context, settings domain.Settings, requestedName, wantedVersion, preferred string, _ repository.CacheOptions, _ map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
 	channels := settings.Channels
 	if preferred != "" {
-		channel, ok := apt.RepositoryChannel(settings, preferred)
+		channel, ok := repository.RepositoryChannel(settings, preferred)
 		if !ok {
 			return "", domain.Channel{}, "", domain.RepositoryVersion{}, errors.New("channel_not_found")
 		}
@@ -64,9 +64,9 @@ func (f fakeRepositoryLoader) FindVersionCached(_ context.Context, settings doma
 		var candidate string
 		var ok bool
 		if strings.EqualFold(wantedVersion, "latest") {
-			entry, candidate, ok = apt.LatestRepositoryVersion(versions)
+			entry, candidate, ok = repository.LatestRepositoryVersion(versions)
 		} else {
-			entry, candidate, ok = apt.LookupRepositoryVersion(versions, wantedVersion)
+			entry, candidate, ok = repository.LookupRepositoryVersion(versions, wantedVersion)
 		}
 		if ok {
 			return ch.Name, ch, candidate, entry, nil
@@ -75,11 +75,11 @@ func (f fakeRepositoryLoader) FindVersionCached(_ context.Context, settings doma
 	return "", domain.Channel{}, "", domain.RepositoryVersion{}, errors.New("version_not_found")
 }
 
-func (f fakeRepositoryLoader) SelectVersionCached(_ context.Context, settings domain.Settings, name, constraint, preferred string, _ apt.CacheOptions, _ map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
+func (f fakeRepositoryLoader) SelectVersionCached(_ context.Context, settings domain.Settings, name, constraint, preferred string, _ repository.CacheOptions, _ map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
 	best := ""
 	var bestEntry domain.RepositoryVersion
 	var bestChannel domain.Channel
-	for _, ch := range apt.OrderedChannels(settings, preferred) {
+	for _, ch := range repository.OrderedChannels(settings, preferred) {
 		index, err := f.indexFor(ch)
 		if err != nil {
 			continue
@@ -145,7 +145,6 @@ func fakeLoaderMainIndex() domain.RepositoryIndex {
 				"2.0.0": {Package: "bar", Version: "2.0.0", SHA256: strings.Repeat("b", 64), Size: 5, Architecture: "aarch64", Description: "Bar package"},
 			},
 		},
-		Provides: map[string][]string{},
 	}
 }
 
@@ -173,7 +172,7 @@ func TestSearchRepositoryPackagesWithFakeLoader(t *testing.T) {
 
 	// "broken" channel errors; search must tolerate it and still return
 	// the latest "main" version, marked installed via the profile closure.
-	results, err := SearchRepositoryPackagesWithOptions(context.Background(), settings, fakeLoaderInstalledDB(), "foo", false, apt.CacheOptions{})
+	results, err := SearchRepositoryPackagesWithOptions(context.Background(), settings, fakeLoaderInstalledDB(), "foo", false, repository.CacheOptions{})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -189,7 +188,7 @@ func TestSearchRepositoryPackagesWithFakeLoader(t *testing.T) {
 	}
 
 	// No match is an empty result, not an error.
-	results, err = SearchRepositoryPackagesWithOptions(context.Background(), settings, fakeLoaderInstalledDB(), "nomatch", false, apt.CacheOptions{})
+	results, err = SearchRepositoryPackagesWithOptions(context.Background(), settings, fakeLoaderInstalledDB(), "nomatch", false, repository.CacheOptions{})
 	if err != nil {
 		t.Fatalf("search nomatch: %v", err)
 	}
@@ -206,7 +205,7 @@ func TestSearchRepositoryPackagesAllChannelsFailWithFakeLoader(t *testing.T) {
 			"main":   errors.New("also down"),
 		},
 	})
-	_, err := SearchRepositoryPackagesWithOptions(context.Background(), fakeLoaderTestSettings(), domain.Database{}, "foo", false, apt.CacheOptions{})
+	_, err := SearchRepositoryPackagesWithOptions(context.Background(), fakeLoaderTestSettings(), domain.Database{}, "foo", false, repository.CacheOptions{})
 	if err == nil {
 		t.Fatal("search with every channel failing: expected error, got nil")
 	}
@@ -214,7 +213,7 @@ func TestSearchRepositoryPackagesAllChannelsFailWithFakeLoader(t *testing.T) {
 
 func TestInspectRepositoryPackageWithFakeLoader(t *testing.T) {
 	swapRepositoryLoader(t, fakeLoader())
-	info, err := InspectRepositoryPackageWithOptions(context.Background(), fakeLoaderTestSettings(), fakeLoaderInstalledDB(), "main#foo#1.0.0", apt.CacheOptions{})
+	info, err := InspectRepositoryPackageWithOptions(context.Background(), fakeLoaderTestSettings(), fakeLoaderInstalledDB(), "main#foo#1.0.0", repository.CacheOptions{})
 	if err != nil {
 		t.Fatalf("inspect: %v", err)
 	}

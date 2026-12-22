@@ -69,7 +69,7 @@ func TestDownloadRepositoryPackageSpkg(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	entry := domain.RepositoryVersion{
-		URL: "pool/foo_1.0.0.spkg", SHA256: digest, Size: int64(len(raw)), Format: "spkg",
+		URL: "pool/foo_1.0.0.spkg", SHA256: digest, Size: int64(len(raw)),
 	}
 	artifact, err := downloadRepositoryPackageWithContext(context.Background(), server.URL, "foo", "1.0.0", entry, "snowpkg")
 	if err != nil {

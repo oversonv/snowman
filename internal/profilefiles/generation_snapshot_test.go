@@ -32,7 +32,7 @@ func TestGenerationChannelSnapshotRoundTripAndLegacyFixture(t *testing.T) {
 	snapshotted := makeGeneration(t, "b2", "default.toml", fixedTime.Add(3600_000_000_000),
 		map[string]string{"mypkg": "artifact1"}, map[string]string{})
 	snapshotted.Channels = []domain.ChannelSnapshot{
-		{Name: "main", URL: "https://example.invalid/apt", Format: "apt", IndexIdentity: "abc123"},
+		{Name: "main", URL: "https://example.invalid/repo", Format: "spkg", IndexIdentity: "abc123"},
 		{Name: "spkgchan", URL: "https://example.invalid/spkg", Format: "spkg", IndexIdentity: "def456"},
 	}
 	snapshotted = withDigest(t, snapshotted)
@@ -75,8 +75,8 @@ func TestGenerationChannelSnapshotRejectsUnsorted(t *testing.T) {
 	generation := makeGeneration(t, "a1", "default.toml", fixedTime,
 		map[string]string{"mypkg": "artifact1"}, map[string]string{})
 	generation.Channels = []domain.ChannelSnapshot{
-		{Name: "zeta", URL: "https://example.invalid/z", Format: "apt", IndexIdentity: "1"},
-		{Name: "alpha", URL: "https://example.invalid/a", Format: "apt", IndexIdentity: "2"},
+		{Name: "zeta", URL: "https://example.invalid/z", Format: "spkg", IndexIdentity: "1"},
+		{Name: "alpha", URL: "https://example.invalid/a", Format: "spkg", IndexIdentity: "2"},
 	}
 	generation = withDigest(t, generation)
 	if _, err := Encode(generation); err == nil {

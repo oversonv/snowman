@@ -4,7 +4,7 @@
 # (bare `channels`/`enabled`). Current Snowman does not use it for new
 # installs: repositories live in `set/channels.json` and each profile's
 # enabled packages live in `profiles/<name>.toml` under `[profile]`.
-# Defaults are built in (Termux on Android, Debian on Linux), and
+# Defaults are built in for SPKG channels on supported platforms, and
 # `snowman channel install` manages channels — see README "Quick start".
 #
 # Kept only so the legacy parser/migration path stays covered by
@@ -13,9 +13,9 @@
 # its channels/enabled into channels.json/profiles and archives the
 # original as `settings.toml.migrated`. Do not use for new setups.
 #
-# Termux main APT repository.
+# Legacy top-level settings shape with an SPKG repository.
 channels = [
-  { name = "termux", url = "https://packages-cf.termux.dev/apt/termux-main", distribution = "stable", component = "main" },
+  { name = "legacy", url = "https://example.invalid/snowpkg" },
 ]
 
 enabled = []

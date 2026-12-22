@@ -86,12 +86,12 @@ func TestCompareDebianDispatchPreservedWithoutExplicitPost(t *testing.T) {
 			t.Errorf("Compare(%q, %q) = %d, want %d (Debian dispatch)", tc.a, tc.b, got, tc.want)
 		}
 		// Direct Debian comparison must agree for these pure-Debian pairs.
-		deb, err := CompareDebian(tc.a, tc.b)
+		got, err = CompareDebian(tc.a, tc.b)
 		if err != nil {
 			t.Fatalf("CompareDebian(%q, %q): %v", tc.a, tc.b, err)
 		}
-		if deb != tc.want {
-			t.Errorf("CompareDebian(%q, %q) = %d, want %d", tc.a, tc.b, deb, tc.want)
+		if got != tc.want {
+			t.Errorf("CompareDebian(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
 		}
 	}
 

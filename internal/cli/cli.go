@@ -14,7 +14,7 @@ import (
 	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 )
 
 var topLevelEnvShortcuts = map[string]string{}
@@ -32,8 +32,6 @@ type cliOptions struct {
 	jsonOutput       bool
 	keyring          string
 	channelName      string
-	channelFormat    string
-	channelSuite     string
 	gc               bool
 	noDeps           bool
 	reinstall        bool
@@ -104,24 +102,6 @@ func parseArguments(argv []string) (cliOptions, error) {
 				return options, err
 			}
 			options.channelName = v
-		case "--format":
-			if err := mark(name); err != nil {
-				return options, err
-			}
-			v, err := value(name, inline, hasInline, &i)
-			if err != nil {
-				return options, err
-			}
-			options.channelFormat = v
-		case "--suite":
-			if err := mark(name); err != nil {
-				return options, err
-			}
-			v, err := value(name, inline, hasInline, &i)
-			if err != nil {
-				return options, err
-			}
-			options.channelSuite = v
 		case "--profile":
 			if err := mark(name); err != nil {
 				return options, err
@@ -301,7 +281,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.channelSuite != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "--help cannot be combined with operation flags"))
 		}
 		if len(options.positional) > 2 {
@@ -335,7 +315,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.channelSuite != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "--version cannot be combined with command or operation flags"))
 		}
 		if options.jsonOutput {
@@ -365,7 +345,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.channelSuite != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "help cannot be combined with operation flags"))
 		}
 		if len(positional) > 3 {
@@ -395,7 +375,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.channelSuite != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
 		if len(positional) < 2 {
@@ -415,7 +395,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.channelSuite != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
 			return reportError(ctx, appError("invalid_args", "version cannot be combined with operation flags"))
 		}
 		if len(positional) > 1 {
@@ -438,7 +418,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.channelFormat != "" || options.channelSuite != "" || options.noDeps || options.reinstall || options.force {
+		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force {
 			return reportError(ctx, appError("invalid_args", "spkg-key cannot be combined with operation flags"))
 		}
 		keyArgs := positional[1:]
@@ -536,12 +516,6 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	}
 	if options.channelName != "" && !definition.ChannelName {
 		return reportError(ctx, appError("invalid_args", "--name can only be used with channel install"))
-	}
-	if options.channelFormat != "" && !definition.Format {
-		return reportError(ctx, appError("invalid_args", "--format can only be used with channel install"))
-	}
-	if options.channelSuite != "" && !definition.Suite {
-		return reportError(ctx, appError("invalid_args", "--suite can only be used with channel install"))
 	}
 	if options.jsonOutput && !definition.JSON {
 		return reportError(ctx, appError("unsupported_output", "--json is unavailable for this command"))
@@ -641,7 +615,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		}
 	}
 	cliCtx := ctx
-	cacheOpts := apt.CacheOptions{
+	cacheOpts := repository.CacheOptions{
 		CacheDir:     paths.Cache,
 		ForceRefresh: options.refresh || command == "channel fetch",
 		DryRun:       readOnly,

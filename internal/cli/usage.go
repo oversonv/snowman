@@ -186,7 +186,7 @@ func formatUsageMode(colored bool, full bool) string {
 	}{
 		{"Package options:", []string{"--dry-run", "--yes", "--refresh", "--installed", "--gc", "--no-deps", "--reinstall", "--force"}},
 		{"Output options:", []string{"--json", "--quiet", "--no-color"}},
-		{"Global options:", []string{"--help", "--keyring", "--name", "--format", "--version", "--debug"}},
+		{"Global options:", []string{"--help", "--keyring", "--name", "--version", "--debug"}},
 	}
 	for gi, group := range flagGroups {
 		if gi > 0 {
@@ -215,8 +215,6 @@ var flagHelpEntries = map[string]usageEntry{
 	"--refresh":   {name: "--refresh", desc: "bypass cached repository indexes and locks; profiles update resolves exact versions against the live index"},
 	"--keyring":   {name: "--keyring path", desc: "scope a keyring to a channel (channel install)"},
 	"--name":      {name: "--name name", desc: "set custom channel name (channel install)"},
-	"--format":    {name: "--format apt|spkg", desc: "set channel format (channel install; default apt)"},
-	"--suite":     {name: "--suite suite", desc: "set APT distribution/suite (channel install; default stable)"},
 	"--installed": {name: "--installed", desc: "filter search results to installed packages"},
 	"--gc":        {name: "--gc", desc: "run store garbage collection after profiles prune"},
 	"--json":      {name: "--json", desc: "emit JSON for supported queries"},
@@ -313,12 +311,6 @@ func commandFlagTokens(definition cliCommandDefinition) []string {
 	}
 	if definition.ChannelName {
 		tokens = append(tokens, "--name")
-	}
-	if definition.Format {
-		tokens = append(tokens, "--format")
-	}
-	if definition.Suite {
-		tokens = append(tokens, "--suite")
 	}
 	if definition.NoDeps {
 		tokens = append(tokens, "--no-deps")

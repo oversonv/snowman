@@ -68,13 +68,6 @@ func NormalizePackageName(name string) string {
 	return strings.ToLower(packageNameNormalizePattern.ReplaceAllString(name, "-"))
 }
 
-// NormalizeDebianPackageName lowercases a Debian package name while
-// preserving '.', '-', '+', and '_' so distinct Debian packages such as
-// libjs-leaflet-markercluster and libjs-leaflet.markercluster do not collide.
-func NormalizeDebianPackageName(name string) string {
-	return strings.ToLower(name)
-}
-
 // FormatPackageVersion renders a canonical <name>#<version> package spec.
 func FormatPackageVersion(name, ver string) string {
 	return name + specSeparator + ver

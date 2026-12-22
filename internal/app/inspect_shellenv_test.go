@@ -26,24 +26,24 @@ func shellenvFixture(t *testing.T) (platform.AppPaths, domain.Settings, domain.D
 			Name: "demo",
 			Dir:  "demo-1.0",
 			Files: []string{
-				"payload/usr/share/man/man1/demo.1",
-				"payload/usr/share/zsh/site-functions/_demo",
-				"payload/usr/share/zsh/vendor-completions/_demo2",
-				"payload/usr/share/fish/vendor_completions.d/demo.fish",
-				"payload/usr/share/fish/completions/demo.fish",
-				"payload/usr/share/bash-completion/completions/demo",
+				"payload/share/man/man1/demo.1",
+				"payload/share/zsh/site-functions/_demo",
+				"payload/share/zsh/vendor-completions/_demo2",
+				"payload/share/fish/vendor_completions.d/demo.fish",
+				"payload/share/fish/completions/demo.fish",
+				"payload/share/bash-completion/completions/demo",
 				"payload/etc/bash_completion.d/demo",
 			},
 		},
 	}
 	db.ProfileClosures = map[string]map[string]string{"default.toml": {"demo": "demo-artifact"}}
-	manDir := filepath.Join(paths.Store, "demo-1.0", "payload", "usr", "share", "man")
+	manDir := filepath.Join(paths.Store, "demo-1.0", "payload", "share", "man")
 	return paths, settings, db, manDir
 }
 
 func renderShellenv(t *testing.T, paths platform.AppPaths, settings domain.Settings, db domain.Database, shell string) string {
 	t.Helper()
-	out, err := renderProfileShellEnvironmentForGOOS(paths, settings, db, shell, "linux")
+	out, err := renderProfileShellEnvironment(paths, settings, db, shell)
 	if err != nil {
 		t.Fatalf("%s: %v", shell, err)
 	}
@@ -165,7 +165,7 @@ func TestShellEnvironmentZshIdempotentAndCompinit(t *testing.T) {
 		t.Skip("zsh not available")
 	}
 	paths, settings, db, manDir := shellenvFixture(t)
-	siteFunctions := filepath.Join(paths.Store, "demo-1.0", "payload", "usr", "share", "zsh", "site-functions")
+	siteFunctions := filepath.Join(paths.Store, "demo-1.0", "payload", "share", "zsh", "site-functions")
 	if err := os.MkdirAll(siteFunctions, 0o755); err != nil {
 		t.Fatal(err)
 	}

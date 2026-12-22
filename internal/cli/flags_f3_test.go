@@ -273,13 +273,13 @@ func TestF3ChannelForceAndDryRun(t *testing.T) {
 	t.Cleanup(func() { outputNoColor = false; outputQuiet = false })
 	home := t.TempDir()
 	paths := sandboxPathsForHome(t, home)
-	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: "https://example.invalid/apt/main"}}, Enabled: []string{}}); err != nil {
+	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: "https://example.invalid/repository/main"}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	channelsBefore := f3HashFile(t, paths.Channels)
 
 	// Dry-run install validates locally, writes nothing, says reachability unchecked.
-	url1 := "https://channels.example.invalid/apt/stable"
+	url1 := "https://channels.example.invalid/repository/stable"
 	code, stdout, stderr := f3RunBoth(t, "--dry-run", "channel", "install", "--name", "extra", url1)
 	if code != 0 {
 		t.Fatalf("dry-run channel install exit=%d stdout=%q stderr=%q", code, stdout, stderr)
@@ -303,7 +303,7 @@ func TestF3ChannelForceAndDryRun(t *testing.T) {
 	}
 
 	// --force overwrites the same-name entry in place.
-	url2 := "https://channels.example.invalid/apt/other"
+	url2 := "https://channels.example.invalid/repository/other"
 	code, stdout, stderr = f3RunBoth(t, "channel", "install", "--force", "--name", "extra", url2)
 	if code != 0 {
 		t.Fatalf("force channel install exit=%d stdout=%q stderr=%q", code, stdout, stderr)

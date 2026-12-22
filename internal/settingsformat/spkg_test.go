@@ -19,7 +19,7 @@ func TestDefaultSettingsContainsSpkgChannel(t *testing.T) {
 	if found == 0 {
 		t.Skip("platform has no spkg default channel")
 	}
-	if channel.URL != "https://oversonv.github.io/snowpkg" || channel.Format != "spkg" {
+	if channel.URL != "https://oversonv.github.io/snowpkg" {
 		t.Fatalf("default spkg channel = %+v", channel)
 	}
 	if channel.Keyring == "" {
@@ -37,9 +37,9 @@ func TestDefaultSettingsContainsSpkgChannel(t *testing.T) {
 	}
 }
 
-func TestSettingsTOMLFormatRoundTripAndNormalizeWhitelist(t *testing.T) {
+func TestSettingsTOMLRoundTripSPKGChannels(t *testing.T) {
 	settings := domain.Settings{Channels: []domain.Channel{
-		{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg", Format: "spkg"},
+		{Name: "snowpkg", URL: "https://oversonv.github.io/snowpkg"},
 		{Name: "main", URL: "https://example.org/repo"},
 	}, Enabled: []string{}}
 	encoded := EncodeSettingsTOML(settings)
@@ -47,15 +47,11 @@ func TestSettingsTOMLFormatRoundTripAndNormalizeWhitelist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse encoded settings: %v", err)
 	}
-	if len(parsed.Channels) != 2 || parsed.Channels[0].Format != "spkg" {
+	if len(parsed.Channels) != 2 || parsed.Channels[0].Name != "snowpkg" {
 		t.Fatalf("round-tripped channels = %+v", parsed.Channels)
 	}
-	bad := domain.Settings{Channels: []domain.Channel{{Name: "x", URL: "https://example.org/r", Format: "rpm"}}}
-	if err := NormalizeSettings(&bad); err == nil {
-		t.Fatal("NormalizeSettings accepted invalid format")
-	}
-	good := domain.Settings{Channels: []domain.Channel{{Name: "x", URL: "https://example.org/r", Format: "apt"}}}
-	if err := NormalizeSettings(&good); err != nil {
-		t.Fatalf("NormalizeSettings rejected apt format: %v", err)
+	custom := domain.Settings{Channels: []domain.Channel{{Name: "x", URL: "https://example.org/r"}}}
+	if err := NormalizeSettings(&custom); err != nil {
+		t.Fatalf("NormalizeSettings rejected SPKG channel: %v", err)
 	}
 }

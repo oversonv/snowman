@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/archive/spkg"
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
@@ -134,7 +133,7 @@ func ParsePackageTOML(raw []byte) (domain.PackageManifest, error) {
 		}
 	}
 	if !versionpkg.IsValidPackageName(m.Name) || !versionpkg.IsValid(m.Version) {
-		return m, fmt.Errorf("package.toml requires a valid package name and Debian or PEP 440 version")
+		return m, fmt.Errorf("package.toml requires a valid package name and supported SPKG version")
 	}
 	if m.Platform != "all" && m.Platform != platform.GOOS {
 		return m, fmt.Errorf("package platform %q does not match %q", m.Platform, platform.GOOS)
@@ -153,14 +152,14 @@ func ParsePackageTOML(raw []byte) (domain.PackageManifest, error) {
 		}
 	}
 	for _, script := range m.MaintainerScripts {
-		if !isKnownDebianMaintainerScript(script) {
+		if !isSupportedSPKGMaintainerScript(script) {
 			return m, fmt.Errorf("invalid maintainer script name %q", script)
 		}
 	}
 	return m, nil
 }
 
-func isKnownDebianMaintainerScript(name string) bool {
+func isSupportedSPKGMaintainerScript(name string) bool {
 	switch name {
 	case "preinst", "postinst", "prerm", "postrm", "config", "triggers":
 		return true
@@ -208,8 +207,8 @@ func tomlStringArray(value any) ([]string, bool) {
 }
 
 // spkgToZipBytes converts a .spkg byte slice to the internal zip
-// layout in memory (parity with the deb []byte wrappers; the
-// streaming file path is used by the app layer).
+// layout in memory for callers that already hold a compact archive;
+// the streaming file path is used by the app layer.
 func spkgToZipBytes(ctx context.Context, raw []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := spkg.ToZipToWriter(ctx, bytes.NewReader(raw), &buf); err != nil {
@@ -230,21 +229,7 @@ func InspectPackageArchive(ctx context.Context, raw []byte) (domain.PackageManif
 		}
 		return inspectPackageZip(ctx, reader, false)
 	}
-	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := deb.ToZip(ctx, raw)
-		if err != nil {
-			return domain.PackageManifest{}, nil, err
-		}
-		// The converted zip was generated in-process above (its
-		// checksums.sha256 holds the digests deb conversion computed
-		// from the very same payload bytes), so re-hashing its payload
-		// files here would only recompute those digests (PERF-04).
-		reader, err := zip.NewReader(bytes.NewReader(converted), int64(len(converted)))
-		if err != nil {
-			return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
-		}
-		return inspectPackageZip(ctx, reader, false)
-	}
+
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return domain.PackageManifest{}, nil, fmt.Errorf("invalid internal package staging archive: %w", err)
@@ -263,7 +248,7 @@ func InspectPackageArchiveAt(ctx context.Context, r io.ReaderAt, size int64) (do
 }
 
 // InspectGeneratedPackageArchiveAt is InspectPackageArchiveAt for a zip the
-// caller generated in-process (e.g. deb.ToZipToWriter writing to a private
+// caller generated in-process (SPKG conversion writing to a private
 // temp file) from input whose integrity was already established. Such a
 // zip's checksums.sha256 was computed by the generator from the same payload
 // bytes it wrote, so re-inflating and re-hashing every regular payload file
@@ -460,13 +445,7 @@ func ExtractMaintainerScripts(ctx context.Context, raw []byte, destination strin
 		}
 		raw = converted
 	}
-	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := deb.ToZip(ctx, raw)
-		if err != nil {
-			return err
-		}
-		raw = converted
-	}
+
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return err
@@ -529,13 +508,7 @@ func ExtractPackageArchive(ctx context.Context, raw []byte, destination string, 
 		}
 		raw = converted
 	}
-	if bytes.HasPrefix(raw, []byte("!<arch>\n")) {
-		converted, err := deb.ToZip(ctx, raw)
-		if err != nil {
-			return nil, err
-		}
-		raw = converted
-	}
+
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, err

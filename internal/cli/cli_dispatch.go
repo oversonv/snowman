@@ -12,21 +12,21 @@ import (
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	apperrors "github.com/oversonv/snowman/internal/errors"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 )
 
-func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat string, jsonOutput bool) int {
-	return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, keyring, channelName, channelFormat, "", jsonOutput, false, false)
+func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool) int {
+	return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, keyring, channelName, jsonOutput, false, false)
 }
 
-func dispatchChannelCommandWithFlags(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName, channelFormat, channelSuite string, jsonOutput bool, dryRun bool, force bool) int {
+func dispatchChannelCommandWithFlags(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool, dryRun bool, force bool) int {
 	arg := ""
 	if len(args) > 0 {
 		arg = args[0]
 	}
 	switch command {
 	case "channel install":
-		added, overwritten, err := config.ChannelInstallManyWithSuiteForceDryRun(paths, args, keyring, channelName, channelFormat, channelSuite, force, dryRun)
+		added, overwritten, err := config.ChannelInstallManyWithForceDryRun(paths, args, keyring, channelName, force, dryRun)
 		if err != nil {
 			return reportError(ctx, err)
 		}
@@ -66,8 +66,7 @@ func dispatchChannelCommandWithFlags(ctx context.Context, command string, args [
 		}
 		// Compact two-line form per channel: blue "Name:"/"Repo:"
 		// labels (installer truecolor) + bright-white values, column
-		// zero, no blank lines. Format/Keyring stay available via
-		// --json.
+		// zero, no blank lines. Keyring stays available via --json.
 		colored := uvColorsEnabled()
 		printField := func(label, value string) {
 			fmt.Printf("%s %s\n", styleUsage(label+":", colorUsageHeading, colored), styleUsage(value, colorUsageBright, colored))
@@ -151,10 +150,7 @@ type channelFetchErrorJSON struct {
 }
 
 func channelFetchKeyringError(channel Channel) error {
-	path := apt.ChannelKeyringPath(channel)
-	if !apt.IsSnowpkgChannel(channel) && path == "" {
-		return nil
-	}
+	path := repository.ChannelKeyringPath(channel)
 	if path == "" {
 		return apperrors.New("repository_signature", fmt.Sprintf("channel %q: repository keyring %q is unavailable: no keyring path is configured", channel.Name, path))
 	}
@@ -662,7 +658,7 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			}
 			return 0
 		}
-		return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, options.keyring, options.channelName, options.channelFormat, options.channelSuite, options.jsonOutput, options.dryRun, options.force)
+		return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, options.keyring, options.channelName, options.jsonOutput, options.dryRun, options.force)
 	case "profiles":
 		if command == "profiles list" && options.jsonOutput {
 			profiles, defaultProf, currentProf, err := config.ListProfilesWithOptions(paths, readOnly)

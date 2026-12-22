@@ -14,10 +14,9 @@ import (
 	"github.com/oversonv/snowman/internal/store"
 )
 
-func debWithDescription(t *testing.T, description string) []byte {
+func helloSPKG(t *testing.T, license string) []byte {
 	t.Helper()
-	control := "Package: hello\nVersion: 1.0.0\nArchitecture: all\nDescription: " + description + "\n"
-	return makeDebFixture(t, control, []debFixtureEntry{{Name: "./usr/bin/hello", Data: []byte("#!/bin/sh\necho hello\n"), Mode: 0o755}}, "")
+	return makeTestPackageWithDetails(t, "hello", "1.0.0", nil, "hello", []byte("#!/bin/sh\necho hello\n"), nil, license)
 }
 
 func helloArtifactRecord(t *testing.T, paths AppPaths) domain.InstalledPackage {
@@ -35,22 +34,22 @@ func helloArtifactRecord(t *testing.T, paths AppPaths) domain.InstalledPackage {
 	return domain.InstalledPackage{}
 }
 
-// B7: the same payload rebuilt into a different .deb (different source
+// B7: the same payload rebuilt into a different .spkg (different source
 // sha256) resolves to the same content-addressed Dir; the second
 // install reuses the single store entry and only updates provenance.
-func TestContentAddressedDirDedupesRebuiltDeb(t *testing.T) {
+func TestContentAddressedDirDedupesRebuiltSPKG(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	paths := sandboxPaths(t)
-	debA := debWithDescription(t, "build A")
-	debB := debWithDescription(t, "build B (rebuilt)")
-	sumA := sha256.Sum256(debA)
-	sumB := sha256.Sum256(debB)
+	spkgA := helloSPKG(t, "MIT")
+	spkgB := helloSPKG(t, "Apache-2.0")
+	sumA := sha256.Sum256(spkgA)
+	sumB := sha256.Sum256(spkgB)
 	if hex.EncodeToString(sumA[:]) == hex.EncodeToString(sumB[:]) {
-		t.Fatal("fixture debs must differ in source bytes")
+		t.Fatal("fixture SPKG archives must differ in source bytes")
 	}
-	serverA := newTestRepository(t, map[string][]byte{"hello": debA})
+	serverA := newTestRepository(t, map[string][]byte{"hello": spkgA})
 	defer serverA.Close()
-	serverB := newTestRepository(t, map[string][]byte{"hello": debB})
+	serverB := newTestRepository(t, map[string][]byte{"hello": spkgB})
 	defer serverB.Close()
 	if err := config.SaveSettings(paths.Settings, domain.Settings{
 		Channels: []domain.Channel{
@@ -70,7 +69,7 @@ func TestContentAddressedDirDedupesRebuiltDeb(t *testing.T) {
 		t.Fatal("first record has no TreeHash, want content-addressed record")
 	}
 	if first.Hash != hex.EncodeToString(sumA[:]) {
-		t.Fatalf("first Hash = %q, want source sha256 of A", first.Hash)
+		t.Fatalf("first Hash = %q, want source sha256 of SPKG A", first.Hash)
 	}
 	if first.Dir != store.PackageDirectory(first.TreeHash, "hello", "1.0.0") {
 		t.Fatalf("first Dir = %q, want tree-hash addressing", first.Dir)
@@ -87,7 +86,7 @@ func TestContentAddressedDirDedupesRebuiltDeb(t *testing.T) {
 	}
 	second := helloArtifactRecord(t, paths)
 	if second.Dir != first.Dir {
-		t.Fatalf("rebuilt deb Dir = %q, want deduped %q", second.Dir, first.Dir)
+		t.Fatalf("rebuilt SPKG Dir = %q, want deduped %q", second.Dir, first.Dir)
 	}
 	if second.TreeHash != first.TreeHash {
 		t.Fatalf("TreeHash changed across rebuild: %q != %q", second.TreeHash, first.TreeHash)

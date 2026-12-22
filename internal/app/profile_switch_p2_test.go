@@ -12,7 +12,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	"github.com/oversonv/snowman/internal/store"
 )
 
@@ -73,8 +73,8 @@ func p2Setup(t *testing.T) *p2Fixture {
 		foo:      foo,
 		gen1:     gen1,
 		channels: []domain.Channel{
-			{Name: "main", URL: "https://example.invalid/apt", Distribution: "stable", Component: "main", Architecture: "aarch64"},
-			{Name: "other", URL: "https://example.invalid/other", Distribution: "stable", Component: "main", Architecture: "aarch64"},
+			{Name: "main", URL: "https://example.invalid/spkg"},
+			{Name: "other", URL: "https://example.invalid/other"},
 		},
 		identities: map[string]string{
 			"main":  hex.EncodeToString(mainSum[:]),
@@ -96,8 +96,8 @@ func (fx *p2Fixture) plan(dryRun bool, foo domain.InstalledPackage) *PackagePlan
 		Packages:      map[string]map[string]domain.RepositoryVersion{"bar": {"2.0.0": {Package: "bar", Version: "2.0.0"}}},
 		IndexIdentity: fx.identities["other"],
 	}
-	plan.Indexes[apt.RepositoryIndexCacheKey(fx.channels[0])] = mainIdx
-	plan.Indexes[apt.RepositoryIndexCacheKey(fx.channels[1])] = otherIdx
+	plan.Indexes[repository.RepositoryIndexCacheKey(fx.channels[0])] = mainIdx
+	plan.Indexes[repository.RepositoryIndexCacheKey(fx.channels[1])] = otherIdx
 	return plan
 }
 
@@ -145,7 +145,7 @@ func TestProfileSwitchSnapshotAndActivation(t *testing.T) {
 		t.Fatalf("ReadManifest: %v", err)
 	}
 	want := []domain.ChannelSnapshot{
-		{Name: "main", URL: "https://example.invalid/apt", Format: "apt", IndexIdentity: fx.identities["main"]},
+		{Name: "main", URL: "https://example.invalid/spkg", Format: "spkg", IndexIdentity: fx.identities["main"]},
 	}
 	if len(generation.Channels) != len(want) {
 		t.Fatalf("snapshot = %+v, want %+v (probed-only channel must be excluded)", generation.Channels, want)

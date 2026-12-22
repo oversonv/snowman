@@ -6,11 +6,10 @@ import (
 	"testing"
 )
 
-// FuzzTomlParse (QUAL-12): fuzz tests existed for deb/apt/settings/version
-// but not for this hand-rolled parser, which is the shared choke point for
-// every TOML surface: user hand-edited settings/profile files
-// (settingsformat.ParseSettingsTOML/ParseProfileTOML) and store
-// package.toml (store.ParsePackageTOML, fed from deb-conversion output).
+// FuzzTomlParse (QUAL-12): this hand-rolled parser is the shared choke
+// point for user-edited settings/profile files and SPKG package.toml
+// manifests. The settingsformat layer adds type assertions on top and is
+// fuzzed separately in internal/settingsformat.
 // Its recursive-descent value parser is therefore the highest-risk surface
 // to fuzz directly; the settingsformat layer adds type assertions on top
 // and is fuzzed separately in internal/settingsformat.
@@ -27,12 +26,12 @@ import (
 // by design while value recursion is bounded (pinned at 99/100/101 below).
 func FuzzTomlParse(f *testing.F) {
 	// Real-fixture seeds (inline copies of shapes used by the repo tests).
-	f.Add("# Termux main APT repository.\n" +
+	f.Add("# SPKG repository settings.\n" +
 		"channels = [\n" +
-		"  { name = \"termux\", url = \"https://packages-cf.termux.dev/apt/termux-main\", distribution = \"stable\", component = \"main\" },\n" +
+		"  { name = \"spkg\", url = \"https://example.invalid/snowpkg\", keyring = \"keys/snowpkg.gpg\" },\n" +
 		"]\n\n" +
 		"enabled = []\n")
-	f.Add("[[channels]]\nname = \"termux\"\nurl = \"https://packages-cf.termux.dev/apt/termux-main\"\ndistribution = \"stable\"\ncomponent = \"main\"\n\nenabled = []\n")
+	f.Add("[[channels]]\nname = \"spkg\"\nurl = \"https://example.invalid/snowpkg\"\nkeyring = \"keys/snowpkg.gpg\"\n\nenabled = []\n")
 	f.Add("[profile]\nenabled = [\"demo#1.0\"]\n")
 	f.Add("profile.enabled = [\"demo#1.0\"]\n")
 	f.Add("[package]\nname = \"demo\"\nversion = \"1.0-1\"\nplatform = \"all\"\narchitecture = \"all\"\ndependencies = [\"libc\"]\nentrypoints = [\"bin/demo\"]\n")

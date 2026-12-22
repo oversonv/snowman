@@ -86,7 +86,7 @@ func channelPairKey(channel domain.Channel) string {
 
 // channelForRefreshComparison returns a copy of channel with the same
 // field defaults/effects NormalizeSettings applies (trimming, keyring
-// env/~ expansion and cleaning, domain.DefaultChannel fills), so a
+// env/~ expansion and cleaning, channel normalization applies), so a
 // persisted entry can be compared to a raw DefaultSettings entry without
 // a spurious difference on every load. Name case is preserved: a
 // differently-cased default name counts as different and is canonicalized
@@ -94,10 +94,6 @@ func channelPairKey(channel domain.Channel) string {
 func channelForRefreshComparison(channel domain.Channel) domain.Channel {
 	channel.Name = strings.TrimSpace(channel.Name)
 	channel.URL = strings.TrimSpace(channel.URL)
-	channel.Distribution = strings.TrimSpace(channel.Distribution)
-	channel.Component = strings.TrimSpace(channel.Component)
-	channel.Architecture = strings.TrimSpace(channel.Architecture)
-	channel.Format = strings.TrimSpace(channel.Format)
 	channel.Keyring = os.ExpandEnv(strings.TrimSpace(channel.Keyring))
 	if strings.HasPrefix(channel.Keyring, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -107,7 +103,7 @@ func channelForRefreshComparison(channel domain.Channel) domain.Channel {
 	if channel.Keyring != "" && filepath.IsAbs(channel.Keyring) {
 		channel.Keyring = filepath.Clean(channel.Keyring)
 	}
-	return domain.DefaultChannel(channel)
+	return channel
 }
 
 // defaultChannelPredecessors maps a default channel name to the legacy

@@ -330,10 +330,10 @@ func ValidShellName(shell string) bool {
 }
 
 func RenderProfileShellEnvironment(paths platform.AppPaths, settings domain.Settings, db domain.Database, shell string) (string, error) {
-	return renderProfileShellEnvironmentForGOOS(paths, settings, db, shell, platform.GOOS)
+	return renderProfileShellEnvironment(paths, settings, db, shell)
 }
 
-func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings domain.Settings, db domain.Database, shell, goos string) (string, error) {
+func renderProfileShellEnvironment(paths platform.AppPaths, settings domain.Settings, db domain.Database, shell string) (string, error) {
 	shell = strings.ToLower(strings.TrimSpace(shell))
 	if !ValidShellName(shell) {
 		return "", apperrors.New("invalid_args", "shell must be bash, zsh, or fish")
@@ -347,11 +347,11 @@ func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings doma
 				bashDirs[filepath.Join(paths.Store, pkg.Dir, "payload", "etc", "bash_completion.d")] = true
 				continue
 			}
-			if !strings.HasPrefix(clean, "payload/usr/share/") {
+			if !strings.HasPrefix(clean, "payload/share/") {
 				continue
 			}
-			rel := strings.TrimPrefix(clean, "payload/usr/share/")
-			root := filepath.Join(paths.Store, pkg.Dir, "payload", "usr", "share")
+			rel := strings.TrimPrefix(clean, "payload/share/")
+			root := filepath.Join(paths.Store, pkg.Dir, "payload", "share")
 			switch {
 			case strings.HasPrefix(rel, "man/"):
 				manDirs[filepath.Join(root, "man")] = true
@@ -391,11 +391,7 @@ func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings doma
 		}
 	}
 	if shell == "fish" {
-		if goos == "android" {
-			// INT-02: preload termux-exec when present so Debian
-			// payload scripts with foreign shebangs can exec.
-			fmt.Fprintf(&out, "if test -f \"$PREFIX%s\"\n    if not string match -q \"*$PREFIX%s*\" -- \"$LD_PRELOAD\"\n        if set -q LD_PRELOAD; and test -n \"$LD_PRELOAD\"\n            set -gx LD_PRELOAD \"$PREFIX%s:$LD_PRELOAD\"\n        else\n            set -gx LD_PRELOAD \"$PREFIX%s\"\n        end\n    end\nend\n", termuxExecLibPathSuffix, termuxExecLibPathSuffix, termuxExecLibPathSuffix, termuxExecLibPathSuffix)
-		}
+
 		// INT-07: fish `set -p`/`set -gx ... $MANPATH` prepend without
 		// dedup, so guard each entry with `contains` (the fish analogue
 		// of the bash/zsh case-pattern guard below) to make shellenv
@@ -414,15 +410,8 @@ func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings doma
 		}
 		return out.String(), nil
 	}
-	if goos == "android" {
-		// INT-02: preload termux-exec when present so Debian payload
-		// scripts with foreign shebangs can exec; preserve any
-		// existing LD_PRELOAD and avoid duplicates.
-		lib := "${PREFIX:-}" + termuxExecLibPathSuffix
-		fmt.Fprintf(&out, "if [ -f \"%s\" ]; then case \":${LD_PRELOAD:-}:\" in *:%s:*) ;; *) export LD_PRELOAD=\"%s${LD_PRELOAD:+:$LD_PRELOAD}\" ;; esac; fi;\n", lib, lib, lib)
-	}
-	// INT-07: guard every prepend with a membership test (same
-	// case-pattern model as the INT-02 LD_PRELOAD block above) so
+
+	// INT-07: guard every prepend with a membership test so
 	// re-evaluating shellenv (nested shells, manual re-eval after a
 	// profile switch) never duplicates entries. The quoted variable
 	// in the case pattern matches literally, so paths with spaces or

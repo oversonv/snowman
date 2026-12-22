@@ -89,7 +89,7 @@ func TestProfileGateDuplicateVersionsRefusedAtomically(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("phase 1 install pkga#1.0.0: %v", err)
 	}
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "a2": fix.spkgA2, "b": fix.spkgB})
 	writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0", "pkga#2.0.0"})
 	before := profileGateHashTree(t, fix.paths.Root)
 
@@ -244,7 +244,7 @@ func TestEnvInstallIgnoresStagedAddition(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("install pkga#1.0.0: %v", err)
 	}
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "a2": fix.spkgA2, "b": fix.spkgB})
 	profilePath := writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0", "pkgb#1.0.0"})
 
 	var warnings []string
@@ -291,7 +291,7 @@ func TestEnvInstallRetainsStagedRemoval(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkgb#1.0.0"); err != nil {
 		t.Fatalf("install pkgb#1.0.0: %v", err)
 	}
-	fix.repo.set(t, map[string][]byte{"a2": fix.debA2, "b": fix.debB})
+	fix.repo.set(t, map[string][]byte{"a2": fix.spkgA2, "b": fix.spkgB})
 	// Manually remove pkgb from enabled (staged), keep it installed.
 	writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0"})
 
@@ -359,7 +359,7 @@ func TestEnvUpdateRefusesDuplicateProfileAtomically(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("install pkga#1.0.0: %v", err)
 	}
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "a2": fix.spkgA2, "b": fix.spkgB})
 	profilePath := writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0", "pkga#2.0.0"})
 	before := profileGateHashTree(t, fix.paths.Root)
 
@@ -391,7 +391,7 @@ func TestEnvUpdateRefusesStoredLatestProfile(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("install pkga#1.0.0: %v", err)
 	}
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "a2": fix.spkgA2, "b": fix.spkgB})
 	profilePath := writeRawProfileEnabled(t, fix, []string{"pkga#latest"})
 	before := profileGateHashTree(t, fix.paths.Root)
 
@@ -469,7 +469,7 @@ func TestReadOnlyLoadUnaffectedByDuplicateProfile(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("install pkga#1.0.0: %v", err)
 	}
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "a2": fix.debA2, "b": fix.debB})
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "a2": fix.spkgA2, "b": fix.spkgB})
 	writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0", "pkga#2.0.0"})
 
 	settings, err := config.LoadSettingsWithOptions(fix.paths, true)

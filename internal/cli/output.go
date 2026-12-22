@@ -562,7 +562,7 @@ func reportErrorWithCorrection(ctx context.Context, err error, correction string
 	// rendering and stderr destination as the error/usage lines; exit
 	// code stays 1. Shared codes (not_found, http_error,
 	// checksum_mismatch, invalid_json) are deliberately operation-neutral
-	// so apt paths emitting them get correct advice too.
+	// so SPKG repository and package operations share the same advice.
 	var hint string
 	switch appErr.Code {
 	case "network_error":
@@ -691,15 +691,7 @@ func renderPackageInfo(info PackageInfo) {
 		}
 		printInlineList("Depends", deps)
 	}
-	if info.Provides != "" {
-		provides := []string{}
-		for _, p := range strings.Split(info.Provides, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				provides = append(provides, p)
-			}
-		}
-		printInlineList("Provides", provides)
-	}
+
 	printInlineList("Versions", info.AvailableVersions)
 	if info.Description != "" {
 		lines := []string{}

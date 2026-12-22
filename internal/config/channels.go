@@ -54,11 +54,11 @@ func ChannelInstallMany(paths platform.AppPaths, repoURLs []string) error {
 }
 
 func channelInstallManyWithKeyring(paths platform.AppPaths, repoURLs []string, keyring string) error {
-	return ChannelInstallManyWithOptions(paths, repoURLs, keyring, "", "")
+	return ChannelInstallManyWithOptions(paths, repoURLs, keyring, "")
 }
 
-func ChannelInstallManyWithOptions(paths platform.AppPaths, repoURLs []string, keyring, explicitName, format string) error {
-	return ChannelInstallManyWithOptionsForce(paths, repoURLs, keyring, explicitName, format, false)
+func ChannelInstallManyWithOptions(paths platform.AppPaths, repoURLs []string, keyring, explicitName string) error {
+	return ChannelInstallManyWithOptionsForce(paths, repoURLs, keyring, explicitName, false)
 }
 func ChannelRemoveMany(paths platform.AppPaths, names []string) error {
 	_, err := ChannelRemoveManyWithOptions(paths, names, false, false)

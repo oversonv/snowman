@@ -1,4 +1,4 @@
-package apt
+package spkg
 
 import (
 	"context"
@@ -42,18 +42,6 @@ type snowpkgEntry struct {
 	MaintainerScripts []string `json:"maintainer_scripts"`
 }
 
-// IsSnowpkgChannel reports whether a channel uses the snowpkg JSON
-// index format (explicit Format "spkg", the current default channel
-// name "spkg", or the historical default channel name "snowpkg" — the
-// legacy name still dispatches for untouched legacy entries and
-// manually added ones).
-func IsSnowpkgChannel(channel domain.Channel) bool {
-	name := strings.TrimSpace(channel.Name)
-	return channel.Format == "spkg" ||
-		strings.EqualFold(name, "spkg") ||
-		strings.EqualFold(name, "snowpkg")
-}
-
 const (
 	maxSnowpkgIndexBytes = int64(32 << 20)
 	maxSnowpkgSigBytes   = int64(1 << 20)
@@ -61,8 +49,7 @@ const (
 
 // maxSnowpkgCacheFileBytes bounds the snowpkg disk-cache read: the
 // 32 MiB index cap and 1 MiB signature cap, base64-inflated, plus
-// slack for JSON keys. Same readCappedCacheFile discipline as the APT
-// cache. A var so tests can shrink it.
+// slack for JSON keys. Same capped-cache discipline used throughout the repository client. A var so tests can shrink it.
 var maxSnowpkgCacheFileBytes = repositoryCacheBase64Len(maxSnowpkgIndexBytes) +
 	repositoryCacheBase64Len(maxSnowpkgSigBytes) + (1 << 20)
 
@@ -92,18 +79,17 @@ func LoadSnowpkgIndex(ctx context.Context, channel domain.Channel) (domain.Repos
 }
 
 // LoadSnowpkgIndexWithOptions loads a snowpkg index honoring opts like
-// the APT loader: within RepositoryCacheTTL a disk-cache hit is used
+// the SPKG loader: within RepositoryCacheTTL a disk-cache hit is used
 // (after gpgv re-verification of the cached bytes and the format==2
 // check, before any parsing into results); ForceRefresh bypasses the
 // cache and fetches; an expired entry refetches. A tampered cached
 // signature is an error, not a silent refetch, so cache poisoning is
 // loud. Cache-write failures are best-effort warnings (the fetch
-// already succeeded), mirroring the APT cache save path.
+// already succeeded), mirroring the SPKG cache save path.
 func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, opts CacheOptions) (domain.RepositoryIndex, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	channel = domain.DefaultChannel(channel)
 	base, err := url.Parse(strings.TrimRight(channel.URL, "/") + "/")
 	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
 		return domain.RepositoryIndex{}, apperrors.New("invalid_repository", "invalid snowpkg repository URL")
@@ -131,7 +117,7 @@ func LoadSnowpkgIndexWithOptions(ctx context.Context, channel domain.Channel, op
 	if err != nil {
 		return domain.RepositoryIndex{}, apperrors.New("repository_signature", "cannot fetch index signature: "+err.Error())
 	}
-	if err := VerifyAPTReleaseSignature(ctx, indexRaw, sigRaw, channel); err != nil {
+	if err := VerifyIndexSignature(ctx, indexRaw, sigRaw, channel); err != nil {
 		return domain.RepositoryIndex{}, apperrors.New("repository_signature", err.Error())
 	}
 	result, err := parseSnowpkgIndex(indexRaw)
@@ -172,7 +158,7 @@ func loadSnowpkgFromDiskCache(ctx context.Context, cacheDir string, channel doma
 	if len(cached.IndexBytes) == 0 || int64(len(cached.IndexBytes)) > maxSnowpkgIndexBytes || len(cached.SigBytes) == 0 || int64(len(cached.SigBytes)) > maxSnowpkgSigBytes {
 		return domain.RepositoryIndex{}, nil, false, nil
 	}
-	if err := VerifyAPTReleaseSignature(ctx, cached.IndexBytes, cached.SigBytes, channel); err != nil {
+	if err := VerifyIndexSignature(ctx, cached.IndexBytes, cached.SigBytes, channel); err != nil {
 		return domain.RepositoryIndex{}, nil, false, apperrors.New("repository_signature", err.Error())
 	}
 	index, parseErr := parseSnowpkgIndex(cached.IndexBytes)
@@ -274,13 +260,11 @@ func parseSnowpkgIndexFor(indexRaw []byte, goos, goarch string) (domain.Reposito
 			Architecture: item.Architecture,
 			Platform:     strings.ToLower(strings.TrimSpace(item.Platform)),
 			Dependencies: strings.Join(item.Dependencies, ", "),
-			Format:       "spkg",
 		}
 	}
 	_ = loadedNative
 	if len(index.Packages) > 0 && !hasMatching {
 		return domain.RepositoryIndex{}, apperrors.New("unsupported_architecture", "snowpkg index has no "+goarch+" packages")
 	}
-	BuildProvidesIndex(&result)
 	return result, nil
 }

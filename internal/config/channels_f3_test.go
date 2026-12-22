@@ -37,33 +37,13 @@ func TestChannelRemoveRejectsDefaultChannels(t *testing.T) {
 	}
 }
 
-func TestChannelInstallWithSuite(t *testing.T) {
+func TestChannelInstallSPKGOnly(t *testing.T) {
 	paths := testChannelPaths(t)
-	added, _, err := ChannelInstallManyWithSuiteForceDryRun(paths, []string{"https://archive.ubuntu.com/ubuntu"}, "", "ubuntu", "apt", "noble", false, false)
+	added, _, err := ChannelInstallManyWithForceDryRun(paths, []string{"https://example.invalid/snowpkg"}, "", "snowpkg", false, false)
 	if err != nil {
-		t.Fatalf("ChannelInstallManyWithSuiteForceDryRun: %v", err)
+		t.Fatalf("SPKG channel install: %v", err)
 	}
-	if len(added) != 1 || added[0].Distribution != "noble" {
-		t.Fatalf("added = %#v, want distribution noble", added)
-	}
-	settings, err := LoadSettingsWithOptions(paths, true)
-	if err != nil {
-		t.Fatalf("LoadSettingsWithOptions: %v", err)
-	}
-	found := false
-	for _, ch := range settings.Channels {
-		if ch.Name == "ubuntu" {
-			found = true
-			if ch.Distribution != "noble" {
-				t.Fatalf("loaded ubuntu distribution = %q, want noble", ch.Distribution)
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("ubuntu channel not found in %#v", settings.Channels)
-	}
-
-	if _, _, err := ChannelInstallManyWithSuiteForceDryRun(paths, []string{"https://archive.ubuntu.com/ubuntu"}, "", "ubuntu2", "apt", "bad suite", false, true); err == nil {
-		t.Fatal("invalid suite accepted, want error")
+	if len(added) != 1 || added[0].URL != "https://example.invalid/snowpkg" {
+		t.Fatalf("added = %#v, want SPKG channel", added)
 	}
 }

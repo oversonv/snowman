@@ -18,7 +18,7 @@ import (
 // download whose bytes do not match the index digest must still be
 // rejected before any inspect/convert work.
 func TestDownloadRepositoryPackageHashReusesVerifiedDigestAndRejectsCorruption(t *testing.T) {
-	raw := rawPathTestZip(t, "foo")
+	raw := rawPathTestSPKG(t, "foo", "1.0.0")
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
 
@@ -28,7 +28,7 @@ func TestDownloadRepositoryPackageHashReusesVerifiedDigestAndRejectsCorruption(t
 	t.Cleanup(server.Close)
 
 	entry := domain.RepositoryVersion{
-		URL:    "pool/foo_1.0.0.zip",
+		URL:    "pool/foo_1.0.0.spkg",
 		SHA256: strings.ToUpper(digest), // index digests may be upper-case
 		Size:   int64(len(raw)),
 	}

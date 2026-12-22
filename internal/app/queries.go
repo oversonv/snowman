@@ -4,19 +4,19 @@ import (
 	"context"
 
 	"github.com/oversonv/snowman/internal/domain"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	"github.com/oversonv/snowman/internal/store"
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
 // ChannelByName returns the configured channel with the given name.
 func ChannelByName(settings domain.Settings, name string) (domain.Channel, bool) {
-	return apt.RepositoryChannel(settings, name)
+	return repository.RepositoryChannel(settings, name)
 }
 
 // FetchChannelStatus fetches the status of a configured channel.
 func FetchChannelStatus(ctx context.Context, channel domain.Channel) (domain.ChannelStatus, error) {
-	return apt.FetchChannelStatus(ctx, channel)
+	return repository.FetchChannelStatus(ctx, channel)
 }
 
 // PackagesForLoadedProfile returns the installed packages for a profile

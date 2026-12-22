@@ -30,7 +30,6 @@ func TestResolveAlternativeFailureRollsBackAttempt(t *testing.T) {
 			"good": {"1.0.0": entry("good", "")},
 			// "missingdep" deliberately absent: resolving it fails.
 		},
-		Provides: map[string][]string{},
 	}
 	swapRepositoryLoader(t, fakeRepositoryLoader{indexes: map[string]domain.RepositoryIndex{"main": index}})
 

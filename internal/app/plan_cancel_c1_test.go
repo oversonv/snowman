@@ -23,7 +23,7 @@ func TestDownloadPendingPackagesCancelsSiblingsOnFailure(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/slow.deb":
+		case "/slow.spkg":
 			onceStarted.Do(func() { close(slowStarted) })
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.WriteHeader(http.StatusOK)
@@ -57,7 +57,7 @@ func TestDownloadPendingPackagesCancelsSiblingsOnFailure(t *testing.T) {
 					}
 				}
 			}
-		case "/fast.deb":
+		case "/fast.spkg":
 			// Fail only once the slow sibling is actually in flight,
 			// so the test cannot pass by the sibling never starting.
 			select {
@@ -77,14 +77,14 @@ func TestDownloadPendingPackagesCancelsSiblingsOnFailure(t *testing.T) {
 		ChannelURL: srv.URL,
 		Name:       "slow",
 		Version:    "1.0",
-		Entry:      domain.RepositoryVersion{URL: "slow.deb", SHA256: sha, Size: 1 << 20},
+		Entry:      domain.RepositoryVersion{URL: "slow.spkg", SHA256: sha, Size: 1 << 20},
 		Repo:       "test",
 	}
 	plan.PendingDownloads["bbb-fast"] = pendingPackageDownload{
 		ChannelURL: srv.URL,
 		Name:       "fast",
 		Version:    "1.0",
-		Entry:      domain.RepositoryVersion{URL: "fast.deb", SHA256: sha, Size: 1024},
+		Entry:      domain.RepositoryVersion{URL: "fast.spkg", SHA256: sha, Size: 1024},
 		Repo:       "test",
 	}
 

@@ -20,7 +20,7 @@ func refreshDefaultByName(t *testing.T, name string) domain.Channel {
 	t.Helper()
 	for _, ch := range settingsformat.DefaultSettings().Channels {
 		if strings.EqualFold(ch.Name, name) {
-			return domain.DefaultChannel(ch)
+			return ch
 		}
 	}
 	t.Skipf("platform has no default channel %q", name)
@@ -44,16 +44,14 @@ func findChannel(t *testing.T, channels []domain.Channel, name string) (domain.C
 // the current default.
 func TestDefaultChannelRefreshHealsStaleSnowpkg(t *testing.T) {
 	def := defaultSpkgChannel(t)
-	want := domain.DefaultChannel(def)
+	want := def
 	paths := matrixPaths(t, true)
 	stale := domain.Channel{
-		Name: "snowpkg", URL: "https://old.example/snowpkg", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "snowpkg", URL: "https://old.example/snowpkg",
 		Keyring: "/old.example/share/snowpkg.gpg",
 	}
 	mine := domain.Channel{
-		Name: "mine", URL: "https://mine.example/repo", Format: "apt",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "mine", URL: "https://mine.example/repo",
 		Keyring: "/mine.example/keyring.gpg",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{stale, mine}); err != nil {
@@ -78,9 +76,9 @@ func TestDefaultChannelRefreshHealsStaleSnowpkg(t *testing.T) {
 	}
 }
 
-// A user-customized channel carrying a DEFAULT name (termux on android,
-// debian on linux) is overwritten with the default — this is the
-// relocation rule applied uniformly, stated plainly.
+// A user-customized channel carrying the built-in `spkg` name is
+// overwritten with the canonical default — this is the relocation rule
+// applied uniformly, stated plainly.
 func TestDefaultChannelRefreshOverwritesCustomizedDefaultName(t *testing.T) {
 	defaults := settingsformat.DefaultSettings().Channels
 	if len(defaults) == 0 {
@@ -96,11 +94,10 @@ func TestDefaultChannelRefreshOverwritesCustomizedDefaultName(t *testing.T) {
 	if target.Name == "" {
 		t.Skip("platform has no non-spkg default channel")
 	}
-	want := domain.DefaultChannel(target)
+	want := target
 	paths := matrixPaths(t, true)
 	custom := domain.Channel{
 		Name: target.Name, URL: "https://custom.example/repo",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
 		Keyring: "/custom.example/keyring.gpg",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{custom}); err != nil {
@@ -126,13 +123,11 @@ func TestDefaultChannelRefreshLeavesNonDefaultUntouched(t *testing.T) {
 	_ = defaultSpkgChannel(t)
 	paths := matrixPaths(t, true)
 	mine := domain.Channel{
-		Name: "mine", URL: "https://mine.example/repo", Format: "apt",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "mine", URL: "https://mine.example/repo",
 		Keyring: "/mine.example/keyring.gpg",
 	}
 	other := domain.Channel{
 		Name: "other", URL: "https://other.example/repo",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{mine, other}); err != nil {
 		t.Fatal(err)
@@ -167,7 +162,7 @@ func TestDefaultChannelRefreshAppendsAllAbsentDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, def := range defaults {
-		want := domain.DefaultChannel(def)
+		want := def
 		got, _ := findChannel(t, channels, def.Name)
 		if got != want {
 			t.Fatalf("absent default %q not appended as default:\n got %+v\nwant %+v\nall=%+v", def.Name, got, want, channels)
@@ -183,8 +178,7 @@ func TestDefaultChannelRefreshIdempotent(t *testing.T) {
 	_ = def
 	paths := matrixPaths(t, true)
 	stale := domain.Channel{
-		Name: "snowpkg", URL: "https://old.example/snowpkg", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "snowpkg", URL: "https://old.example/snowpkg",
 		Keyring: "/old.example/share/snowpkg.gpg",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{stale}); err != nil {
@@ -227,11 +221,10 @@ func TestDefaultChannelRefreshIdempotent(t *testing.T) {
 // and never write channels.json.
 func TestDefaultChannelRefreshReadOnlyInMemoryOnly(t *testing.T) {
 	def := defaultSpkgChannel(t)
-	want := domain.DefaultChannel(def)
+	want := def
 	paths := matrixPaths(t, true)
 	stale := domain.Channel{
-		Name: "snowpkg", URL: "https://old.example/snowpkg-ro", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "snowpkg", URL: "https://old.example/snowpkg-ro",
 		Keyring: "/old.example/share/snowpkg.gpg",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{stale}); err != nil {
@@ -265,16 +258,14 @@ func TestDefaultChannelRefreshReadOnlyInMemoryOnly(t *testing.T) {
 // predecessor mapping.
 func TestDefaultChannelRefreshDuplicateSameName(t *testing.T) {
 	def := defaultSpkgChannel(t)
-	want := domain.DefaultChannel(def)
+	want := def
 	paths := matrixPaths(t, true)
 	first := domain.Channel{
-		Name: "snowpkg", URL: "https://old1.example/snowpkg", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "snowpkg", URL: "https://old1.example/snowpkg",
 		Keyring: "/old1.example/snowpkg.gpg",
 	}
 	second := domain.Channel{
-		Name: "snowpkg", URL: "https://old2.example/snowpkg", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "snowpkg", URL: "https://old2.example/snowpkg",
 		Keyring: "/old2.example/snowpkg.gpg",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{first, second}); err != nil {

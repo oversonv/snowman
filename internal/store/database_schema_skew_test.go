@@ -60,7 +60,7 @@ func TestLoadDatabaseRejectsUnknownTopLevelField(t *testing.T) {
 	pkg := domain.InstalledPackage{
 		Name: "demo", Version: "1.0", Hash: hash,
 		ManifestHash: strings.Repeat("b", 64), ChecksumsHash: strings.Repeat("c", 64),
-		Dir: PackageDirectory(hash, "demo", "1.0"), Source: "apt",
+		Dir: PackageDirectory(hash, "demo", "1.0"), Source: "spkg",
 		Dependencies: []string{}, Files: []string{}, Entrypoints: []string{},
 	}
 	db := EmptyDatabase()

@@ -1,41 +1,32 @@
-# Snowman configuration example — CURRENT format.
+# Snowman configuration example — SPKG/2 only.
 #
-# Snowman keeps configuration in two files. Both are created
-# automatically with built-in defaults (Android/Termux: `termux` and
-# `spkg` channels; Linux: `debian` and `spkg`), so a fresh install
-# needs no editing. `snowman channel list` shows the effective
-# channels; `snowman env install <repo>#<pkg>#<version>` installs.
+# Snowman installs packages from signed SPKG/2 repositories. A fresh
+# installation creates the built-in `spkg` channel automatically:
+#   https://oversonv.github.io/snowpkg
 #
 # ---------------------------------------------------------------------------
 # 1) set/channels.json — repositories (JSON).
 #
-#    Save the block below as `set/channels.json`. The keyring paths are
-#    the Termux defaults (derived from $PREFIX); on Linux the spkg
-#    keyring is ~/.local/share/snowman/snowpkg.gpg and the Debian
-#    keyring is /usr/share/keyrings/debian-archive-keyring.gpg.
+#    Save the block below as `set/channels.json`. The default keyring path
+#    is derived from the platform:
+#      Termux: $PREFIX/share/snowman/snowpkg.gpg
+#      Linux:  ~/.local/share/snowman/snowpkg.gpg
 #
 # {
 #   "channels": [
 #     {
-#       "name": "termux",
-#       "url": "https://packages-cf.termux.dev/apt/termux-main",
-#       "distribution": "stable",
-#       "component": "main",
-#       "keyring": "/data/data/com.termux/files/usr/share/termux-keyring"
-#     },
-#     {
 #       "name": "spkg",
 #       "url": "https://oversonv.github.io/snowpkg",
-#       "format": "spkg",
-#       "keyring": "/data/data/com.termux/files/usr/share/snowman/snowpkg.gpg"
+#       "keyring": "/path/to/snowpkg.gpg"
 #     }
 #   ]
 # }
 #
-#    Fields: `name` and `url` are required; `distribution`, `component`,
-#    `architecture`, `keyring` and `format` are optional. `format` is
-#    "spkg" for signed JSON-index channels and absent/empty for apt.
-#    Manage channels at runtime with `snowman channel install/remove`.
+#    `name` and `url` are required; `keyring` optionally overrides the
+#    repository signing public key. Every configured channel is SPKG/2.
+#    Legacy APT selectors (`format`, `distribution`, `component`,
+#    `architecture`) are rejected, not silently converted.
+#    Manage channels with `snowman channel install/remove`.
 #
 # ---------------------------------------------------------------------------
 # 2) profiles/<name>.toml — enabled packages of one profile (TOML).

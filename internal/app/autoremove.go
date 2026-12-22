@@ -43,9 +43,8 @@ func EnvAutoremoveForProfileWithProgressWithOptions(paths platform.AppPaths, pro
 // Reachability mirrors the closure walk in closureFromEnabledWithPlanned:
 // walk from enabled root NAMES (raw entries, qualified or legacy, by
 // normalized name, version ignored) through installed packages'
-// dependency groups; for each group the first satisfying alternative
-// wins — a system package satisfying the group pulls nothing from
-// the store, otherwise the satisfying installed candidate is pulled.
+// dependency groups; for each group the first satisfying installed
+// alternative is pulled.
 // Unreachable frozen packages are kept (and kept as reachability
 // roots so their exclusive dependencies survive with them). Staged
 // additions (enabled but not installed) are ignored: autoremove
@@ -131,8 +130,8 @@ func sortInstalledPackages(pkgs []domain.InstalledPackage) {
 
 // reachableByEnabledNames walks installed dependency groups from
 // the given root names, mirroring closureFromEnabledWithPlanned's
-// alternative selection: system-satisfied groups pull nothing,
-// otherwise the first satisfying installed alternative is pulled.
+// alternative selection: the first satisfying installed alternative
+// is pulled for each dependency group.
 func reachableByEnabledNames(rootNames []string, installed map[string]domain.InstalledPackage) map[string]bool {
 	reachable := map[string]bool{}
 	var visit func(key string)
@@ -152,11 +151,6 @@ func reachableByEnabledNames(rootNames []string, installed map[string]domain.Ins
 			}
 			for _, alternative := range alternatives {
 				name, constraint := alternative[0], alternative[1]
-				if systemVersion, ok := SystemPackageVersion(name); ok {
-					if matches, checkErr := gversion.Satisfies(systemVersion, constraint); checkErr == nil && matches {
-						break
-					}
-				}
 				candidate, ok := installed[gversion.NormalizePackageName(name)]
 				if !ok {
 					continue

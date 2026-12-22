@@ -1,5 +1,5 @@
 // Package spkg converts SPKG/2 archives (zstd-compressed tar) into the
-// internal zip layout shared with the deb converter. Decompression is
+// internal ZIP staging layout consumed by the Store. Decompression is
 // streamed through the external zstd binary (zero-dependency policy):
 // the compressed input, the decompressed tar, and every entry are
 // streamed, never buffered whole. Maintainer scripts are converted as

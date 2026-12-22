@@ -37,13 +37,11 @@ ignored = true
 	}
 }
 
-func TestParseArrayOfTablesAndLegacyRootSettings(t *testing.T) {
+func TestParseArrayOfTablesAndRootSettings(t *testing.T) {
 	input := `[[channels]]
-name = "termux"
-url = "https://packages.example/repo"
-distribution = "stable"
-component = "main"
-keyring = "/usr/share/keyring"
+name = "spkg"
+url = "https://packages.example/snowpkg"
+keyring = "/keys/snowpkg.gpg"
 
 enabled = []
 `
@@ -56,7 +54,7 @@ enabled = []
 		t.Fatalf("channels = %#v", doc["channels"])
 	}
 	channel := channels[0].(map[string]any)
-	if channel["name"] != "termux" || channel["keyring"] != "/usr/share/keyring" {
+	if channel["name"] != "spkg" || channel["keyring"] != "/keys/snowpkg.gpg" {
 		t.Fatalf("channel = %#v", channel)
 	}
 	if got := doc["enabled"]; !reflect.DeepEqual(got, []any{}) {

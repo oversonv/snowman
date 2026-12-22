@@ -27,7 +27,6 @@ func f2HelloPythonIndex() domain.RepositoryIndex {
 			Size:         10,
 			Architecture: "aarch64",
 			Dependencies: deps,
-			Debian:       true,
 		}
 	}
 	return domain.RepositoryIndex{
@@ -41,7 +40,6 @@ func f2HelloPythonIndex() domain.RepositoryIndex {
 				"3.15.0": entry("python", "3.15.0", ""),
 			},
 		},
-		Provides: map[string][]string{},
 	}
 }
 

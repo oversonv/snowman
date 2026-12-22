@@ -34,18 +34,18 @@ func TestDeriveChannelName(t *testing.T) {
 		{name: "pypi.org host", url: "https://pypi.org/simple/demo/", want: "pypi"},
 		{name: "pypi subdomain", url: "https://files.pypi.org/packages/demo/", want: "pypi"},
 		{name: "pypi case-insensitive host", url: "https://FILES.PYPI.ORG/x/", want: "pypi"},
-		{name: "last path segment", url: "https://example.com/apt/stable", want: "stable"},
-		{name: "trailing slash", url: "https://example.com/apt/stable/", want: "stable"},
+		{name: "last path segment", url: "https://example.com/repository/stable", want: "stable"},
+		{name: "trailing slash", url: "https://example.com/repository/stable/", want: "stable"},
 		{name: "git suffix stripped", url: "https://example.com/team/repo.git", want: "repo"},
 		{name: "git suffix with trailing slash", url: "https://example.com/team/repo.git/", want: "repo"},
 		{name: "dot truncation", url: "https://example.com/foo.bar", want: "foo"},
 		{name: "colon truncation", url: "https://example.com/foo:bar", want: "foo"},
-		{name: "host fallback first label", url: "https://deb.debian.org/", want: "deb"},
+		{name: "host fallback first label", url: "https://repo.example.org/", want: "repo"},
 		{name: "host fallback no path", url: "https://example.com", want: "example"},
 		{name: "dot-git segment falls back to host", url: "https://example.com/.git", want: "example"},
 		{name: "empty", url: "", want: "channel"},
 		{name: "blank", url: "   ", want: "channel"},
-		{name: "surrounding space trimmed", url: "  https://example.com/apt/stable  ", want: "stable"},
+		{name: "surrounding space trimmed", url: "  https://example.com/repository/stable  ", want: "stable"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,8 +167,7 @@ func TestSaveSettings(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "settings.toml")
 		in := domain.Settings{
 			Channels: []domain.Channel{{
-				Name: "main", URL: "https://example.org/repo", Distribution: "stable",
-				Component: "main", Architecture: "amd64",
+				Name: "main", URL: "https://example.org/repo",
 			}},
 			Enabled: []string{"demo#1.0"},
 		}
@@ -221,6 +220,10 @@ func TestParseChannelsJSONForms(t *testing.T) {
 		_, err := parseChannelsJSON([]byte(`"just a string"`))
 		assertAppErrorCode(t, err, "invalid_config")
 	})
+	t.Run("removed APT fields are rejected", func(t *testing.T) {
+		_, err := parseChannelsJSON([]byte(`{"channels":[{"name":"termux","url":"https://example.invalid/repository","format":"apt","distribution":"stable"}]}`))
+		assertAppErrorCode(t, err, "invalid_config")
+	})
 }
 
 func TestReadChannelsMissingAndInvalid(t *testing.T) {
@@ -253,11 +256,11 @@ func TestChannelArgPrechecks(t *testing.T) {
 			call: func() error { return ChannelInstallMany(paths, nil) }},
 		{name: "install name with many URLs", code: "invalid_args",
 			call: func() error {
-				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r", "https://b.example/r"}, "", "mine", "")
+				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r", "https://b.example/r"}, "", "mine")
 			}},
 		{name: "install invalid explicit name", code: "invalid_args",
 			call: func() error {
-				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r"}, "", "bad name!", "")
+				return ChannelInstallManyWithOptions(paths, []string{"https://a.example/r"}, "", "bad name!")
 			}},
 		{name: "remove no names", code: "missing_args",
 			call: func() error { return ChannelRemoveMany(paths, nil) }},

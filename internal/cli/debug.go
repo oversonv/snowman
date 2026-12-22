@@ -329,7 +329,7 @@ func errorsUnwrap(err error) error {
 type cliDebugLoggerKey struct{}
 
 // contextWithDebugLogger carries logger in ctx under both the shared
-// debuglog key (readable by app/transaction/apt) and the legacy
+// debuglog key (readable by app/transaction/repository) and the legacy
 // cli-private key (still read by debugLoggerFromContext fallbacks and
 // cli_context_test.go).
 func contextWithDebugLogger(ctx context.Context, logger *debugLog) context.Context {

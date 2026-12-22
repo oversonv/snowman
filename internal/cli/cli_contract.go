@@ -45,8 +45,6 @@ type cliCommandDefinition struct {
 	Profile     bool
 	Keyring     bool
 	ChannelName bool
-	Format      bool
-	Suite       bool
 	GC          bool
 	// Flags lane F1 (spec 02 §A): gated per command like DryRun/Yes.
 	NoDeps    bool
@@ -81,7 +79,7 @@ var quietCommandNames = map[string]bool{
 }
 
 var cliCommandDefinitions = []cliCommandDefinition{
-	{Name: "env install", Group: "env", Action: "install", Args: "<repo>#<package>#<version>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true, NoDeps: true, Reinstall: true, Force: true, Example: "snowman env install termux#neofetch#latest"},
+	{Name: "env install", Group: "env", Action: "install", Args: "<repo>#<package>#<version>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true, NoDeps: true, Reinstall: true, Force: true, Example: "snowman env install spkg#neofetch#latest"},
 	{Name: "env remove", Group: "env", Action: "remove", Args: "<package>#<version|latest>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Profile: true, NoDeps: true, Example: "snowman env remove neofetch#latest"},
 	{Name: "env list", Group: "env", Action: "list", MinArgs: 0, MaxArgs: 0, JSON: true, Profile: true},
 	{Name: "env list-store", Group: "env", Action: "list-store", MinArgs: 0, MaxArgs: 0, JSON: true, Profile: true},
@@ -100,7 +98,7 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "env update", Group: "env", Action: "update", Args: "<repo>#<package|all>#latest", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Refresh: true, Profile: true},
 	{Name: "env autoremove", Group: "env", Action: "autoremove", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true, Profile: true, Example: "snowman env autoremove"},
 
-	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] [--format apt|spkg] [--suite suite] <url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Keyring: true, ChannelName: true, Format: true, Suite: true, Force: true, Example: "snowman channel install https://packages.example.org/apt/stable"},
+	{Name: "channel install", Group: "channel", Action: "install", Args: "[--keyring path] [--name name] <spkg-channel-url>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Keyring: true, ChannelName: true, Force: true, Example: "snowman channel install https://oversonv.github.io/snowpkg"},
 	{Name: "channel remove", Group: "channel", Action: "remove", Args: "<name>...", MinArgs: 1, MaxArgs: -1, Mutating: true, DryRun: true, Yes: true, Force: true, Example: "snowman channel remove example"},
 	{Name: "channel list", Group: "channel", Action: "list", MinArgs: 0, MaxArgs: 0, JSON: true},
 	{Name: "channel fetch", Group: "channel", Action: "fetch", Args: "[name|all]", MinArgs: 0, MaxArgs: 1, JSON: true, Refresh: true},

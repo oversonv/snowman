@@ -25,8 +25,8 @@ import (
 // config-layer warnings have a single renderer in the CLI path. Scope
 // note (QUAL-11 police V3): this is a config-layer claim only -- other
 // layers keep their own direct-stderr warnings by layering/import
-// constraints (apt cache-save warning in repository/apt, settingsformat
-// warnings, apt.go stanza warning) and are not routed through this sink.
+// constraints (repository cache-save warning in repository/spkg, settingsformat
+// warnings, repository configuration warning) and are not routed through this sink.
 // Embedding callers and tests may install their own sink to capture
 // warnings without swapping the process-global os.Stderr (QUAL-11
 // pocket 1). The default writer is unchanged byte-for-byte for callers

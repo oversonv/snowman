@@ -18,7 +18,7 @@ import (
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	"github.com/oversonv/snowman/internal/store"
 )
 
@@ -116,10 +116,10 @@ func TestRepositoryLookupErrorCodesAreDistinct(t *testing.T) {
 		return false
 	})
 	defer server.Close()
-	settings := domain.Settings{Channels: []domain.Channel{domain.DefaultChannel(domain.Channel{Name: "main", URL: server.URL})}}
+	settings := domain.Settings{Channels: []domain.Channel{domain.Channel{Name: "main", URL: server.URL}}}
 	lookup := func(name, ver, repo string) string {
 		t.Helper()
-		_, _, _, _, err := apt.FindRepositoryVersionCached(context.Background(), settings, name, ver, repo, apt.CacheOptions{DryRun: true}, nil)
+		_, _, _, _, err := repository.FindRepositoryVersionCached(context.Background(), settings, name, ver, repo, repository.CacheOptions{DryRun: true}, nil)
 		if err == nil {
 			t.Fatalf("lookup %s#%s in %s unexpectedly succeeded", name, ver, repo)
 		}

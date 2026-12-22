@@ -9,7 +9,6 @@ import (
 
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
-	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/settingsformat"
 )
 
@@ -189,9 +188,6 @@ func TestLoadSettingsMigratesLegacyPlaceholder(t *testing.T) {
 		t.Fatalf("legacy placeholder should migrate: %v", err)
 	}
 	expectedDefaults := settingsformat.DefaultSettings()
-	for i := range expectedDefaults.Channels {
-		expectedDefaults.Channels[i] = domain.DefaultChannel(expectedDefaults.Channels[i])
-	}
 	if len(settings.Enabled) != 0 {
 		t.Fatalf("expected no enabled packages after migration, got %#v", settings.Enabled)
 	}

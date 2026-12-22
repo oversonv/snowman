@@ -363,12 +363,6 @@ func closureFromEnabledWithPlanned(paths platform.AppPaths, settings domain.Sett
 			satisfied := false
 			for _, alternative := range alternatives {
 				dependencyName, constraint := alternative[0], alternative[1]
-				if systemVersion, ok := SystemPackageVersion(dependencyName); ok {
-					if match, _ := gversion.Satisfies(systemVersion, constraint); match {
-						satisfied = true
-						break
-					}
-				}
 				if candidate, ok := available[gversion.NormalizePackageName(dependencyName)]; ok {
 					if match, _ := gversion.Satisfies(candidate.Version, constraint); match {
 						if err := include(dependencyName, candidate.Version); err != nil {

@@ -10,7 +10,7 @@ import (
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	"github.com/oversonv/snowman/internal/store"
 	gversion "github.com/oversonv/snowman/internal/version"
 )
@@ -326,7 +326,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 		return err
 	}
 	if repo != "" {
-		if _, exists := apt.RepositoryChannel(settings, repo); !exists {
+		if _, exists := repository.RepositoryChannel(settings, repo); !exists {
 			return apperrors.New("channel_not_found", repo)
 		}
 	}
@@ -376,7 +376,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	sharedIndexes := map[string]domain.RepositoryIndex{}
 	candidateKeys := []string{}
 	if isAll {
-		channel, exists := apt.RepositoryChannel(settings, repo)
+		channel, exists := repository.RepositoryChannel(settings, repo)
 		if !exists {
 			return apperrors.New("channel_not_found", repo)
 		}
@@ -493,7 +493,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	}
 
 	for _, key := range candidateKeys {
-		channel, exists := apt.RepositoryChannel(settings, repo)
+		channel, exists := repository.RepositoryChannel(settings, repo)
 		if !exists {
 			return apperrors.New("channel_not_found", repo)
 		}
@@ -501,7 +501,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 		if err != nil {
 			return err
 		}
-		entry, latest, found := apt.LatestRepositoryVersion(index.Packages[key])
+		_, latest, found := repository.LatestRepositoryVersion(index.Packages[key])
 		if !found {
 			if !isAll {
 				best, _ := findStoreWidePackage(db, key, "")
@@ -529,7 +529,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 			if gversion.Equal(oldPkg.Version, latest) {
 				continue
 			}
-			comparison, compareErr := compareRepositoryVersions(latest, oldPkg.Version, entry.Debian)
+			comparison, compareErr := compareRepositoryVersions(latest, oldPkg.Version)
 			if compareErr != nil {
 				return apperrors.New("invalid_version", compareErr.Error())
 			}
@@ -622,7 +622,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 				if gversion.Equal(pkg.Version, latest) {
 					continue
 				}
-				comparison, compareErr := compareRepositoryVersions(latest, pkg.Version, entry.Debian)
+				comparison, compareErr := compareRepositoryVersions(latest, pkg.Version)
 				if compareErr != nil {
 					return apperrors.New("invalid_version", compareErr.Error())
 				}
@@ -803,10 +803,7 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 	return nil
 }
 
-func compareRepositoryVersions(candidate, installed string, debian bool) (int, error) {
-	if debian {
-		return gversion.CompareDebian(candidate, installed)
-	}
+func compareRepositoryVersions(candidate, installed string) (int, error) {
 	return gversion.Compare(candidate, installed)
 }
 
@@ -837,7 +834,7 @@ func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, make
 // (ProfileGeneration.Channels), so Find/Select/Resolve all resolve
 // against the locked identities. Missing snapshots warn and leave
 // that channel to live resolution; a corrupt/mismatched snapshot is
-// a hard error from apt.LoadIndexSnapshot.
+// a hard error from repository.LoadIndexSnapshot.
 func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, opts ExecutionOptions, plan *PackagePlan) error {
 	if settings.ProfileName == "" {
 		return nil
@@ -872,7 +869,7 @@ func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, op
 			config.ReportWarning(fmt.Sprintf("lock snapshot for channel %s has no index identity; resolving against live index", locked.Name))
 			continue
 		}
-		channel, ok := apt.RepositoryChannel(settings, locked.Name)
+		channel, ok := repository.RepositoryChannel(settings, locked.Name)
 		if !ok {
 			config.ReportWarning(fmt.Sprintf("locked channel %s is not configured; resolving against live indexes", locked.Name))
 			continue
@@ -883,7 +880,7 @@ func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, op
 			config.ReportWarning(fmt.Sprintf("channel %s URL changed since generation %s was sealed; lock snapshot not applied, resolving against live index", locked.Name, generation.ID))
 			continue
 		}
-		index, found, err := apt.LoadIndexSnapshot(cacheDir, channel, locked.IndexIdentity)
+		index, found, err := repository.LoadIndexSnapshot(cacheDir, channel, locked.IndexIdentity)
 		if err != nil {
 			return err
 		}
@@ -891,7 +888,7 @@ func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, op
 			config.ReportWarning(fmt.Sprintf("lock snapshot missing for channel %s; resolving against live index", locked.Name))
 			continue
 		}
-		plan.Indexes[apt.RepositoryIndexCacheKey(channel)] = index
+		plan.Indexes[repository.RepositoryIndexCacheKey(channel)] = index
 	}
 	return nil
 }

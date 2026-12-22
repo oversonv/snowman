@@ -1,12 +1,9 @@
 package app
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -54,81 +51,25 @@ func TestCommitPackagePlanRejectsRawPathSwappedAfterInspect(t *testing.T) {
 	assertRawPathRemoved(t, rawPath)
 }
 
-// SEC-10 (deb branch): the artifact Hash is the digest of the downloaded
-// .deb, so the generated zip needs its own binding digest. Assert
-// RawFileHash equals sha256 of the converted temp file and differs
-// from Hash, and that extraction-verification accepts the untouched file.
-func sec10TarFixture(t *testing.T, name string, data []byte, mode int64) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(data)), Typeflag: tar.TypeReg, Format: tar.FormatPAX}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-func sec10DebFixture(t *testing.T) []byte {
-	t.Helper()
-	control := "Package: sample\nVersion: 1.0-1\nArchitecture: all\nDescription: test\n"
-	members := []struct {
-		name string
-		data []byte
-	}{
-		{"debian-binary", []byte("2.0\n")},
-		{"control.tar", sec10TarFixture(t, "./control", []byte(control), 0o644)},
-		{"data.tar", sec10TarFixture(t, "./usr/bin/sample", []byte("#!/bin/sh\nexit 0\n"), 0o755)},
-	}
-	var out bytes.Buffer
-	out.WriteString("!<arch>\n")
-	for _, member := range members {
-		header := fmt.Sprintf("%-16s%-12s%-6s%-6s%-8s%-10s%s", member.name+"/", "0", "0", "0", "100644", fmt.Sprint(len(member.data)), "`\n")
-		if len(header) != 60 {
-			t.Fatalf("invalid ar fixture header length %d", len(header))
-		}
-		out.WriteString(header)
-		out.Write(member.data)
-		if len(member.data)%2 != 0 {
-			out.WriteByte('\n')
-		}
-	}
-	return out.Bytes()
-}
-
-func TestDownloadRepositoryDebPackageRawFileHashBindsConvertedZip(t *testing.T) {
-	raw := sec10DebFixture(t)
+// SEC-10: SPKG is converted to an internal ZIP, so RawFileHash must bind
+// the generated ZIP independently from the signed archive digest.
+func TestDownloadRepositorySPKGPackageRawFileHashBindsConvertedZip(t *testing.T) {
+	raw := rawPathTestSPKG(t, "sample", "1.0-1")
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write(raw)
-	}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(raw) }))
 	t.Cleanup(server.Close)
-
-	entry := domain.RepositoryVersion{
-		URL:     "pool/sample_1.0-1.deb",
-		SHA256:  digest,
-		Size:    int64(len(raw)),
-		Debian:  true,
-		Package: "sample",
-		Version: "1.0-1",
-	}
+	entry := domain.RepositoryVersion{URL: "pool/sample_1.0-1.spkg", SHA256: digest, Size: int64(len(raw)), Package: "sample", Version: "1.0-1"}
 	artifact, err := downloadRepositoryPackageWithContext(context.Background(), server.URL, "sample", "1.0-1", entry, "test")
 	if err != nil {
-		t.Fatalf("download deb: %v", err)
+		t.Fatalf("download SPKG: %v", err)
 	}
 	t.Cleanup(func() { removeArtifactRawPath(artifact) })
 	if artifact.RawPath == "" {
-		t.Fatal("artifact.RawPath empty, want file-backed converted zip")
+		t.Fatal("artifact.RawPath empty, want file-backed converted ZIP")
 	}
 	if artifact.Hash != digest {
-		t.Fatalf("artifact.Hash = %q, want deb index digest %q", artifact.Hash, digest)
+		t.Fatalf("artifact.Hash = %q, want SPKG index digest %q", artifact.Hash, digest)
 	}
 	content, err := os.ReadFile(artifact.RawPath)
 	if err != nil {
@@ -136,13 +77,11 @@ func TestDownloadRepositoryDebPackageRawFileHashBindsConvertedZip(t *testing.T) 
 	}
 	contentSum := sha256.Sum256(content)
 	if want := hex.EncodeToString(contentSum[:]); artifact.RawFileHash != want {
-		t.Fatalf("artifact.RawFileHash = %q, want sha256(converted zip) %q", artifact.RawFileHash, want)
+		t.Fatalf("artifact.RawFileHash = %q, want sha256(converted ZIP) %q", artifact.RawFileHash, want)
 	}
 	if artifact.RawFileHash == artifact.Hash {
-		t.Fatal("RawFileHash equals Hash: converted zip is not digest-bound separately from the deb")
+		t.Fatal("RawFileHash equals Hash: converted ZIP is not separately digest-bound")
 	}
-	// The untouched file must pass extract-time verification (same fd path
-	// plan.go uses), and a swapped file must not.
 	f, err := os.Open(artifact.RawPath)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +91,7 @@ func TestDownloadRepositoryDebPackageRawFileHashBindsConvertedZip(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err := verifyArtifactRawFileHash(f, info.Size(), artifact); err != nil {
-		t.Fatalf("verify untouched converted zip: %v", err)
+		t.Fatalf("verify untouched converted ZIP: %v", err)
 	}
-	f.Close()
+	_ = f.Close()
 }

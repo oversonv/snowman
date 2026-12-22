@@ -361,7 +361,7 @@ func TestPerCommandHelp(t *testing.T) {
 }
 
 // TestNewFlagsRejectHelpVersionCombinations pins the five help/version/
-// completion combination guards (the --format precedent, SPKG.md:37).
+// completion combination guards (the validation precedent, SPKG/2 channel schema).
 func TestNewFlagsRejectHelpVersionCombinations(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	cases := [][]string{

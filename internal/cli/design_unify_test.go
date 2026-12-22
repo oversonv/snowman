@@ -70,13 +70,13 @@ func TestChannelFetchFieldLinesPlain(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	_, stdout := captureOutputFile(t, &os.Stdout, func() int {
 		renderChannelFetch(
-			Channel{Name: "main", URL: "https://example.invalid/apt"},
+			Channel{Name: "main", URL: "https://example.invalid/repository"},
 			ChannelStatus{Status: 200, Reason: "OK", ContentType: "text/html", PackageCount: 3, ElapsedMS: 12},
 		)
 		return 0
 	})
 	want := "Channel: main\n" +
-		"  URL: https://example.invalid/apt\n" +
+		"  URL: https://example.invalid/repository\n" +
 		"  Status: 200 OK\n" +
 		"  Type: text/html\n" +
 		"  Packages: 3\n" +
@@ -89,11 +89,11 @@ func TestChannelFetchFieldLinesPlain(t *testing.T) {
 func TestActionSuccessPlainUnchanged(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	_, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		renderActionSuccess("Added channel", "main", "https://example.invalid/apt")
-		renderActionSuccess("[dry-run] Would add channel", "main", "https://example.invalid/apt")
+		renderActionSuccess("Added channel", "main", "https://example.invalid/repository")
+		renderActionSuccess("[dry-run] Would add channel", "main", "https://example.invalid/repository")
 		return 0
 	})
-	want := "Added channel main https://example.invalid/apt\n[dry-run] Would add channel main https://example.invalid/apt\n"
+	want := "Added channel main https://example.invalid/repository\n[dry-run] Would add channel main https://example.invalid/repository\n"
 	if stdout != want {
 		t.Fatalf("action success plain = %q, want %q", stdout, want)
 	}

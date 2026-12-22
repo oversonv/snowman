@@ -58,11 +58,6 @@ func TestSnowpkgMigrationAppendsDefaultWhenAbsent(t *testing.T) {
 	if countSpkgChannels(channels) != 1 {
 		t.Fatalf("channels after migration = %+v, want exactly one spkg", channels)
 	}
-	for _, ch := range channels {
-		if strings.EqualFold(ch.Name, "spkg") && ch.Format != "spkg" {
-			t.Fatalf("appended spkg channel format = %q", ch.Format)
-		}
-	}
 	// Idempotent: a second pass must not duplicate.
 	if err := EnsureConfiguration(paths); err != nil {
 		t.Fatal(err)
@@ -84,7 +79,7 @@ func TestSnowpkgMigrationAppendsDefaultWhenAbsent(t *testing.T) {
 // TestDefaultChannelRefreshLeavesNonDefaultUntouched).
 func TestSnowpkgMigrationDoesNotDuplicateExistingChannel(t *testing.T) {
 	def := defaultSpkgChannel(t)
-	want := domain.DefaultChannel(def)
+	want := def
 	paths := matrixPaths(t, true)
 	existing := matrixChannel("SnowPkg", "https://example.org/my-snowpkg")
 	if err := WriteChannels(paths.Channels, []domain.Channel{matrixChannel("main", "https://example.org/repo"), existing}); err != nil {
@@ -120,21 +115,18 @@ func TestSnowpkgMigrationDoesNotDuplicateExistingChannel(t *testing.T) {
 // reports defaultsChanged=false with identical bytes.
 func TestSnowpkgMigrationRenamesLegacyInPlace(t *testing.T) {
 	def := defaultSpkgChannel(t)
-	want := domain.DefaultChannel(def)
+	want := def
 	paths := matrixPaths(t, true)
 	legacy := domain.Channel{
-		Name: "snowpkg", URL: "https://custom.example/my-snowpkg", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "snowpkg", URL: "https://custom.example/my-snowpkg",
 		Keyring: "/custom.example/snowpkg.gpg",
 	}
 	mine := domain.Channel{
-		Name: "mine", URL: "https://mine.example/repo", Format: "apt",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "mine", URL: "https://mine.example/repo",
 		Keyring: "/mine.example/keyring.gpg",
 	}
 	other := domain.Channel{
 		Name: "other", URL: "https://other.example/repo",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{mine, legacy, other}); err != nil {
 		t.Fatal(err)
@@ -177,16 +169,14 @@ func TestSnowpkgMigrationRenamesLegacyInPlace(t *testing.T) {
 // tolerable — the loader serves both).
 func TestSnowpkgMigrationBothNamesPresent(t *testing.T) {
 	def := defaultSpkgChannel(t)
-	want := domain.DefaultChannel(def)
+	want := def
 	paths := matrixPaths(t, true)
 	legacy := domain.Channel{
-		Name: "snowpkg", URL: "https://legacy.example/my-snowpkg", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "snowpkg", URL: "https://legacy.example/my-snowpkg",
 		Keyring: "/legacy.example/snowpkg.gpg",
 	}
 	stale := domain.Channel{
-		Name: "spkg", URL: "https://stale.example/old-spkg", Format: "spkg",
-		Distribution: "stable", Component: "main", Architecture: "amd64",
+		Name: "spkg", URL: "https://stale.example/old-spkg",
 		Keyring: "/stale.example/spkg.gpg",
 	}
 	if err := WriteChannels(paths.Channels, []domain.Channel{legacy, stale}); err != nil {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	versionpkg "github.com/oversonv/snowman/internal/version"
 	"net/http"
 	"os"
@@ -89,62 +89,33 @@ func TestParseArgumentsNewFlags(t *testing.T) {
 	}
 }
 
-func TestRepositoryDiskCacheAndProvides(t *testing.T) {
-	// SEC-02: an unsigned, fabricated cache entry must never be trusted.
-	// The index under test now comes from a signed fixture repository
-	// (testAPTRepository, apt_fixture_test.go), fetched and gpgv-verified
-	// through LoadRepositoryIndex, which populates the disk cache with
-	// verification material.
+func TestSPKGRepositoryDiskCacheIsSignatureVerified(t *testing.T) {
 	cacheDir := t.TempDir()
-	packages := []string{
-		"Package: gawk\nVersion: 5.3.0\nArchitecture: aarch64\nFilename: pool/gawk.deb\nSize: 12345\nSHA256: " + strings.Repeat("a", 64) + "\nProvides: awk\nDescription: GNU awk pattern scanning language\n",
-	}
-	server := testAPTRepository(t, "aarch64", packages)
-	ch := Channel{Name: "termux", URL: server.URL + "/apt/termux-main", Distribution: "stable", Component: "main", Architecture: "aarch64"}
+	artifact := makeTestPackage(t, "gawk", "5.3.0", nil, []byte("#!/bin/sh\necho gawk\n"))
+	server := newTestRepository(t, map[string][]byte{"gawk": artifact})
+	ch := Channel{Name: "spkg", URL: server.URL, Keyring: spkgFixtureKeyring}
 
-	seeded := RepositoryIndex{
-		Debian: true,
-		Packages: map[string]map[string]RepositoryVersion{
-			"gawk": {
-				"5.3.0": {
-					Package:     "gawk",
-					Version:     "5.3.0",
-					File:        "pool/evil.deb",
-					SHA256:      strings.Repeat("e", 64),
-					Provides:    "awk",
-					Description: "GNU awk pattern scanning language",
-					Debian:      true,
-				},
-			},
-		},
-	}
-	apt.SaveRepositoryIndexToDiskCache(cacheDir, ch, seeded)
-	if _, ok := apt.LoadRepositoryIndexFromDiskCache(cacheDir, ch); ok {
-		t.Fatal("unsigned seeded cache was trusted as a disk cache hit")
-	}
-
-	idx, err := apt.LoadRepositoryIndex(context.Background(), ch, apt.CacheOptions{CacheDir: cacheDir})
+	idx, err := repository.LoadRepositoryIndex(context.Background(), ch, repository.CacheOptions{CacheDir: cacheDir, ForceRefresh: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if providers := idx.Provides["awk"]; len(providers) != 1 || providers[0] != "gawk" {
-		t.Fatalf("unexpected Provides index: %#v", idx.Provides)
+	if entry, ok := idx.Packages["gawk"]["5.3.0"]; !ok || entry.File == "" || entry.SHA256 == "" {
+		t.Fatalf("verified SPKG index entry missing expected metadata: %+v", idx.Packages)
 	}
-	if entry := idx.Packages["gawk"]["5.3.0"]; entry.File != "pool/gawk.deb" || entry.SHA256 != strings.Repeat("a", 64) {
-		t.Fatalf("verified fetch did not return signed fixture entry: %#v", entry)
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// The verified cache must hit offline, with the same packages/provides.
+	if len(entries) == 0 {
+		t.Fatal("verified SPKG index was not persisted to disk cache")
+	}
 	server.Close()
-	loaded, ok := apt.LoadRepositoryIndexFromDiskCache(cacheDir, ch)
-	if !ok {
-		t.Fatal("expected disk cache hit for verified cache")
+	loaded, err := repository.LoadRepositoryIndex(context.Background(), ch, repository.CacheOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatalf("verified SPKG cache did not load offline: %v", err)
 	}
-	if entry := loaded.Packages["gawk"]["5.3.0"]; len(loaded.Packages["gawk"]) != 1 || entry.File != "pool/gawk.deb" || entry.SHA256 != strings.Repeat("a", 64) {
-		t.Fatalf("cached index mismatch: %#v", loaded)
-	}
-	if providers := loaded.Provides["awk"]; len(providers) != 1 || providers[0] != "gawk" {
-		t.Fatalf("cached Provides index mismatch: %#v", loaded.Provides)
+	if entry := loaded.Packages["gawk"]["5.3.0"]; entry.File == "" || entry.SHA256 != idx.Packages["gawk"]["5.3.0"].SHA256 {
+		t.Fatalf("cached SPKG index differs from fetched index: %+v", entry)
 	}
 }
 
@@ -204,12 +175,12 @@ func TestStoreGCAndDoctorCLI(t *testing.T) {
 	}
 }
 
-func TestDryRunDoesNotDownloadDeb(t *testing.T) {
+func TestDryRunDoesNotDownloadSPKG(t *testing.T) {
 	artifact := makeTestPackage(t, "neofetch", "1.2.3", nil, []byte("#!/bin/sh\necho hi\n"))
-	debRequested := false
+	spkgRequested := false
 	server := newTestRepositoryWithRequestHook(t, map[string][]byte{"neofetch": artifact}, func(_ http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, ".deb") {
-			debRequested = true
+		if strings.HasSuffix(r.URL.Path, ".spkg") {
+			spkgRequested = true
 		}
 		return false
 	})
@@ -228,8 +199,8 @@ func TestDryRunDoesNotDownloadDeb(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("dry-run install exit code = %d, want 0; out=%s", code, stdout)
 	}
-	if debRequested {
-		t.Fatal("dry-run should not download .deb archive")
+	if spkgRequested {
+		t.Fatal("dry-run should not download an SPKG archive")
 	}
 	if strings.Contains(stdout, "Installation Complete") || strings.Contains(stdout, "Installed ") {
 		t.Fatalf("dry-run output should not claim installation completed: %s", stdout)

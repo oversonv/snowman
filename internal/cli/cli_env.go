@@ -14,7 +14,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	"github.com/oversonv/snowman/internal/settingsformat"
 	versionpkg "github.com/oversonv/snowman/internal/version"
 )
@@ -72,7 +72,7 @@ func channelScopedSearch(settings Settings, raw string) (Settings, string, strin
 	return settings, query, channel.Name, nil
 }
 
-func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts app.ExecutionOptions, cacheOpts apt.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
+func dispatchEnvCommand(command, arg, action string, args []string, paths AppPaths, db Database, settings Settings, profile string, readOnly bool, options cliOptions, execOpts app.ExecutionOptions, cacheOpts repository.CacheOptions, cliCtx context.Context, stopActiveProgress *func()) int {
 	switch command {
 	case "env install":
 		// All package specifications were parsed above, before disk or network

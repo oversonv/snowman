@@ -450,7 +450,7 @@ func TestProfilesCloneSealsCurrentRegistryNotSrcSnapshot(t *testing.T) {
 		t.Fatalf("install other: %v", err)
 	}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	channels := []domain.ChannelSnapshot{{Name: "main", URL: "https://example.invalid/main", Format: "deb", IndexIdentity: "idx1"}}
+	channels := []domain.ChannelSnapshot{{Name: "main", URL: "https://example.invalid/main", Format: "spkg", IndexIdentity: "idx1"}}
 	// T1: src sealed with registry S1 = {x frozen}.
 	sealCloneGenFixture(t, paths, "src.toml", base,
 		[]string{}, map[string]string{}, map[string]string{"x": "1.0.0"},

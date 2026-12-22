@@ -13,7 +13,7 @@ func validValidatePkg() domain.InstalledPackage {
 	return domain.InstalledPackage{
 		Name: "demo", Version: "1.0.0", Hash: hash,
 		ManifestHash: strings.Repeat("b", 64), ChecksumsHash: strings.Repeat("c", 64),
-		Dir: PackageDirectory(hash, "demo", "1.0.0"), Source: "apt",
+		Dir: PackageDirectory(hash, "demo", "1.0.0"), Source: "spkg",
 		Dependencies: []string{"other>=1.0"}, Files: []string{"payload/bin/demo"},
 		Entrypoints: []string{"payload/bin/demo"},
 		Modes:       map[string]uint32{"payload/bin/demo": 0o755},
@@ -76,7 +76,7 @@ func TestValidateDatabaseLegacySourceArtifactSkipsBuildIdentity(t *testing.T) {
 	if err := validateDatabase(db, t.TempDir()); err != nil {
 		t.Fatalf("legacy-source artifact rejected: %v", err)
 	}
-	pkg.Source = "apt"
+	pkg.Source = "spkg"
 	db.Artifacts[pkg.Dir] = pkg
 	err := validateDatabase(db, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "invalid package build identity") {

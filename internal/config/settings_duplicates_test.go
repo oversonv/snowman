@@ -35,8 +35,8 @@ func captureStderr(t *testing.T, fn func() error) (string, error) {
 func TestNormalizeDuplicateChannelWarnsAndFirstWins(t *testing.T) {
 	settings := domain.Settings{
 		Channels: []domain.Channel{
-			{Name: "main", URL: "https://first.example/repo", Distribution: "stable", Component: "main", Architecture: "amd64"},
-			{Name: "main", URL: "https://second.example/repo", Distribution: "stable", Component: "main", Architecture: "amd64"},
+			{Name: "main", URL: "https://first.example/repo"},
+			{Name: "main", URL: "https://second.example/repo"},
 		},
 		Enabled: []string{},
 	}
@@ -70,7 +70,7 @@ func duplicateTestPaths(t *testing.T) platform.AppPaths {
 
 func TestLoadSettingsReadOnlyWarnsConflictingEnabled(t *testing.T) {
 	paths := duplicateTestPaths(t)
-	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo", Distribution: "stable", Component: "main", Architecture: "amd64"}}
+	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo"}}
 	if err := WriteChannels(paths.Channels, channels); err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +101,8 @@ func TestLoadSettingsReadOnlyWarnsConflictingEnabled(t *testing.T) {
 func TestLoadSettingsReadOnlyWarnsDuplicateChannels(t *testing.T) {
 	paths := duplicateTestPaths(t)
 	channels := []domain.Channel{
-		{Name: "main", URL: "https://first.example/repo", Distribution: "stable", Component: "main", Architecture: "amd64"},
-		{Name: "main", URL: "https://second.example/repo", Distribution: "stable", Component: "main", Architecture: "amd64"},
+		{Name: "main", URL: "https://first.example/repo"},
+		{Name: "main", URL: "https://second.example/repo"},
 	}
 	if err := WriteChannels(paths.Channels, channels); err != nil {
 		t.Fatal(err)
@@ -134,11 +134,11 @@ func TestLoadSettingsReadOnlyWarnsDuplicateChannels(t *testing.T) {
 
 func TestLoadSettingsReadOnlyWarnsLegacyChannelDroppedByMerge(t *testing.T) {
 	paths := duplicateTestPaths(t)
-	channels := []domain.Channel{{Name: "main", URL: "https://current.example/repo", Distribution: "stable", Component: "main", Architecture: "amd64"}}
+	channels := []domain.Channel{{Name: "main", URL: "https://current.example/repo"}}
 	if err := WriteChannels(paths.Channels, channels); err != nil {
 		t.Fatal(err)
 	}
-	legacy := "channels = [\n  { name = \"main\", url = \"https://legacy.example/repo\", distribution = \"stable\", component = \"main\", architecture = \"amd64\", keyring = \"\" },\n]\nenabled = []\n"
+	legacy := "channels = [\n  { name = \"main\", url = \"https://legacy.example/repo\", keyring = \"\" },\n]\nenabled = []\n"
 	if err := os.WriteFile(paths.Settings, []byte(legacy), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestLoadSettingsReadOnlyWarnsLegacyChannelDroppedByMerge(t *testing.T) {
 // load (read-only path included) with a warning, not a fatal error.
 func TestLoadSettingsReadOnlyWarnsUnknownProfileKey(t *testing.T) {
 	paths := duplicateTestPaths(t)
-	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo", Distribution: "stable", Component: "main", Architecture: "amd64"}}
+	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo"}}
 	if err := WriteChannels(paths.Channels, channels); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestLoadSettingsReadOnlyWarnsUnknownProfileKey(t *testing.T) {
 
 func TestLoadSettingsReadOnlyWarnsUnknownLegacySettingsKey(t *testing.T) {
 	paths := duplicateTestPaths(t)
-	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo", Distribution: "stable", Component: "main", Architecture: "amd64"}}
+	channels := []domain.Channel{{Name: "main", URL: "https://example.org/repo"}}
 	if err := WriteChannels(paths.Channels, channels); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestLoadSettingsReadOnlyWarnsUnknownLegacySettingsKey(t *testing.T) {
 // not seen it before.
 func TestChannelInstallPlainHTTPWarnsAndInstalls(t *testing.T) {
 	paths := duplicateTestPaths(t)
-	const rawURL = "http://198.51.100.77/apt/sec07mirror"
+	const rawURL = "http://198.51.100.77/sec07mirror"
 	warning, err := captureStderr(t, func() error {
 		return ChannelInstallMany(paths, []string{rawURL})
 	})

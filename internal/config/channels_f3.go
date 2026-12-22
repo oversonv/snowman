@@ -18,8 +18,8 @@ import (
 // ChannelInstallManyWithOptionsForce is ChannelInstallManyWithOptions
 // with --force: an existing same-name channel is overwritten in place
 // instead of failing with channel_already_exists.
-func ChannelInstallManyWithOptionsForce(paths platform.AppPaths, repoURLs []string, keyring, explicitName, format string, force bool) error {
-	_, _, err := ChannelInstallManyWithForceDryRun(paths, repoURLs, keyring, explicitName, format, force, false)
+func ChannelInstallManyWithOptionsForce(paths platform.AppPaths, repoURLs []string, keyring, explicitName string, force bool) error {
+	_, _, err := ChannelInstallManyWithForceDryRun(paths, repoURLs, keyring, explicitName, force, false)
 	return err
 }
 
@@ -33,13 +33,9 @@ func isDefaultChannelName(name string) bool {
 	return false
 }
 
-func channelInstallPlan(paths platform.AppPaths, repoURLs []string, keyring, explicitName, format, suite string, force, dryRun bool) (updated, added, overwritten []domain.Channel, err error) {
+func channelInstallPlan(paths platform.AppPaths, repoURLs []string, keyring, explicitName string, force, dryRun bool) (updated, added, overwritten []domain.Channel, err error) {
 	if len(repoURLs) == 0 {
 		return nil, nil, nil, apperrors.New("missing_args", "at least one channel URL is required")
-	}
-	suite = strings.TrimSpace(suite)
-	if suite != "" && !domain.ValidToken(suite) {
-		return nil, nil, nil, apperrors.New("invalid_args", "invalid --suite value")
 	}
 	explicitName = strings.TrimSpace(explicitName)
 	if explicitName != "" {
@@ -71,7 +67,7 @@ func channelInstallPlan(paths platform.AppPaths, repoURLs []string, keyring, exp
 		if name == "" {
 			name = DeriveChannelName(repoURL)
 		}
-		channel := domain.DefaultChannel(domain.Channel{Name: name, URL: repoURL, Distribution: suite, Keyring: strings.TrimSpace(keyring), Format: strings.TrimSpace(format)})
+		channel := domain.Channel{Name: name, URL: repoURL, Keyring: strings.TrimSpace(keyring)}
 		if idx, exists := indexByName[name]; exists {
 			if !preExisting[name] && updated[idx].URL == repoURL && requested[name] {
 				continue // Repeated identical URLs in one request are harmless.
@@ -100,14 +96,8 @@ func channelInstallPlan(paths platform.AppPaths, repoURLs []string, keyring, exp
 // ChannelInstallManyWithForceDryRun commits a channel install planned
 // by channelInstallPlan (used by the CLI so --force/--dry-run share the
 // exact validation path).
-func ChannelInstallManyWithForceDryRun(paths platform.AppPaths, repoURLs []string, keyring, explicitName, format string, force, dryRun bool) (added, overwritten []domain.Channel, err error) {
-	return ChannelInstallManyWithSuiteForceDryRun(paths, repoURLs, keyring, explicitName, format, "", force, dryRun)
-}
-
-// ChannelInstallManyWithSuiteForceDryRun commits a channel install with an
-// optional APT distribution/suite override.
-func ChannelInstallManyWithSuiteForceDryRun(paths platform.AppPaths, repoURLs []string, keyring, explicitName, format, suite string, force, dryRun bool) (added, overwritten []domain.Channel, err error) {
-	updated, added, overwritten, err := channelInstallPlan(paths, repoURLs, keyring, explicitName, format, suite, force, dryRun)
+func ChannelInstallManyWithForceDryRun(paths platform.AppPaths, repoURLs []string, keyring, explicitName string, force, dryRun bool) (added, overwritten []domain.Channel, err error) {
+	updated, added, overwritten, err := channelInstallPlan(paths, repoURLs, keyring, explicitName, force, dryRun)
 	if err != nil || dryRun {
 		return added, overwritten, err
 	}

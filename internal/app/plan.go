@@ -14,13 +14,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/oversonv/snowman/internal/archive/deb"
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	"github.com/oversonv/snowman/internal/settingsformat"
 	"github.com/oversonv/snowman/internal/store"
 	"github.com/oversonv/snowman/internal/transaction"
@@ -71,8 +70,8 @@ func (o ExecutionOptions) context() context.Context {
 	return context.Background()
 }
 
-func (o ExecutionOptions) cacheOptions() apt.CacheOptions {
-	return apt.CacheOptions{
+func (o ExecutionOptions) cacheOptions() repository.CacheOptions {
+	return repository.CacheOptions{
 		CacheDir:     o.CacheDir,
 		ForceRefresh: o.ForceRefresh,
 		DryRun:       o.DryRun,
@@ -380,18 +379,12 @@ func verifyStoredPackageCached(paths platform.AppPaths, plan *PackagePlan, p dom
 // plan's target frozen map, then db.ProfileFrozen[settings.ProfileName].
 // DatabaseForProfile preserves that profile's frozen map, so profile-scoped
 // views resolve here too. No per-package bool exists to fall back to.
-// repositoryEntryArchitectureMatches checks an index entry's
-// architecture against a manifest's. Deb/apt entries keep the Debian
-// mapping byte-identical; spkg entries use GOARCH names directly
-// ("arm64"/"amd64"/"all"), where "all" on either side matches.
+// repositoryEntryArchitectureMatches checks the SPKG GOARCH value against the manifest.
 func repositoryEntryArchitectureMatches(entry domain.RepositoryVersion, manifestArchitecture string) bool {
-	if entry.Format == "spkg" {
-		if entry.Architecture == "all" || manifestArchitecture == "all" {
-			return true
-		}
-		return strings.EqualFold(entry.Architecture, manifestArchitecture)
+	if entry.Architecture == "all" || manifestArchitecture == "all" {
+		return true
 	}
-	return strings.EqualFold(deb.GoArchitectureForDebian(entry.Architecture), manifestArchitecture)
+	return entry.Architecture == "" || strings.EqualFold(entry.Architecture, manifestArchitecture)
 }
 
 func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settings, key, version string) bool {
@@ -434,7 +427,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	if plan.Resolving[key] {
 		return apperrors.New("dependency_cycle", name)
 	}
-	channel, ok := apt.RepositoryChannel(settings, repo)
+	channel, ok := repository.RepositoryChannel(settings, repo)
 	if !ok {
 		return apperrors.New("channel_not_found", repo)
 	}
@@ -454,9 +447,9 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	var resolvedVersion string
 	var found bool
 	if strings.EqualFold(version, "latest") {
-		entry, resolvedVersion, found = apt.LatestRepositoryVersion(index.Packages[key])
+		entry, resolvedVersion, found = repository.LatestRepositoryVersion(index.Packages[key])
 	} else {
-		entry, resolvedVersion, found = apt.LookupRepositoryVersion(index.Packages[key], version)
+		entry, resolvedVersion, found = repository.LookupRepositoryVersion(index.Packages[key], version)
 	}
 	if !found {
 		return apperrors.New("version_not_found", name+" "+version)
@@ -535,13 +528,8 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 		}
 		if cachedArtifact != nil {
 			dependencies = append(dependencies, cachedArtifact.Dependencies...)
-		} else if plan.Opts.DryRun || (plan.ParallelDownload && (entry.Debian || entry.Format == "spkg")) {
-			parsedDeps, depErr := deb.ParseDependencies(entry.Dependencies)
-			if depErr != nil {
-				delete(plan.Resolving, key)
-				return apperrors.New("invalid_repository", depErr.Error())
-			}
-			dependencies = append(dependencies, parsedDeps...)
+		} else if plan.Opts.DryRun || plan.ParallelDownload {
+			dependencies = append(dependencies, parseSPKGDependencyList(entry.Dependencies)...)
 			plan.putDownloadSize(key, entry.Size)
 			if !plan.Opts.DryRun {
 				plan.putPendingDownload(key, pendingPackageDownload{
@@ -569,7 +557,7 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			if entry.Architecture != "" && !repositoryEntryArchitectureMatches(entry, resolved.Manifest.Architecture) {
 				delete(plan.Resolving, key)
 				removeArtifactRawPath(resolved)
-				return apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
+				return apperrors.New("invalid_package", "SPKG architecture does not match the signed channel index")
 			}
 			artifact = &resolved
 			plan.putDownloadSize(key, entry.Size)
@@ -622,7 +610,6 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 			resolved.Description = entry.Description
 			resolved.Architecture = entry.Architecture
 			resolved.Size = entry.Size
-			resolved.Provides = entry.Provides
 		}
 		plan.putResolved(key, resolved)
 	}
@@ -632,14 +619,26 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	return nil
 }
 
+func parseSPKGDependencyList(raw string) []string {
+	parts := strings.Split(raw, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		// The SPKG/2 schema uses package-name strings. Accept the common
+		// constraint spelling in migrated indexes as a convenience.
+		part = strings.NewReplacer(" ", "", "\t", "", "(", "", ")", "").Replace(part)
+		if part != "" {
+			result = append(result, part)
+		}
+	}
+	return result
+}
+
 func CheckPackageConflicts(name, conflictsField string, plan *PackagePlan, db domain.Database) error {
 	if strings.TrimSpace(conflictsField) == "" {
 		return nil
 	}
-	groups, err := deb.ParseDependencies(conflictsField)
-	if err != nil {
-		return nil
-	}
+	groups := parseSPKGDependencyList(conflictsField)
 	selfKey := gversion.NormalizePackageName(name)
 	for _, group := range groups {
 		alts, altErr := store.ParseDependencyGroup(group)
@@ -697,10 +696,8 @@ func downloadPendingPackages(plan *PackagePlan) error {
 		workers = len(keys)
 	}
 	// Downloads stream to disk, so worker count no longer multiplies
-	// RAM (PERF-03). Deb conversion still takes the deb as []byte, so
-	// serialize it: at most one deb is resident while other workers
-	// hold only on-disk download temps.
-	debConvertSem := make(chan struct{}, 1)
+	// RAM (PERF-03). Keep a small fixed worker pool to bound concurrent
+	// network activity and temporary Store staging files.
 	jobs := make(chan string, len(keys))
 	for _, k := range keys {
 		jobs <- k
@@ -708,8 +705,7 @@ func downloadPendingPackages(plan *PackagePlan) error {
 	close(jobs)
 
 	// C-1: derived ctx so the first failure cancels in-flight sibling
-	// downloads (and deb-convert semaphore waits, which select on it)
-	// instead of letting them run to completion on a doomed install.
+	// downloads instead of letting them run to completion on a doomed install.
 	ctx, cancel := context.WithCancel(plan.Opts.context())
 	defer cancel()
 
@@ -736,7 +732,7 @@ func downloadPendingPackages(plan *PackagePlan) error {
 					if plan.Opts.OnDownloadProgress != nil {
 						plan.Opts.OnDownloadProgress(item.Name, done, lastTotal)
 					}
-				}, debConvertSem)
+				}, nil)
 				if downloadErr == nil && plan.Opts.OnDownloadProgress != nil {
 					if lastTotal <= 0 {
 						lastTotal = artifactTotalSize(resolved)
@@ -744,7 +740,7 @@ func downloadPendingPackages(plan *PackagePlan) error {
 					plan.Opts.OnDownloadProgress(item.Name, lastTotal, lastTotal)
 				}
 				if downloadErr == nil && item.Entry.Architecture != "" && !repositoryEntryArchitectureMatches(item.Entry, resolved.Manifest.Architecture) {
-					downloadErr = apperrors.New("invalid_package", "DEB Architecture does not match the APT Packages index")
+					downloadErr = apperrors.New("invalid_package", "SPKG architecture does not match the signed channel index")
 				}
 				if downloadErr != nil {
 					// A discarded download (e.g. architecture mismatch)
@@ -865,11 +861,6 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 					plan.undoRollback()
 					lastErr = closureErr
 				}
-			}
-		}
-		if systemVersion, exists := SystemPackageVersion(name); exists {
-			if satisfied, checkErr := gversion.Satisfies(systemVersion, constraint); checkErr == nil && satisfied {
-				return nil
 			}
 		}
 	}
@@ -1117,7 +1108,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if plan.Resolved != nil {
 		for _, pkg := range plan.Resolved {
 			old, exists := db.Artifacts[pkg.Dir]
-			if !exists || old.Description != pkg.Description || old.Architecture != pkg.Architecture || old.Size != pkg.Size || old.Provides != pkg.Provides {
+			if !exists || old.Description != pkg.Description || old.Architecture != pkg.Architecture || old.Size != pkg.Size {
 				metadataChanged = true
 				break
 			}
@@ -1670,21 +1661,8 @@ func DependencyGroupSatisfiedInDatabase(db domain.Database, alternatives [][2]st
 				return true
 			}
 		}
-		if version, ok := SystemPackageVersion(name); ok {
-			if satisfies, err := gversion.Satisfies(version, constraint); err == nil && satisfies {
-				return true
-			}
-		}
 	}
 	return false
-}
-
-func SystemPackageVersion(name string) (string, bool) {
-	v, ok := platform.SystemPackageVersion(name)
-	if !ok || !gversion.ParseDebian(v).Valid {
-		return "", false
-	}
-	return v, true
 }
 
 // verifyArtifactRawFileHash streams sha256 over the opened artifact file

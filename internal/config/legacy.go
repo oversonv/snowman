@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -88,9 +89,14 @@ func parseChannelsJSON(raw []byte) ([]domain.Channel, error) {
 	var wrapper struct {
 		Channels []domain.Channel `json:"channels"`
 	}
-	if err := json.Unmarshal(raw, &wrapper); err != nil {
+	decodeStrict := func(target any) error {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		return decoder.Decode(target)
+	}
+	if err := decodeStrict(&wrapper); err != nil {
 		var channels []domain.Channel
-		if arrayErr := json.Unmarshal(raw, &channels); arrayErr != nil {
+		if arrayErr := decodeStrict(&channels); arrayErr != nil {
 			return nil, apperrors.New("invalid_config", "channels.json: "+err.Error())
 		}
 		wrapper.Channels = channels

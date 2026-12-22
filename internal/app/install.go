@@ -10,7 +10,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
-	"github.com/oversonv/snowman/internal/repository/apt"
+	repository "github.com/oversonv/snowman/internal/repository/spkg"
 	"github.com/oversonv/snowman/internal/store"
 	gversion "github.com/oversonv/snowman/internal/version"
 )
@@ -79,7 +79,7 @@ func parseInstallRequests(specs []string) ([]packageInstallRequest, error) {
 func checkInstallRequestChannels(requests []packageInstallRequest, settings domain.Settings) error {
 	for _, request := range requests {
 		if request.Repo != "" {
-			if _, exists := apt.RepositoryChannel(settings, request.Repo); !exists {
+			if _, exists := repository.RepositoryChannel(settings, request.Repo); !exists {
 				return apperrors.New("channel_not_found", request.Repo)
 			}
 		}
@@ -358,8 +358,8 @@ func EnvInstallManyLoaded(paths platform.AppPaths, specs []string, opts Executio
 //     against the store (via the invocation-wide verified cache, so
 //     artifacts the strict closure pass already hashed are not
 //     re-read), with dependency alternatives satisfied by an installed
-//     package, a satisfying system package, or a satisfying explicit
-//     pin already resolved into the plan. A transitive dependency
+//     package or a satisfying explicit pin already resolved into the
+//     plan. A transitive dependency
 //     whose artifact does not verify is the one exception: it is
 //     repaired from the index after seeding (see below).
 //
@@ -454,12 +454,6 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 						break
 					}
 					continue
-				}
-				if systemVersion, ok := SystemPackageVersion(depName); ok {
-					if matches, checkErr := gversion.Satisfies(systemVersion, constraint); checkErr == nil && matches {
-						satisfied = true
-						break
-					}
 				}
 				if candidate, ok := profileDB.Packages[depKey]; ok {
 					if matches, checkErr := gversion.Satisfies(candidate.Version, constraint); checkErr == nil && matches {

@@ -43,7 +43,7 @@ func assertNoNewDownloadTemps(t *testing.T, before map[string]bool) {
 // in RAM; sha/size mismatches are still rejected with the download temp
 // removed.
 func TestDownloadRepositoryPackageFileBackedArtifact(t *testing.T) {
-	raw := rawPathTestZip(t, "foo")
+	raw := rawPathTestSPKG(t, "foo", "1.0.0")
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
 
@@ -53,7 +53,7 @@ func TestDownloadRepositoryPackageFileBackedArtifact(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	entry := domain.RepositoryVersion{
-		URL:    "pool/foo_1.0.0.zip",
+		URL:    "pool/foo_1.0.0.spkg",
 		SHA256: digest,
 		Size:   int64(len(raw)),
 	}
@@ -72,25 +72,25 @@ func TestDownloadRepositoryPackageFileBackedArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(content, raw) {
-		t.Fatal("artifact file content differs from served zip")
+	if bytes.Equal(content, raw) {
+		t.Fatal("artifact file still contains the external SPKG; want converted internal ZIP")
 	}
 	if artifact.Hash != digest {
 		t.Fatalf("artifact.Hash = %q, want %q", artifact.Hash, digest)
 	}
-	// SEC-10: zip branch binds RawFileHash to the same verified digest.
-	if artifact.RawFileHash != digest {
-		t.Fatalf("artifact.RawFileHash = %q, want %q", artifact.RawFileHash, digest)
+	contentSum := sha256.Sum256(content)
+	if artifact.RawFileHash != hex.EncodeToString(contentSum[:]) || artifact.RawFileHash == digest {
+		t.Fatalf("artifact.RawFileHash = %q, want converted ZIP digest distinct from SPKG digest %q", artifact.RawFileHash, digest)
 	}
 }
 
 func TestDownloadRepositoryPackageMismatchesRemoveTemp(t *testing.T) {
 	// Package test binaries run in parallel under `go test ./...` and
-	// share os.TempDir(); the apt package's download tests create
-	// snowman-download-* temps there too, which the snapshot-diff below
-	// would misread as leaks (observed CI flake). Isolate TMPDIR.
+	// share os.TempDir(); other download tests create snowman-download-*
+	// temps there too, which the snapshot-diff below would misread as
+	// leaks. Isolate TMPDIR.
 	t.Setenv("TMPDIR", t.TempDir())
-	raw := rawPathTestZip(t, "foo")
+	raw := rawPathTestSPKG(t, "foo", "1.0.0")
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
 

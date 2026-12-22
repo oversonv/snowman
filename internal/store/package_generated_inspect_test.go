@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// PERF-04: InspectGeneratedPackageArchiveAt (for zips generated in-process
-// by deb conversion) skips re-hashing regular payload files, while the
+// PERF-04: InspectGeneratedPackageArchiveAt (for ZIPs generated in-process
+// by the trusted SPKG converter) skips re-hashing regular payload files, while the
 // full InspectPackageArchive must still reject a payload/checksum
 // mismatch. Structural checks (checksum-record presence) are retained in
 // both modes.

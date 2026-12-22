@@ -8,7 +8,7 @@
 
 <p align="center">
   Profile-based package manager for Linux and Android/Bionic.<br>
-  Installs <code>.deb</code> and <code>.spkg</code> packages into its own Store — host packages stay untouched.
+  Installs signed <code>.spkg</code> (SPKG/2) packages into its own Store — host packages stay untouched.
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@ The `v1.9.2` release provides:
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-Requires `curl` or `wget`, `gpgv`, `xz`, and `zstd` where needed. On Bionic: `pkg install gpgv xz zstd`. The installer verifies the download against the release `SHA256SUMS`.
+Requires `curl` or `wget`, `gpgv`, and `zstd`. On Termux: `pkg install gpgv zstd`. The installer verifies the binary download against the release `SHA256SUMS`; Snowman verifies the signed SPKG index and each package hash.
 
 ### Quick start
 
@@ -43,13 +43,11 @@ Default channels:
 
 | Channel | Source | Format |
 |---|---|---|
-| `termux` | `packages-cf.termux.dev` (Android) | `.deb` / APT |
-| `debian` | `deb.debian.org` (Linux) | `.deb` / APT |
-| `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / signed `index.json` |
+| `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / SPKG/2 / signed `index.json` |
 
 ```sh
 snowman env search neofetch
-snowman env install termux#neofetch#latest
+snowman env install spkg#neofetch#latest
 snowman env list
 snowman system self-update
 ```
@@ -57,8 +55,7 @@ snowman system self-update
 Add another repository (name comes from the URL's last path segment):
 
 ```sh
-snowman channel install --keyring "$HOME/.config/keys/archive.gpg" https://packages.example.org/apt/stable
-snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.org/snowpkg/
+snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
 ```
 
 ### Commands
@@ -85,7 +82,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 | Command | Description |
 |---|---|
-| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Add a channel (`--force` overwrites an existing same-name channel) |
+| `install [--name N] [--keyring PATH] <url>...` | Add a channel (`--force` overwrites an existing same-name channel) |
 | `remove <name>...` | Remove channels (`--force`) |
 | `list` | List channels |
 | `fetch [name\|all]` | Check channel availability |
@@ -127,20 +124,22 @@ Profile `enabled` entries must be concrete `name#version` only. `env install`/`r
 
 ```sh
 snowman profiles install work
-snowman --profile work env install termux#eza#latest
+snowman --profile work env install spkg#eza#latest
 snowman profiles rollback work 2
 ```
 
 ### Formats & security
 
-- **`.deb`** — signed APT metadata verified with `gpgv`, SHA-256 checked downloads.
-- **`.spkg`** — SPKG/2 (zstd tar: `package.toml`, `checksums.sha256`, `payload/`, `maintainer/`), converted to the same internal artifact. Spec and repacker: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- **`.spkg` only** — SPKG/2 (zstd-compressed tar containing `format-version`, `package.toml`, `checksums.sha256`, `payload/`, and optional `maintainer/`). Snowman verifies the detached signature of `index.json` with `gpgv`, checks the downloaded package SHA-256, and converts SPKG into its internal Store artifact. Format and repacker: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- **DEB/APT ingestion is not supported.** Snowman does not parse `.deb`, read APT `Release`/`Packages` indexes, or invoke `dpkg`. Repositories must publish SPKG/2 packages and a signed `index.json`; legacy APT channels in existing settings must be replaced with SPKG channels.
 - Maintainer scripts are recorded and **never executed** (declarative installs). Packages that depend on script side effects (users, alternatives, caches) may be incomplete. Conffiles and full Multi-Arch are not supported.
 - Packages run as your user. The Store is not a sandbox.
 
 ### Links
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [SPKG-only migration plan](docs/SPKG-ONLY-MIGRATION.md)
+- [SPKG-only legacy/prefix audit](docs/SPKG-ONLY-AUDIT.md)
 - [Releases](https://github.com/oversonv/snowman/releases)
 - [snowpkg channel](https://github.com/oversonv/snowpkg)
 - [Issues](https://github.com/oversonv/snowman/issues)
@@ -165,7 +164,7 @@ snowman profiles rollback work 2
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-Нужны `curl` или `wget`, `gpgv`, `xz` и `zstd` по необходимости. В Bionic: `pkg install gpgv xz zstd`. Установщик сверяет скачанное с `SHA256SUMS` релиза.
+Нужны `curl` или `wget`, `gpgv` и `zstd`. В Termux: `pkg install gpgv zstd`. Установщик сверяет бинарник с `SHA256SUMS` релиза; Snowman проверяет подпись SPKG-индекса и хеш каждого пакета.
 
 ### Быстрый старт
 
@@ -173,13 +172,11 @@ curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | 
 
 | Канал | Источник | Формат |
 |---|---|---|
-| `termux` | `packages-cf.termux.dev` (Android) | `.deb` / APT |
-| `debian` | `deb.debian.org` (Linux) | `.deb` / APT |
-| `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / подписанный `index.json` |
+| `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / SPKG/2 / подписанный `index.json` |
 
 ```sh
 snowman env search neofetch
-snowman env install termux#neofetch#latest
+snowman env install spkg#neofetch#latest
 snowman env list
 snowman system self-update
 ```
@@ -187,8 +184,7 @@ snowman system self-update
 Добавление репозитория (имя — из последнего сегмента URL):
 
 ```sh
-snowman channel install --keyring "$HOME/.config/keys/archive.gpg" https://packages.example.org/apt/stable
-snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.org/snowpkg/
+snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
 ```
 
 ### Команды
@@ -215,7 +211,7 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 | Команда | Описание |
 |---|---|
-| `install [--name N] [--keyring PATH] [--format apt\|spkg] <url>...` | Добавить канал (`--force` перезаписывает канал с тем же именем) |
+| `install [--name N] [--keyring PATH] <url>...` | Добавить канал (`--force` перезаписывает канал с тем же именем) |
 | `remove <name>...` | Удалить каналы (`--force`) |
 | `list` | Список каналов |
 | `fetch [name\|all]` | Проверить доступность каналов |
@@ -257,20 +253,22 @@ snowman channel install --format spkg --keyring ./snowpkg.gpg https://example.or
 
 ```sh
 snowman profiles install work
-snowman --profile work env install termux#eza#latest
+snowman --profile work env install spkg#eza#latest
 snowman profiles rollback work 2
 ```
 
 ### Форматы и безопасность
 
-- **`.deb`** — подписанные APT-метаданные (`gpgv`), загрузки с проверкой SHA-256.
-- **`.spkg`** — SPKG/2 (zstd tar: `package.toml`, `checksums.sha256`, `payload/`, `maintainer/`), конвертируется в тот же внутренний артефакт. Спека и переупаковщик: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- **Только `.spkg`** — SPKG/2 (tar с zstd: `format-version`, `package.toml`, `checksums.sha256`, `payload/` и необязательный `maintainer/`). Snowman проверяет отделённую подпись `index.json` через `gpgv`, SHA-256 загруженного пакета и преобразует SPKG во внутренний артефакт Store. Формат и репакер: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- **Импорт DEB/APT не поддерживается.** Snowman не разбирает `.deb`, не читает APT `Release`/`Packages` и не вызывает `dpkg`. Репозитории должны публиковать SPKG/2 и подписанный `index.json`; старые APT-каналы в настройках необходимо заменить SPKG-каналами.
 - Maintainer-скрипты записываются и **никогда не исполняются** (декларативная установка). Пакеты, зависящие от побочных эффектов скриптов (пользователи, alternatives, кэши), могут работать не полностью. Нет поддержки conffiles и полной Multi-Arch.
 - Пакеты запускаются с правами пользователя. Store — не песочница.
 
 ### Ссылки
 
 - [Архитектура](docs/ARCHITECTURE.md)
+- [План перехода на SPKG-only](docs/SPKG-ONLY-MIGRATION.md)
+- [Аудит легаси-кода и путей пакетов](docs/SPKG-ONLY-AUDIT.md)
 - [Релизы](https://github.com/oversonv/snowman/releases)
 - [Канал snowpkg](https://github.com/oversonv/snowpkg)
 - [Проблемы и предложения](https://github.com/oversonv/snowman/issues)

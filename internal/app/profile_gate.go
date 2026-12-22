@@ -262,12 +262,6 @@ func requiredByClosureMember(closure map[string]domain.InstalledPackage, targetK
 						break
 					}
 				}
-				if version, ok := SystemPackageVersion(name); ok {
-					if matches, checkErr := gversion.Satisfies(version, constraint); checkErr == nil && matches {
-						onlyTarget = false
-						break
-					}
-				}
 			}
 			if onlyTarget {
 				return true

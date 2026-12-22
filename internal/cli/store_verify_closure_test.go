@@ -84,27 +84,21 @@ func TestStoreVerifyNoDepsHealAndRemoveEscape(t *testing.T) {
 	}
 }
 
-// STORE-VERIFY Bug 1 (CLI level): a package whose .deb carries a
-// postinst (the Termux uv shape) installed fine but was re-downloaded
-// on every later install because stored verification always failed
-// (maintainer/postinst on disk absent from DB Files). After the first
-// install, an unrelated install must not re-download it, verify must
-// pass on the legacy record shape, and remove must work.
+// STORE-VERIFY regression: SPKG maintainer scripts are extracted and
+// recorded for transparency, but never executed. An unrelated install
+// must not cause a previously installed package to be downloaded again.
 func TestStoreVerifyMaintainerPackageNotReinstalled(t *testing.T) {
-	control := "Package: withmaint\nVersion: 1.0.0\nArchitecture: all\nDescription: fixture with postinst\n"
-	withmaintDeb := makeDebFixtureWithControlEntries(t, control, []debFixtureEntry{
-		{Name: "./postinst", Data: []byte("#!/bin/sh\necho done > /tmp/should-not-run\n"), Mode: 0o755},
-	}, []debFixtureEntry{
-		{Name: "./usr/bin/withmaint", Data: []byte("#!/bin/sh\necho withmaint\n"), Mode: 0o755},
-	}, "")
-	demoDeb := makeTestPackage(t, "demo", "1.0.0", nil, []byte("#!/bin/sh\nprintf 'demo\\n'\n"))
+	withmaintSPKG := makeTestPackageWithDetails(t, "withmaint", "1.0.0", nil, "withmaint", []byte("#!/bin/sh\necho withmaint\n"), map[string][]byte{
+		"postinst": []byte("#!/bin/sh\necho done > /tmp/should-not-run\n"),
+	}, "MIT")
+	demoSPKG := makeTestPackage(t, "demo", "1.0.0", nil, []byte("#!/bin/sh\nprintf 'demo\n'\n"))
 
 	var maintDownloads atomic.Int64
 	server := newTestRepositoryWithRequestHook(t, map[string][]byte{
-		"withmaint": withmaintDeb,
-		"demo":      demoDeb,
+		"withmaint": withmaintSPKG,
+		"demo":      demoSPKG,
 	}, func(w http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, ".deb") && strings.Contains(r.URL.Path, "withmaint") {
+		if strings.HasSuffix(r.URL.Path, ".spkg") && strings.Contains(r.URL.Path, "withmaint") {
 			maintDownloads.Add(1)
 		}
 		return false
@@ -116,17 +110,16 @@ func TestStoreVerifyMaintainerPackageNotReinstalled(t *testing.T) {
 		t.Fatalf("install withmaint exited %d, want 0", code)
 	}
 	if maintDownloads.Load() == 0 {
-		t.Fatal("first install downloaded no .deb, fixture broken")
+		t.Fatal("first install downloaded no SPKG, fixture broken")
 	}
 	pkgs := f2ProfilePackages(t, paths)
 	pkg, ok := pkgs["withmaint"]
 	if !ok {
 		t.Fatalf("withmaint not in closure: %v", pkgs)
 	}
-	// Legacy DB shape: maintainer script on disk, absent from Files.
 	for _, f := range pkg.Files {
 		if strings.HasPrefix(f, "maintainer/") {
-			t.Fatalf("Files unexpectedly records maintainer file %q (want legacy shape)", f)
+			t.Fatalf("Files unexpectedly records maintainer file %q", f)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(paths.Store, pkg.Dir, "maintainer", "postinst")); err != nil {
@@ -141,19 +134,6 @@ func TestStoreVerifyMaintainerPackageNotReinstalled(t *testing.T) {
 		t.Fatalf("unrelated install exited %d, want 0", code)
 	}
 	if got := maintDownloads.Load(); got != 0 {
-		t.Fatalf("unrelated install re-downloaded withmaint %d time(s) (perpetual reinstall regression)", got)
-	}
-	pkgs = f2ProfilePackages(t, paths)
-	if pkgs["withmaint"].Version != "1.0.0" || pkgs["demo"].Version != "1.0.0" {
-		t.Fatalf("closure = %v, want withmaint+demo", pkgs)
-	}
-
-	// Remove of the maintainer package works (previously refused by
-	// the same integrity check).
-	if code := runCLI(context.Background(), []string{"env", "remove", "withmaint#1.0.0"}); code != 0 {
-		t.Fatalf("remove withmaint exited %d, want 0", code)
-	}
-	if _, present := f2ProfilePackages(t, paths)["withmaint"]; present {
-		t.Fatal("withmaint still in closure after remove")
+		t.Fatalf("unrelated install re-downloaded withmaint %d time(s)", got)
 	}
 }

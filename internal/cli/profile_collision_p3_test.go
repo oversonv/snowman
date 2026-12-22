@@ -7,7 +7,7 @@ import (
 	apperrors "github.com/oversonv/snowman/internal/errors"
 )
 
-// PROFILE-P3 integration: pkgb ships the same usr/bin/pkga binary as
+// PROFILE-P3 integration: pkgb exposes the same bin/pkga command as
 // pkga. Adding pkgb manually to enabled passes the P1 syntax gate,
 // but profiles update must refuse at commit validation with
 // binary_conflict naming bin/pkga and both packages, atomically.
@@ -16,10 +16,8 @@ func TestProfilesUpdateRefusesBinCollisionAtomically(t *testing.T) {
 	if _, err := fix.install(t, "fixture#pkga#1.0.0"); err != nil {
 		t.Fatalf("install pkga: %v", err)
 	}
-	collidingPkgB := makeDebFixture(t,
-		"Package: pkgb\nVersion: 1.0.0\nArchitecture: all\nDescription: collides with pkga bin\n",
-		[]debFixtureEntry{{Name: "./usr/bin/pkga", Data: []byte("#!/bin/sh\necho pkgb-as-pkga\n"), Mode: 0o755}}, "")
-	fix.repo.set(t, map[string][]byte{"a1": fix.debA1, "b": collidingPkgB})
+	collidingPkgB := makeTestPackageWithDetails(t, "pkgb", "1.0.0", nil, "pkga", []byte("#!/bin/sh\necho pkgb-as-pkga\n"), nil, "MIT")
+	fix.repo.set(t, map[string][]byte{"a1": fix.spkgA1, "b": collidingPkgB})
 
 	writeRawProfileEnabled(t, fix, []string{"pkga#1.0.0", "pkgb#1.0.0"})
 	before := profileGateHashTree(t, fix.paths.Root)
