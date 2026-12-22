@@ -569,9 +569,26 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 	newDB := store.CloneDatabase(db)
 	delete(newDB.ProfileClosures, filename)
 	delete(newDB.ProfileFrozen, filename)
-	links, err := config.BuildLinkChanges(paths, db, newDB, active, next)
+	farmActive, farmNext := active, next
+	if next.ProfileName != "" && next.ProfileName != filename && active.ProfileName != next.ProfileName {
+		farmActive = generationEffectiveSettingsForced(paths, active)
+		farmNext = generationEffectiveSettingsForced(paths, next)
+	}
+	links, err := config.BuildLinkChanges(paths, db, newDB, farmActive, farmNext)
 	if err != nil {
 		return err
+	}
+	// ENV-ROOTS M-1: removing the active profile flips the farm to
+	// `next`; materialize next's env root from its sealed generation
+	// in this journal, ordered before the farm flip (prepended below
+	// after the removed profile's own env deletions are collected).
+	var destEnvLinks []transaction.Link
+	if next.ProfileName != "" && next.ProfileName != filename {
+		dest := generationEffectiveSettingsForced(paths, next)
+		destEnvLinks, err = config.BuildEnvMaterializeChanges(paths, newDB, dest)
+		if err != nil {
+			return err
+		}
 	}
 	// ENV-ROOTS: the removed profile's env-root links are deleted inside
 	// the same transaction (Dir-scoped links, journaled rollback), and
@@ -600,6 +617,10 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 	} else if !os.IsNotExist(readErr) {
 		return apperrors.Wrap("io_error", "list profile env bin", readErr)
 	}
+	// Destination env materialization first (before the farm flip in
+	// `links`), then the farm links, then the removed profile's env
+	// deletions collected above.
+	links = append(destEnvLinks, links...)
 	if err := platform.EnsureDirectory(paths.Staging, 0o755); err != nil {
 		return apperrors.Wrap("io_error", "prepare profile removal transaction", err)
 	}

@@ -504,6 +504,47 @@ func buildEnvLinkChanges(paths platform.AppPaths, oldDB, newDB domain.Database, 
 	return diffLinksInDir(paths, envBin, envBin, oldLinks, newLinks)
 }
 
+// BuildEnvMaterializeChanges computes the env-root link changes that
+// make the profile's env root (missing, stale, or orphaned) exactly
+// mirror settings' desired link map: diffing desired against desired
+// scans the on-disk root and creates missing links, rewrites wrong or
+// legacy-form targets, and deletes managed orphans. Used on active-
+// profile switches (ENV-ROOTS M-1), where the destination env root must
+// be fully populated BEFORE the farm `current` flip makes it live —
+// including legacy profiles whose env root was never materialized.
+// Callers pass generation-effective settings (sealed generation, not
+// declaration) for switch destinations.
+func BuildEnvMaterializeChanges(paths platform.AppPaths, db domain.Database, settings domain.Settings) ([]transaction.Link, error) {
+	return buildEnvMaterializeChanges(paths, db, settings, false)
+}
+
+// BuildEnvMaterializeChangesRepairTolerant is the lenient-new-side
+// variant, mirroring BuildEnvLinkChangesRepairTolerant.
+func BuildEnvMaterializeChangesRepairTolerant(paths platform.AppPaths, db domain.Database, settings domain.Settings) ([]transaction.Link, error) {
+	return buildEnvMaterializeChanges(paths, db, settings, true)
+}
+
+func buildEnvMaterializeChanges(paths platform.AppPaths, db domain.Database, settings domain.Settings, lenientNew bool) ([]transaction.Link, error) {
+	if settings.ProfileName == "" {
+		return nil, nil
+	}
+	envBin, err := profilefiles.EnvBinPath(paths.Profiles, settings.ProfileName)
+	if err != nil {
+		return nil, err
+	}
+	packages := store.PackagesForProfile(db, settings.ProfileName)
+	var desired map[string]string
+	if lenientNew {
+		desired, err = packageLinkMapFromPackagesLenient(paths, packages, settings)
+	} else {
+		desired, err = packageLinkMapFromPackages(paths, packages, settings)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return diffLinksInDir(paths, envBin, envBin, desired, desired)
+}
+
 // EnvRootStale reports whether the profile's env root does not yet
 // mirror settings' desired link map (missing dir, missing/wrong links,
 // or managed orphans). Legacy installs (links only in the global Bin)

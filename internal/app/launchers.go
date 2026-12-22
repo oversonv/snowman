@@ -245,7 +245,19 @@ func EnsureProfileLaunchers(paths platform.AppPaths, db domain.Database, setting
 // Enabled is respected as-is (direct callers use it to disable a
 // package's links); the override targets non-empty declaration skew.
 func generationEffectiveSettings(paths platform.AppPaths, settings domain.Settings) domain.Settings {
-	if settings.GenerationID == "" || settings.ProfileName == "" || len(settings.Enabled) == 0 {
+	return generationEffectiveSettingsMode(paths, settings, false)
+}
+
+// generationEffectiveSettingsForced is generationEffectiveSettings
+// without the empty-Enabled guard: switch-destination derivation must
+// treat the sealed generation as the source of truth even when the
+// declaration Enabled is empty or skewed (ENV-ROOTS M-1).
+func generationEffectiveSettingsForced(paths platform.AppPaths, settings domain.Settings) domain.Settings {
+	return generationEffectiveSettingsMode(paths, settings, true)
+}
+
+func generationEffectiveSettingsMode(paths platform.AppPaths, settings domain.Settings, force bool) domain.Settings {
+	if settings.GenerationID == "" || settings.ProfileName == "" || (!force && len(settings.Enabled) == 0) {
 		return settings
 	}
 	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, settings.GenerationID)

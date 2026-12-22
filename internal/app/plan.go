@@ -1463,7 +1463,24 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if collisionRepair {
 		buildLinks = config.BuildLinkChangesRepairTolerant
 	}
-	links, err := buildLinks(paths, oldDB, newDB, oldActive, newActive)
+	// ENV-ROOTS M-1: on an active-profile switch both farm sides are
+	// derived from the sealed generations, not the declarations — a
+	// legacy destination whose declaration Enabled is empty/skewed
+	// would otherwise compute an empty farm/env map and flip `current`
+	// to a root that never materializes. (When the destination
+	// generation was just sealed by this commit its manifest is not on
+	// disk yet and the forced helper falls back to newSettings, which
+	// carries the intended enabled set.)
+	farmOldActive, farmNewActive := oldActive, newActive
+	if oldActive.ProfileName != "" && newActive.ProfileName != "" && oldActive.ProfileName != newActive.ProfileName {
+		farmOldActive = generationEffectiveSettingsForced(paths, oldActive)
+		farmNewDest := newActive
+		if newActive.ProfileName == newSettings.ProfileName {
+			farmNewDest = newSettings
+		}
+		farmNewActive = generationEffectiveSettingsForced(paths, farmNewDest)
+	}
+	links, err := buildLinks(paths, oldDB, newDB, farmOldActive, farmNewActive)
 	if err != nil {
 		return err
 	}
@@ -1480,7 +1497,45 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	if err != nil {
 		return err
 	}
-	links = append(links, envLinks...)
+	// ENV-ROOTS M-1: on an active-profile switch the farm flip makes
+	// the DESTINATION profile's env root live, so that root must be
+	// materialized from the destination's sealed generation in this
+	// same journal — BuildEnvLinkChanges above returns nil on switch
+	// (target old/new are the destination itself, or an unrelated
+	// target), leaving a legacy destination (no env root yet, or a
+	// stale one) dangling behind the flipped `current`. When the
+	// destination is the commit target, materialization (desired vs
+	// on-disk) replaces the target diff (it also covers a missing
+	// root and on-disk state skewed from oldSettings); otherwise it
+	// is appended. Destination settings are generation-effective:
+	// the sealed generation manifest is the source of truth, except
+	// when the destination generation was just sealed by this commit
+	// (manifest not on disk yet), where newSettings carries the
+	// intended enabled set.
+	if oldActive.ProfileName != "" && newActive.ProfileName != "" && oldActive.ProfileName != newActive.ProfileName {
+		destBase := newActive
+		if newActive.ProfileName == newSettings.ProfileName {
+			destBase = newSettings
+		}
+		dest := generationEffectiveSettingsForced(paths, destBase)
+		buildMat := config.BuildEnvMaterializeChanges
+		if collisionRepair {
+			buildMat = config.BuildEnvMaterializeChangesRepairTolerant
+		}
+		matLinks, matErr := buildMat(paths, newDB, dest)
+		if matErr != nil {
+			return matErr
+		}
+		if dest.ProfileName == newSettings.ProfileName {
+			envLinks = matLinks
+		} else {
+			envLinks = append(envLinks, matLinks...)
+		}
+	}
+	// Env-root links apply BEFORE the farm links (additions, flip,
+	// removals): on a switch the destination env root is fully
+	// populated before `current` flips to it.
+	links = append(envLinks, links...)
 	exists, backup, err := transaction.DatabaseBackup(paths.Database)
 	if err != nil {
 		return apperrors.New("io_error", err.Error())

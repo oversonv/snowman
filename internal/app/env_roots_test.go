@@ -441,3 +441,152 @@ func TestEnvRootsShellenvOrdersEnvBeforeFarm(t *testing.T) {
 		}
 	}
 }
+
+// ENV-ROOTS M-1 (police must-fix): switching to a legacy profile whose
+// env root was never materialized must populate that root in the SAME
+// journaled switch — before `current` flips to it — so the farm fully
+// resolves to the destination profile immediately after `profiles use`,
+// with no follow-up mutating op. Pre-fix this dangles: BuildEnvLinkChanges
+// returned nil on switch and only the flip was journaled.
+func TestEnvRootsLegacySwitchToNonActiveMaterializes(t *testing.T) {
+	fx := envRootsSetup(t)
+	defaultEmpty := fx.profileSettings(t, "default")
+	// B = work, sealed at foo 1.0.0 while non-active, then its env root
+	// is deleted (pre-upgrade profile: generation exists, root never built).
+	fx.commitFoo(t, "work", fx.foo1, defaultEmpty, defaultEmpty)
+	defaultFoo2 := config.CloneSettings(defaultEmpty)
+	defaultFoo2.Enabled = []string{"foo#2.0.0"}
+	fx.commitFoo(t, "default", fx.foo2, defaultEmpty, defaultFoo2)
+	fx.assertFarmResolvesToProfile(t, "default")
+	if err := os.RemoveAll(filepath.Join(fx.paths.Profiles, "work", "env")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UseProfile(fx.paths, "work"); err != nil {
+		t.Fatalf("UseProfile(work) legacy switch: %v", err)
+	}
+	fx.reloadDB(t)
+
+	workEnvRoot, err := profilefiles.EnvRootPath(fx.paths.Profiles, "work.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fx.farmCurrent(t); got != workEnvRoot {
+		t.Fatalf("farm current -> %q, want work env root %q", got, workEnvRoot)
+	}
+	// Immediately resolvable in the same invocation: env root populated
+	// from work's sealed generation, farm chain lands on its launcher,
+	// and the launcher execs foo 1.0.0's payload.
+	fx.assertEnvLink(t, "work", fx.foo1)
+	fx.assertFarmResolvesToProfile(t, "work")
+	if got := fx.farmTarget(t); got != profilefiles.FarmLinkTarget(fx.paths.Profiles, "tool") {
+		t.Fatalf("farm tool -> %q, want through-current", got)
+	}
+	// Default's env root is untouched by the switch.
+	fx.assertEnvLink(t, "default", fx.foo2)
+}
+
+// Stale variant: B's env root exists but carries old-generation/wrong
+// links (and a managed orphan). The switch must sync B's root to its
+// current sealed generation in the same operation.
+func TestEnvRootsStaleSwitchSyncsInSameOp(t *testing.T) {
+	fx := envRootsSetup(t)
+	defaultEmpty := fx.profileSettings(t, "default")
+	fx.commitFoo(t, "work", fx.foo1, defaultEmpty, defaultEmpty)
+	defaultFoo2 := config.CloneSettings(defaultEmpty)
+	defaultFoo2.Enabled = []string{"foo#2.0.0"}
+	fx.commitFoo(t, "default", fx.foo2, defaultEmpty, defaultFoo2)
+
+	// Corrupt B's env root: tool points at foo 2.0.0's payload (managed
+	// shape, wrong version), plus a managed orphan name.
+	envBin := fx.envBin(t, "work")
+	if err := os.Remove(filepath.Join(envBin, "tool")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fx.payloadPath(fx.foo2), filepath.Join(envBin, "tool")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fx.payloadPath(fx.foo2), filepath.Join(envBin, "orphan")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UseProfile(fx.paths, "work"); err != nil {
+		t.Fatalf("UseProfile(work) stale switch: %v", err)
+	}
+	fx.reloadDB(t)
+	fx.assertEnvLink(t, "work", fx.foo1)
+	fx.assertFarmResolvesToProfile(t, "work")
+	if _, err := os.Lstat(filepath.Join(envBin, "orphan")); !os.IsNotExist(err) {
+		t.Fatalf("stale env orphan survived switch sync (err=%v)", err)
+	}
+}
+
+// Same defect class on rollback: rolling the ACTIVE profile back to an
+// earlier sealed generation with a missing env root must materialize
+// that generation's links in the rollback transaction itself.
+func TestEnvRootsRollbackMaterializesMissingEnvRoot(t *testing.T) {
+	fx := envRootsSetup(t)
+	defaultEmpty := fx.profileSettings(t, "default")
+	fx.commitFoo(t, "work", fx.foo1, defaultEmpty, defaultEmpty)
+	if err := UseProfile(fx.paths, "work"); err != nil {
+		t.Fatalf("UseProfile work: %v", err)
+	}
+	fx.reloadDB(t)
+	genFoo1, err := profilefiles.ReadCurrent(fx.paths.Profiles, "work.toml")
+	if err != nil || genFoo1 == "" {
+		t.Fatalf("ReadCurrent genFoo1 = %q, %v", genFoo1, err)
+	}
+	workFoo1 := fx.profileSettings(t, "work")
+	workFoo2 := config.CloneSettings(workFoo1)
+	workFoo2.Enabled = []string{"foo#2.0.0"}
+	fx.commitFoo(t, "work", fx.foo2, workFoo1, workFoo2)
+	fx.assertEnvLink(t, "work", fx.foo2)
+
+	if err := os.RemoveAll(filepath.Join(fx.paths.Profiles, "work", "env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackProfileWithPlan(fx.paths, "work", genFoo1, nil); err != nil {
+		t.Fatalf("RollbackProfileWithPlan to foo1 generation: %v", err)
+	}
+	fx.assertEnvLink(t, "work", fx.foo1)
+	fx.assertFarmResolvesToProfile(t, "work")
+}
+
+// Discriminating M-1 scenario: removing the ACTIVE profile flips the
+// farm to the surviving profile, which is NOT the commit target — the
+// pre-fix RemoveProfile journal contained only the farm flip and the
+// removed profile's env deletions, never the survivor's env-root
+// materialization. With the survivor's env root missing (legacy), the
+// flipped `current` dangled until a later mutating bootstrap. The
+// survivor root must materialize from its sealed generation in the
+// same removal transaction, before the flip.
+func TestEnvRootsRemoveActiveFlipMaterializesSurvivor(t *testing.T) {
+	fx := envRootsSetup(t)
+	defaultEmpty := fx.profileSettings(t, "default")
+	fx.commitFoo(t, "work", fx.foo1, defaultEmpty, defaultEmpty)
+	defaultFoo2 := config.CloneSettings(defaultEmpty)
+	defaultFoo2.Enabled = []string{"foo#2.0.0"}
+	fx.commitFoo(t, "default", fx.foo2, defaultEmpty, defaultFoo2)
+	fx.assertFarmResolvesToProfile(t, "default")
+
+	// Survivor (work) env root missing, as on a pre-upgrade install.
+	if err := os.RemoveAll(filepath.Join(fx.paths.Profiles, "work", "env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveProfile(fx.paths, "default"); err != nil {
+		t.Fatalf("RemoveProfile(default): %v", err)
+	}
+
+	workEnvRoot, err := profilefiles.EnvRootPath(fx.paths.Profiles, "work.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fx.farmCurrent(t); got != workEnvRoot {
+		t.Fatalf("farm current -> %q, want survivor work env root %q", got, workEnvRoot)
+	}
+	fx.assertEnvLink(t, "work", fx.foo1)
+	fx.assertFarmResolvesToProfile(t, "work")
+	if _, err := os.Lstat(filepath.Join(fx.paths.Profiles, "default")); !os.IsNotExist(err) {
+		t.Fatalf("removed profile tree remains (err=%v)", err)
+	}
+}
