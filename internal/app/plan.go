@@ -934,12 +934,13 @@ func declarationFileContent(oldSettings domain.Settings, plan *PackagePlan) ([]b
 	if oldSettings.ProfileDeclarationError != "" && (plan == nil || !plan.HasDeclarationReplacement) {
 		return nil, false, nil
 	}
-	rawEntries, err := readRawProfileEntries(oldSettings)
-	if err != nil {
-		return nil, false, err
+	rawEntries, rawErr := readRawProfileEntries(oldSettings)
+	hasReplacement := plan != nil && plan.HasDeclarationReplacement
+	if rawErr != nil && !hasReplacement {
+		return nil, false, rawErr
 	}
 	source := rawEntries
-	if plan != nil && plan.HasDeclarationReplacement {
+	if hasReplacement {
 		source = plan.DeclarationReplacement
 	}
 	desired := make([]string, 0, len(source))
@@ -955,6 +956,13 @@ func declarationFileContent(oldSettings domain.Settings, plan *PackagePlan) ([]b
 		for _, delta := range plan.DeclarationDeltas {
 			desired = applyDeclarationDelta(desired, delta)
 		}
+	}
+	if rawErr != nil {
+		// Replacement present but the on-disk declaration could not be
+		// parsed (rollback on a broken file): the sealed replacement
+		// overwrites it wholesale — that overwrite is the heal, so the
+		// file is always rewritten here even if desired is empty.
+		return []byte(settingsformat.EncodeProfileTOML(desired)), true, nil
 	}
 	if store.SameStrings(rawEntries, desired) {
 		return nil, false, nil

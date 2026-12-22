@@ -11,6 +11,7 @@ import (
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
 	"github.com/oversonv/snowman/internal/profilefiles"
+	"github.com/oversonv/snowman/internal/settingsformat"
 	"github.com/oversonv/snowman/internal/store"
 )
 
@@ -115,6 +116,34 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 		add(DoctorFail, "active profile closure: "+err.Error(), "")
 	} else {
 		add(DoctorOK, "active profile ("+strings.TrimSuffix(settings.ProfileName, ".toml")+")", "")
+	}
+
+	// The closure above is declaration-independent (derived from the
+	// sealed generation), so a syntactically broken declaration file
+	// would otherwise report fully healthy. Check the declaration
+	// itself: a parse failure is a doctor failure (profiles update is
+	// the only command that refuses on it; everything else runs on
+	// sealed state). A missing file keeps the ProfileMissing warn path
+	// above, and a file that does not exist on disk (hand-built
+	// settings) adds no item, preserving prior output.
+	if !settings.ProfileMissing {
+		declarationError := settings.ProfileDeclarationError
+		if declarationError == "" {
+			declarationPath := settings.ProfilePath
+			if declarationPath == "" && settings.ProfileName != "" && paths.Profiles != "" {
+				declarationPath = filepath.Join(paths.Profiles, settings.ProfileName)
+			}
+			if declarationPath != "" {
+				if raw, err := os.ReadFile(declarationPath); err == nil {
+					if _, parseErr := settingsformat.ParseProfileTOML(string(raw)); parseErr != nil {
+						declarationError = declarationPath + ": " + parseErr.Error()
+					}
+				}
+			}
+		}
+		if declarationError != "" {
+			add(DoctorFail, "active profile declaration", declarationError)
+		}
 	}
 
 	// Verify the active profile's packages, not the raw Packages map:
