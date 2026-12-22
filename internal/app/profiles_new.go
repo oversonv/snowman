@@ -405,6 +405,11 @@ func seedClonedGeneration(paths platform.AppPaths, src, dst, srcFilename, dstFil
 	if err != nil {
 		return err
 	}
+	seq, err := profilefiles.NextSeq(paths.Profiles, dstFilename)
+	if err != nil {
+		return err
+	}
+	seeded.Seq = seq
 	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, seeded.Profile, seeded.ID)
 	if err != nil {
 		return err

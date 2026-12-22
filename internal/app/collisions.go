@@ -45,7 +45,7 @@ import (
 func prospectiveDBForCollisionCheck(db domain.Database, plan *PackagePlan, newSettings domain.Settings) domain.Database {
 	candidate := store.CloneDatabase(db)
 	for _, artifact := range plan.Artifacts {
-		dir := store.PackageDirectory(artifact.Hash, artifact.Manifest.Name, artifact.Manifest.Version)
+		dir := artifactDir(artifact)
 		candidate.Artifacts[dir] = installedPackageFromArtifact(artifact)
 	}
 	if plan.Resolved != nil && newSettings.ProfileName != "" {

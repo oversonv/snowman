@@ -67,8 +67,11 @@ func runCaptureStdout(t *testing.T, argv []string) (int, string) {
 
 func TestProfilesDiffBothDirectionsDefaultsAndIdentical(t *testing.T) {
 	setupDiffHome(t)
+	// B9: numeric selectors are effective seqs. InstallProfile's seed
+	// generation holds seq 1; the legacy fixtures derive virtual seqs
+	// 2 (diffgen1) and 3 (diffgen2) after collision-shifting.
 
-	code, stdout := runCaptureStdout(t, []string{"profiles", "diff", "work", "1", "2"})
+	code, stdout := runCaptureStdout(t, []string{"profiles", "diff", "work", "2", "3"})
 	if code != 0 {
 		t.Fatalf("profiles diff 1 2 exit=%d stdout=%q", code, stdout)
 	}
@@ -83,7 +86,7 @@ func TestProfilesDiffBothDirectionsDefaultsAndIdentical(t *testing.T) {
 		}
 	}
 
-	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "2", "1"})
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "3", "2"})
 	if code != 0 {
 		t.Fatalf("profiles diff 2 1 exit=%d stdout=%q", code, stdout)
 	}
@@ -109,19 +112,19 @@ func TestProfilesDiffBothDirectionsDefaultsAndIdentical(t *testing.T) {
 	}
 
 	// One selector: that generation vs current.
-	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "1"})
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "2"})
 	if code != 0 || !strings.Contains(stdout, "Generation diff: diffgen1 -> diffgen2") {
-		t.Fatalf("profiles diff 1 exit=%d stdout=%q; want diffgen1 -> diffgen2", code, stdout)
+		t.Fatalf("profiles diff 2 exit=%d stdout=%q; want diffgen1 -> diffgen2", code, stdout)
 	}
 
 	// Identical generations.
-	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "1", "1"})
+	code, stdout = runCaptureStdout(t, []string{"profiles", "diff", "work", "2", "2"})
 	if code != 0 || !strings.Contains(stdout, "No differences between generation diffgen1 and diffgen1") {
 		t.Fatalf("profiles diff identical exit=%d stdout=%q", code, stdout)
 	}
 
 	// JSON shape.
-	code, stdout = runCaptureStdout(t, []string{"--json", "profiles", "diff", "work", "1", "2"})
+	code, stdout = runCaptureStdout(t, []string{"--json", "profiles", "diff", "work", "2", "3"})
 	if code != 0 {
 		t.Fatalf("profiles diff --json exit=%d stdout=%q", code, stdout)
 	}

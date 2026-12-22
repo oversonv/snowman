@@ -204,9 +204,11 @@ func TestProfilesShowRendersGeneration(t *testing.T) {
 		}
 	}
 
-	// Numeric selector is 1-based chronological; exact ID also works.
+	// Numeric selector is effective seq (B9: InstallProfile's seed
+	// generation holds seq 1; legacy fixtures showgen1/showgen2 derive
+	// virtual seqs 2/3 after collision-shifting); exact ID also works.
 	for _, argv := range [][]string{
-		{"profiles", "show", "work", "1"},
+		{"profiles", "show", "work", "2"},
 		{"profiles", "show", "work", "showgen1"},
 	} {
 		code, stdout := captureOutputFile(t, &os.Stdout, func() int {
@@ -227,8 +229,9 @@ func TestProfilesShowRendersGeneration(t *testing.T) {
 
 func TestProfilesShowJSON(t *testing.T) {
 	setupProfilesShowHome(t)
+	// B9: InstallProfile's seed generation holds seq 1; showgen2 is seq 3.
 	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI(context.Background(), []string{"--json", "profiles", "show", "work", "2"})
+		return runCLI(context.Background(), []string{"--json", "profiles", "show", "work", "3"})
 	})
 	if code != 0 {
 		t.Fatalf("--json profiles show exit code=%d, want 0; stdout=%q", code, stdout)

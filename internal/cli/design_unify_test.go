@@ -107,9 +107,11 @@ func TestProfileGenerationsFieldLinesPlain(t *testing.T) {
 		}
 		return 0
 	})
+	// B9: InstallProfile's seed generation holds seq 1; legacy fixtures
+	// showgen1/showgen2 derive virtual seqs 2/3 after collision-shifting.
 	for _, want := range []string{
-		"Generation: 1\nID: showgen1\nCreated: 2026-01-02 03:05:05 UTC\nRoots: 1 root\n",
-		"Generation: 2\nID: showgen2 (current)\nCreated: 2026-01-02 03:06:05 UTC\nRoots: 2 roots\n",
+		"Generation: 2\nID: showgen1\nCreated: 2026-01-02 03:05:05 UTC\nRoots: 1 root\n",
+		"Generation: 3\nID: showgen2 (current)\nCreated: 2026-01-02 03:06:05 UTC\nRoots: 2 roots\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("generations output missing %q:\n%s", want, stdout)

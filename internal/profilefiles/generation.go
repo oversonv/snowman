@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
@@ -236,6 +237,9 @@ func ReadCurrentID(profilesDir, profile string) (string, error) {
 }
 
 // Digest computes the SHA-256 digest of a generation with its Digest cleared.
+// This is the legacy scheme (ID and CreatedAt included in the preimage),
+// retained for validating pre-B9 manifests and callers that restamp
+// digests on legacy-shaped generations.
 func Digest(generation domain.ProfileGeneration) (string, error) {
 	generation.Digest = ""
 	raw, err := json.Marshal(generation)
@@ -244,6 +248,41 @@ func Digest(generation domain.ProfileGeneration) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// ContentDigest computes the B9 content digest: the manifest marshaled
+// with ID, Digest, Seq and CreatedAt cleared. Excluding Seq lets
+// A→B→A chains repeat the same ID (ordering is Seq's job); excluding
+// CreatedAt makes the ID purely content-derived (CreatedAt is display
+// only). New seals stamp ID == Digest == ContentDigest.
+func ContentDigest(generation domain.ProfileGeneration) (string, error) {
+	generation.ID = ""
+	generation.Digest = ""
+	generation.Seq = 0
+	generation.CreatedAt = time.Time{}
+	raw, err := json.Marshal(generation)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// digestMatches reports whether generation.Digest is valid under either
+// scheme: the legacy scheme (Digest over ID+CreatedAt…) or the B9
+// content scheme (ID == Digest == ContentDigest).
+func digestMatches(generation domain.ProfileGeneration) bool {
+	if generation.Digest == "" {
+		return false
+	}
+	if legacy, err := Digest(generation); err == nil && generation.Digest == legacy {
+		return true
+	}
+	if generation.ID != generation.Digest {
+		return false
+	}
+	content, err := ContentDigest(generation)
+	return err == nil && generation.Digest == content
 }
 
 // validateChannelSnapshot checks the PROFILE-P2 lock snapshot shape:
@@ -290,11 +329,7 @@ func Encode(generation domain.ProfileGeneration) ([]byte, error) {
 	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return nil, err
 	}
-	digest, err := Digest(generation)
-	if err != nil {
-		return nil, err
-	}
-	if generation.Digest != digest {
+	if !digestMatches(generation) {
 		return nil, apperrors.New("invalid_database", "profile generation digest does not match its contents")
 	}
 	return platform.MarshalPythonJSON(generation)
@@ -315,11 +350,7 @@ func ValidatePayload(raw []byte, profile, id string) error {
 	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return err
 	}
-	digest, err := Digest(generation)
-	if err != nil {
-		return err
-	}
-	if generation.Digest != digest {
+	if !digestMatches(generation) {
 		return apperrors.New("invalid_database", "profile generation digest does not match its contents")
 	}
 	return nil
@@ -367,11 +398,7 @@ func Validate(generation domain.ProfileGeneration, artifacts map[string]domain.I
 	if err := validateFrozenGlobal(generation.FrozenGlobal); err != nil {
 		return err
 	}
-	digest, err := Digest(generation)
-	if err != nil {
-		return err
-	}
-	if generation.Digest != digest {
+	if !digestMatches(generation) {
 		return apperrors.New("invalid_database", "profile generation digest does not match its contents")
 	}
 	for name, frozenVersion := range generation.Frozen {
@@ -438,13 +465,112 @@ func List(profilesDir, name string) ([]domain.ProfileGeneration, string, error) 
 		}
 		generations = append(generations, generation)
 	}
+	SortBySeq(generations)
+	return generations, current, nil
+}
+
+// SortBySeq orders generations by effective sequence (B9): legacy
+// manifests without a persisted Seq receive virtual seqs in
+// (CreatedAt, ID) chronological order — assigned into the returned
+// structs in memory only, never persisted — and the full list is then
+// sorted by (effective Seq, CreatedAt, ID). Virtuals start at legacy
+// ranks 1..K and shift past any persisted seq in use, so effective
+// seqs are unique within the list; in the normal upgrade path (no
+// persisted seqs yet, or persisted seqs already above K) virtuals are
+// exactly 1..K. Persisted Seq is excluded from the content digest, so
+// filling virtuals here does not disturb digest validity.
+func SortBySeq(generations []domain.ProfileGeneration) {
+	legacy := []int{}
+	for i := range generations {
+		if generations[i].Seq == 0 {
+			legacy = append(legacy, i)
+		}
+	}
+	sort.Slice(legacy, func(a, b int) bool {
+		gi, gj := generations[legacy[a]], generations[legacy[b]]
+		if gi.CreatedAt.Equal(gj.CreatedAt) {
+			return gi.ID < gj.ID
+		}
+		return gi.CreatedAt.Before(gj.CreatedAt)
+	})
+	// Assign virtuals 1..K in legacy-chrono order, shifting past any
+	// persisted seq already in use (mixed lists can arise when legacy
+	// manifests sit alongside post-upgrade seals). Pure-legacy lists
+	// keep exact ranks 1..K.
+	used := map[int64]bool{}
+	for i := range generations {
+		if generations[i].Seq > 0 {
+			used[generations[i].Seq] = true
+		}
+	}
+	for rank, idx := range legacy {
+		seq := int64(rank + 1)
+		for used[seq] {
+			seq++
+		}
+		used[seq] = true
+		generations[idx].Seq = seq
+	}
 	sort.Slice(generations, func(i, j int) bool {
+		if generations[i].Seq != generations[j].Seq {
+			return generations[i].Seq < generations[j].Seq
+		}
 		if generations[i].CreatedAt.Equal(generations[j].CreatedAt) {
 			return generations[i].ID < generations[j].ID
 		}
 		return generations[i].CreatedAt.Before(generations[j].CreatedAt)
 	})
-	return generations, current, nil
+}
+
+// EffectiveSeq returns g's persisted Seq, or fallback when unset
+// (hand-built slices that never passed through List/SortBySeq).
+func EffectiveSeq(g domain.ProfileGeneration, fallback int64) int64 {
+	if g.Seq > 0 {
+		return g.Seq
+	}
+	return fallback
+}
+
+// NextSeq returns the next seal sequence for a profile (B9): one above
+// the maximum of the legacy-manifest count (virtual seqs occupy 1..K)
+// and any persisted Seq. Callers hold the Bootstrap exclusive lock, so
+// concurrent seals for one profile are serialized. Corrupt manifests
+// are skipped, mirroring List; reusing a corrupt manifest's seq is
+// harmless because ordering is only defined over valid generations.
+func NextSeq(profilesDir, profile string) (int64, error) {
+	dir, err := Directory(profilesDir, profile)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return 1, nil
+	}
+	if err != nil {
+		return 0, apperrors.Wrap("io_error", "list profile generations for sequence", err)
+	}
+	var generations []domain.ProfileGeneration
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		generation, readErr := ReadManifest(filepath.Join(dir, entry.Name()), profile, id)
+		if readErr != nil {
+			continue
+		}
+		generations = append(generations, generation)
+	}
+	// Run the same virtual assignment List performs so the max reflects
+	// collision-shifted virtuals, not just raw counts.
+	SortBySeq(generations)
+	var maxSeq int64
+	for _, generation := range generations {
+		if generation.Seq > maxSeq {
+			maxSeq = generation.Seq
+		}
+	}
+	return maxSeq + 1, nil
 }
 
 func listProfileFilenames(profilesDir string) ([]string, error) {

@@ -163,7 +163,10 @@ type derivedView struct {
 	profiles []string
 	// globalFrozen is the newest sealed global freeze registry
 	// snapshot among current generations (DERIVED-DB M-1), selected
-	// by (CreatedAt, profile, ID) maximum for determinism. Valid
+	// by (CreatedAt, profile, ID) maximum for determinism. B9 Seq is
+	// per-profile only — there is no cross-profile sequence — so this
+	// cross-profile pick keeps CreatedAt ordering (digest IDs only
+	// change the final tiebreak). Valid
 	// only when hasGlobalSnapshot; absent everywhere (legacy cohort)
 	// derivation falls back to the union of per-profile Frozen pins.
 	globalFrozen      map[string]string

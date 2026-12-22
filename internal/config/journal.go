@@ -802,14 +802,22 @@ func GenerationPointerChange(paths platform.AppPaths, profile, id string) (trans
 }
 
 // GenerationManifestChange captures creation of the manifest file for
-// generation, which must not already exist.
+// generation. The file must not already exist — with one B9 exception:
+// generation IDs are content digests, so resealing identical content
+// (A→B→A chains) targets the same manifest path. That replace is
+// allowed only when the existing manifest is valid and carries the
+// same ID (content-equal by construction; only Seq/CreatedAt refresh);
+// CaptureFileChange journals the old bytes as backup either way.
 func GenerationManifestChange(paths platform.AppPaths, generation domain.ProfileGeneration) (transaction.FileChange, error) {
 	path, err := profilefiles.ManifestPath(paths.Profiles, generation.Profile, generation.ID)
 	if err != nil {
 		return transaction.FileChange{}, err
 	}
 	if _, err := os.Lstat(path); err == nil {
-		return transaction.FileChange{}, apperrors.New("invalid_database", "profile generation ID already exists")
+		existing, readErr := profilefiles.ReadManifest(path, generation.Profile, generation.ID)
+		if readErr != nil || existing.ID != generation.ID {
+			return transaction.FileChange{}, apperrors.New("invalid_database", "profile generation ID already exists")
+		}
 	} else if !os.IsNotExist(err) {
 		return transaction.FileChange{}, apperrors.Wrap("io_error", "check profile generation path", err)
 	}

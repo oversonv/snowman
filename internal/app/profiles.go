@@ -58,6 +58,11 @@ func InstallProfile(paths platform.AppPaths, name string) error {
 	if err != nil {
 		return err
 	}
+	seq, err := profilefiles.NextSeq(paths.Profiles, filename)
+	if err != nil {
+		return err
+	}
+	generation.Seq = seq
 	profileChange, err := transaction.CaptureFileChange(path, []byte(settingsformat.EncodeProfileTOML(nil)), 0o644, false)
 	if err != nil {
 		return err

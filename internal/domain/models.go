@@ -50,8 +50,13 @@ type PackageArtifact struct {
 	// file between inspect and extract is detected. Empty for in-memory
 	// (Raw) artifacts; file-backed artifacts must set it (extraction
 	// fails closed when it is missing).
-	RawFileHash   string
-	Hash          string
+	RawFileHash string
+	Hash        string
+	// TreeHash is the content hash of the payload+maintainer trees
+	// (B7, store/treehash.go), computed at inspect time. It addresses
+	// the store Dir; empty on hand-built artifacts (Dir then falls
+	// back to Hash, the legacy addressing).
+	TreeHash      string
 	ManifestHash  string
 	ChecksumsHash string
 	Files         []string
@@ -62,9 +67,13 @@ type PackageArtifact struct {
 
 // InstalledPackage describes a package artifact or profile closure entry in store.json.
 type InstalledPackage struct {
-	Name              string            `json:"name"`
-	Version           string            `json:"version"`
-	Hash              string            `json:"hash"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Hash    string `json:"hash"`
+	// TreeHash is the payload+maintainer content hash addressing Dir
+	// for content-addressed records (B7). Empty on legacy records,
+	// whose Dir derives from Hash. Hash remains source provenance.
+	TreeHash          string            `json:"tree_hash,omitempty"`
 	ManifestHash      string            `json:"manifest_hash"`
 	ChecksumsHash     string            `json:"checksums_hash"`
 	Dir               string            `json:"dir"`
@@ -127,7 +136,13 @@ type ProfileGeneration struct {
 	// digest (Generation.Digest marshals with this field absent),
 	// so old generations remain readable and rollback-able.
 	Channels []ChannelSnapshot `json:"channels,omitempty"`
-	Digest   string            `json:"digest"`
+	// Seq is the per-profile monotonic seal sequence (B9): the
+	// ordering/rollback identity. IDs are content digests and repeat
+	// for A→B→A chains; Seq never repeats. omitempty keeps legacy
+	// manifests (no seq) byte-identical; listings derive virtual seqs
+	// for them in memory. Seq is excluded from the content digest.
+	Seq    int64  `json:"seq,omitempty"`
+	Digest string `json:"digest"`
 }
 
 // ChannelSnapshot records one channel's index identity as used

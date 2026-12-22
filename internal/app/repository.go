@@ -187,6 +187,11 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 			cleanup()
 			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 		}
+		treeHash, err := store.TreeHashFromZip(zr, manifest)
+		if err != nil {
+			cleanup()
+			return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+		}
 		installedSize, err := packagePayloadSizeFromZip(zr)
 		if err != nil {
 			cleanup()
@@ -210,7 +215,7 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 			os.Remove(tmpFile.Name())
 			return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
 		}
-		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), RawFileHash: rawFileHash, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
+		return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), RawFileHash: rawFileHash, Hash: expected, TreeHash: treeHash, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 	}
 	// Non-deb path: inspect and metadata-read straight from the download
 	// temp file via ReaderAt — never RAM (PERF-03). On success the temp
@@ -249,6 +254,10 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
+	treeHash, err := store.TreeHashFromZip(zr, manifest)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
 	installedSize, err := packagePayloadSizeFromZip(zr)
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
@@ -257,7 +266,7 @@ func downloadRepositoryPackage(ctx context.Context, baseURL, packageName, versio
 	// (verified streaming during fetch), so it doubles as RawFileHash at
 	// no extra pass — and extraction re-verification against it also
 	// catches a swap between fetch-close and the inspect-open above.
-	artifact := domain.PackageArtifact{Manifest: manifest, RawPath: downloaded.Path, RawFileHash: expected, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
+	artifact := domain.PackageArtifact{Manifest: manifest, RawPath: downloaded.Path, RawFileHash: expected, Hash: expected, TreeHash: treeHash, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}
 	adopted = true
 	return artifact, nil
 }
@@ -356,6 +365,10 @@ func finishGeneratedZipArtifact(ctx context.Context, tmpFile *os.File, expected 
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
 	}
+	treeHash, err := store.TreeHashFromZip(zr, manifest)
+	if err != nil {
+		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
+	}
 	installedSize, err := packagePayloadSizeFromZip(zr)
 	if err != nil {
 		return domain.PackageArtifact{}, apperrors.New("invalid_package", err.Error())
@@ -372,7 +385,7 @@ func finishGeneratedZipArtifact(ctx context.Context, tmpFile *os.File, expected 
 		os.Remove(tmpFile.Name())
 		return domain.PackageArtifact{}, apperrors.New("io_error", err.Error())
 	}
-	return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), RawFileHash: rawFileHash, Hash: expected, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
+	return domain.PackageArtifact{Manifest: manifest, RawPath: tmpFile.Name(), RawFileHash: rawFileHash, Hash: expected, TreeHash: treeHash, ManifestHash: manifestHash, ChecksumsHash: checksumsHash, Files: files, Modes: modes, Source: source, InstalledSize: installedSize}, nil
 }
 
 func packagePayloadSizeFromZip(reader *zip.Reader) (int64, error) {

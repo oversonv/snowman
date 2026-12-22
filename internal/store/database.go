@@ -913,7 +913,14 @@ func validateDatabase(db domain.Database, storePath string) error {
 			return fmt.Errorf("package database key does not match package name: %q", key)
 		}
 		if p.Source != "legacy" {
-			if !isSHA256(p.Hash) || p.Dir != PackageDirectory(p.Hash, p.Name, p.Version) || !isSHA256(p.ManifestHash) || !isSHA256(p.ChecksumsHash) {
+			// Dual-read identity (B7): legacy records address Dir by
+			// source Hash; content-addressed records by TreeHash.
+			// Either derivation is structurally valid here — the
+			// tree-hash prefix is content-verified by
+			// VerifyStoredPackage on strict paths.
+			legacyDir := p.Dir == PackageDirectory(p.Hash, p.Name, p.Version)
+			treeDir := p.TreeHash != "" && isSHA256(p.TreeHash) && p.Dir == PackageDirectory(p.TreeHash, p.Name, p.Version)
+			if !isSHA256(p.Hash) || (!legacyDir && !treeDir) || !isSHA256(p.ManifestHash) || !isSHA256(p.ChecksumsHash) {
 				return fmt.Errorf("invalid package build identity in database: %q", key)
 			}
 		}
@@ -1064,7 +1071,21 @@ func VerifyStoredPackage(paths platform.AppPaths, p domain.InstalledPackage) err
 		return fmt.Errorf("stored package identity mismatch")
 	}
 	if p.Hash != "" && p.Dir != PackageDirectory(p.Hash, p.Name, p.Version) {
-		return fmt.Errorf("stored package build identity mismatch")
+		// Content-addressed record (B7): the Dir prefix must be the
+		// recomputed payload+maintainer tree hash of what's on disk.
+		// Legacy-shaped records (including derived records whose Hash
+		// carries the Dir prefix) take the branch above and keep the
+		// checksum verification below as their content check.
+		if p.TreeHash == "" || p.Dir != PackageDirectory(p.TreeHash, p.Name, p.Version) {
+			return fmt.Errorf("stored package build identity mismatch")
+		}
+		recomputed, treeErr := TreeHashFromDir(root)
+		if treeErr != nil {
+			return treeErr
+		}
+		if recomputed != p.TreeHash {
+			return fmt.Errorf("stored package build identity mismatch")
+		}
 	}
 	if !SameStrings(manifest.Dependencies, p.Dependencies) || !SameStrings(manifest.Entrypoints, p.Entrypoints) || !SameStrings(manifest.MaintainerScripts, p.MaintainerScripts) {
 		return fmt.Errorf("stored package metadata does not match database")

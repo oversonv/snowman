@@ -29,7 +29,9 @@ func TestRollbackSkipsCorruptGenerationAndRestoresHealthyOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := profilefiles.NewGeneration(nil, map[string]string{}, nil, "default.toml")
+	// B9: generation IDs are content digests, so first and current must
+	// carry distinct content to produce two separate manifest files.
+	current, err := profilefiles.NewGeneration([]string{"pkg#1.0.0"}, map[string]string{}, map[string]string{"pkg": "1.0.0"}, "default.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

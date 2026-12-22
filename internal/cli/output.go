@@ -17,6 +17,7 @@ import (
 	"github.com/oversonv/snowman/internal/config"
 	"github.com/oversonv/snowman/internal/console"
 	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/profilefiles"
 )
 
 const resetColor = "\033[0m"
@@ -839,7 +840,9 @@ func renderProfileGenerations(paths AppPaths, name string) error {
 	}
 	// Canonical field lines per generation (channel-list style):
 	// heading-color label+colon, single space, bright value, column
-	// zero, no padding. The 1-based index stays the selector number.
+	// zero, no padding. The displayed number is the effective sequence
+	// (B9), identical to the selector number ResolveGenerationSelector
+	// accepts; legacy generations display their derived virtual seq.
 	colored := uvColorsEnabled()
 	field := func(label, value string) {
 		fmt.Printf("%s %s\n", styleUsage(label+":", colorUsageHeading, colored), styleUsage(value, colorUsageBright, colored))
@@ -853,7 +856,7 @@ func renderProfileGenerations(paths AppPaths, name string) error {
 		if len(generation.Enabled) == 1 {
 			rootLabel = "root"
 		}
-		field("Generation", fmt.Sprintf("%d", index+1))
+		field("Generation", fmt.Sprintf("%d", profilefiles.EffectiveSeq(generation, int64(index+1))))
 		field("ID", generation.ID+marker)
 		field("Created", generation.CreatedAt.UTC().Format("2006-01-02 15:04:05 MST"))
 		field("Roots", fmt.Sprintf("%d %s", len(generation.Enabled), rootLabel))

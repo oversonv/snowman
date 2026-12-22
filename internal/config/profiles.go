@@ -108,11 +108,13 @@ const (
 	GenerationSelectorPrevious
 )
 
-// ResolveGenerationSelector resolves a selector against the chronological
-// generation list. An empty selector follows emptyMode; a canonical positive
-// number is a 1-based chronological index (non-canonical forms such as "0",
+// ResolveGenerationSelector resolves a selector against the sequence-
+// ordered generation list (B9; List returns generations sorted by
+// effective Seq). An empty selector follows emptyMode; a canonical positive
+// number is an effective sequence number (non-canonical forms such as "0",
 // "01" or "+1" fall through to exact-ID matching); anything else must be an
-// exact generation ID.
+// exact generation ID. Hand-built Seq==0 slices fall back to 1-based
+// position, matching the pre-B9 index semantics.
 func ResolveGenerationSelector(generations []domain.ProfileGeneration, current, selector string, emptyMode GenerationSelectorEmptyMode) (domain.ProfileGeneration, error) {
 	if selector == "" {
 		switch emptyMode {
@@ -139,10 +141,12 @@ func ResolveGenerationSelector(generations []domain.ProfileGeneration, current, 
 		return domain.ProfileGeneration{}, apperrors.New("invalid_database", "current profile generation is missing")
 	}
 	if number, err := strconv.Atoi(selector); err == nil && number > 0 && strconv.Itoa(number) == selector {
-		if number > len(generations) {
-			return domain.ProfileGeneration{}, apperrors.New("generation_not_found", selector)
+		for i, generation := range generations {
+			if profilefiles.EffectiveSeq(generation, int64(i+1)) == int64(number) {
+				return generation, nil
+			}
 		}
-		return generations[number-1], nil
+		return domain.ProfileGeneration{}, apperrors.New("generation_not_found", selector)
 	}
 	for _, generation := range generations {
 		if generation.ID == selector {

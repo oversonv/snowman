@@ -1,7 +1,6 @@
 package profilefiles
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,11 +20,10 @@ func NewGenerationWithSnapshot(enabled []string, closure, frozen map[string]stri
 	}
 	if len(channels) > 0 {
 		generation.Channels = append([]domain.ChannelSnapshot(nil), channels...)
-		digest, err := Digest(generation)
+		generation, err = resealContentDigest(generation)
 		if err != nil {
 			return domain.ProfileGeneration{}, err
 		}
-		generation.Digest = digest
 	}
 	return generation, nil
 }
@@ -41,10 +39,19 @@ func WithFrozenGlobal(generation domain.ProfileGeneration, frozenGlobal map[stri
 		snapshot[name] = version
 	}
 	generation.FrozenGlobal = &snapshot
-	digest, err := Digest(generation)
+	return resealContentDigest(generation)
+}
+
+// resealContentDigest recomputes the content digest (B9) and stamps it
+// as both ID and Digest: generation identity is content-derived, so
+// identical contents reseal to the identical ID (A→B→A chains repeat
+// IDs; Seq, assigned separately at seal time, carries ordering).
+func resealContentDigest(generation domain.ProfileGeneration) (domain.ProfileGeneration, error) {
+	digest, err := ContentDigest(generation)
 	if err != nil {
 		return domain.ProfileGeneration{}, err
 	}
+	generation.ID = digest
 	generation.Digest = digest
 	return generation, nil
 }
@@ -72,19 +79,13 @@ func NewGeneration(enabled []string, closure, frozen map[string]string, profile 
 	}
 	generation := domain.ProfileGeneration{
 		SchemaVersion: SchemaVersion,
-		ID:            fmt.Sprintf("%x", now.UnixNano()),
 		Profile:       profile,
 		CreatedAt:     now,
 		Enabled:       append([]string{}, enabled...),
 		Closure:       closureCopy,
 		Frozen:        frozenCopy,
 	}
-	digest, err := Digest(generation)
-	if err != nil {
-		return domain.ProfileGeneration{}, err
-	}
-	generation.Digest = digest
-	return generation, nil
+	return resealContentDigest(generation)
 }
 
 // LauncherPath returns the path of a profile launcher script inside

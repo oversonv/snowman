@@ -777,12 +777,23 @@ func downloadPendingPackages(plan *PackagePlan) error {
 	return nil
 }
 
+// artifactDir derives the store Dir for an artifact (B7): content-
+// addressed by TreeHash when inspect computed one, falling back to the
+// legacy source-hash addressing for hand-built artifacts.
+func artifactDir(artifact domain.PackageArtifact) string {
+	hash := artifact.TreeHash
+	if hash == "" {
+		hash = artifact.Hash
+	}
+	return store.PackageDirectory(hash, artifact.Manifest.Name, artifact.Manifest.Version)
+}
+
 func installedPackageFromArtifact(artifact domain.PackageArtifact) domain.InstalledPackage {
 	return domain.InstalledPackage{
 		Name: artifact.Manifest.Name, Version: artifact.Manifest.Version,
-		Hash: artifact.Hash, ManifestHash: artifact.ManifestHash,
+		Hash: artifact.Hash, TreeHash: artifact.TreeHash, ManifestHash: artifact.ManifestHash,
 		ChecksumsHash: artifact.ChecksumsHash,
-		Dir:           store.PackageDirectory(artifact.Hash, artifact.Manifest.Name, artifact.Manifest.Version),
+		Dir:           artifactDir(artifact),
 		Source:        artifact.Source, Dependencies: append([]string{}, artifact.Manifest.Dependencies...),
 		Files: append([]string{}, artifact.Files...), Entrypoints: append([]string{}, artifact.Manifest.Entrypoints...),
 		MaintainerScripts: append([]string{}, artifact.Manifest.MaintainerScripts...),
@@ -1236,7 +1247,7 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 	moves := []transaction.Move{}
 	for idx, key := range keys {
 		a := plan.Artifacts[key]
-		dir := store.PackageDirectory(a.Hash, a.Manifest.Name, a.Manifest.Version)
+		dir := artifactDir(a)
 		final := filepath.Join(paths.Store, dir)
 		needsExtract := plan.Replace[key]
 		if _, statErr := os.Lstat(final); statErr == nil {
@@ -1441,6 +1452,14 @@ func commitPackagePlan(paths platform.AppPaths, db domain.Database, plan *Packag
 		if generationErr != nil {
 			return generationErr
 		}
+		// B9: Seq is the per-profile ordering identity (IDs repeat for
+		// identical content). Assigned under the Bootstrap exclusive
+		// lock; excluded from the content digest.
+		seq, seqErr := profilefiles.NextSeq(paths.Profiles, newSettings.ProfileName)
+		if seqErr != nil {
+			return seqErr
+		}
+		generation.Seq = seq
 		newSettings.GenerationID = generation.ID
 		if newActive.ProfilePath == newSettings.ProfilePath {
 			newActive.GenerationID = generation.ID
