@@ -173,13 +173,6 @@ func formatSummaryLine(verb string, count int, duration time.Duration) string {
 	return fmt.Sprintf("%s %s in %s", verb, label, spent)
 }
 
-// statusCodeStyle maps an HTTP/channel status code onto the canonical
-// B/W ladder (never green/red): 2xx bright white (97), 3xx gray (37),
-// everything else dim (2) — the same dim as the `error:` prefix.
-func statusCodeStyle(code string, status int) string {
-	return statusCodeStyleColored(code, status, uvColorsEnabled())
-}
-
 func statusCodeStyleColored(code string, status int, colored bool) string {
 	color := colorErrorPrefix
 	switch {
