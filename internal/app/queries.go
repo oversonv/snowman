@@ -25,12 +25,6 @@ func PackagesForLoadedProfile(db domain.Database, profile string) map[string]dom
 	return store.PackagesForProfile(db, profile)
 }
 
-// InstalledPackageLines lists installed packages for a profile as
-// display lines from an already-loaded database snapshot.
-func InstalledPackageLines(db domain.Database, profile string) []string {
-	return store.ListInstalled(db, profile)
-}
-
 // AllInstalledPackages returns every physically installed package in
 // the store (store-wide inventory behind `env list`).
 func AllInstalledPackages(db domain.Database) []domain.InstalledPackage {
