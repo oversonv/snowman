@@ -2,7 +2,7 @@
 
 ## Runtime and package flow
 
-Snowman supports one repository/package format: **SPKG/2**. A repository exposes a signed `index.json` plus `.spkg` archives. The repository client verifies the detached index signature with `gpgv`; downloaded archives are checked against the index SHA-256 and converted to the internal ZIP representation. The Store validates the manifest, payload paths, checksums and file modes before committing an immutable artifact. SPKG payload paths are already relative to the package build/install prefix; Snowman preserves them as supplied and does not rewrite `/usr`, Termux `files/usr`, or other build-time prefixes.
+Snowman supports one repository/package format: **SPKG/2**. A repository exposes a signed `index.json` plus `.spkg` archives. The repository client verifies the detached index signature in-process with `github.com/ProtonMail/go-crypto/openpgp`; downloaded archives are checked against the index SHA-256 and decompressed in-process with `github.com/klauspost/compress/zstd` into the internal ZIP representation (no external `gpgv` or `zstd` binaries required). The Store validates the manifest, payload paths, checksums and file modes before committing an immutable artifact. SPKG payload paths are already relative to the package build/install prefix; Snowman preserves them as supplied and does not rewrite `/usr`, Termux `files/usr`, or other build-time prefixes.
 
 The executable entry point is `cmd/snowman/main.go`. It delegates to the root facade package (`snowman.go`, `RunCLI` and public type aliases), which delegates to `internal/cli`. Application operations live in `internal/app`.
 
@@ -92,7 +92,7 @@ cmd/snowman -> snowman facade -> internal/cli
 internal/cli -> internal/app -> internal/config / internal/repository/spkg / internal/archive/spkg / internal/store / internal/transaction / ...
 internal/config -> internal/store / internal/transaction / internal/profilefiles / internal/settingsformat / ...
 internal/repository/spkg -> internal/domain / internal/errors / internal/platform / internal/version
-internal/archive/spkg -> standard library + external zstd process
+internal/archive/spkg -> standard library + github.com/klauspost/compress/zstd
 internal/transaction -> internal/domain / internal/errors / internal/platform
 ```
 

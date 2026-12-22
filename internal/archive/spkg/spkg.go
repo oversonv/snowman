@@ -1,10 +1,10 @@
 // Package spkg converts SPKG/2 archives (zstd-compressed tar) into the
-// internal ZIP staging layout consumed by the Store. Decompression is
-// streamed through the external zstd binary (zero-dependency policy):
-// the compressed input, the decompressed tar, and every entry are
-// streamed, never buffered whole. Maintainer scripts are converted as
-// plain members only -- they are extracted/recorded by callers and
-// NEVER executed here (INT-01).
+// internal ZIP staging layout consumed by the Store. Decompression uses
+// the pure-Go github.com/klauspost/compress/zstd decoder (no external
+// zstd binary required): the compressed input, decompressed tar, and
+// every entry are streamed, never buffered whole. Maintainer scripts are
+// converted as plain members only -- they are extracted/recorded by
+// callers and NEVER executed here (INT-01).
 package spkg
 
 import (
@@ -15,9 +15,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"strings"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // MaxDecompressedSize caps the total decompressed tar size (512 MiB).
@@ -54,7 +55,7 @@ func (c *countingLimitedReader) Read(p []byte) (int, error) {
 }
 
 // ToZipToWriter streams src (a .spkg: zstd-compressed tar) through the
-// external zstd binary and writes the internal zip layout to dst. The
+// pure-Go zstd decoder and writes the internal zip layout to dst. The
 // root format-version member (content "SPKG/2") is validated and
 // stripped. On error dst may hold a partial zip and must be discarded
 // by the caller.
@@ -62,36 +63,26 @@ func ToZipToWriter(ctx context.Context, src io.Reader, dst io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	tool, err := exec.LookPath("zstd")
-	if err != nil {
-		return fmt.Errorf("zstd is required to read .spkg archives: %w", err)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	cmd := exec.CommandContext(ctx, tool, "-d", "-c", "--")
-	stdin, err := cmd.StdinPipe()
+	dec, err := zstd.NewReader(src)
 	if err != nil {
 		return fmt.Errorf("snowpkg decompression failed: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("snowpkg decompression failed: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("snowpkg decompression failed: %w", err)
-	}
-	copyDone := make(chan error, 1)
-	go func() {
-		_, copyErrVal := io.Copy(stdin, src)
-		_ = stdin.Close()
-		copyDone <- copyErrVal
-	}()
+	defer dec.Close()
 
-	limited := &countingLimitedReader{r: stdout, limit: MaxDecompressedSize}
+	limited := &countingLimitedReader{r: dec, limit: MaxDecompressedSize}
 	tr := tar.NewReader(limited)
 	zw := zip.NewWriter(dst)
 	seenFormatVersion := false
 	var convErr error
 loop:
 	for {
+		if err := ctx.Err(); err != nil {
+			convErr = err
+			break
+		}
 		header, herr := tr.Next()
 		if herr == io.EOF {
 			break
@@ -170,21 +161,8 @@ loop:
 	if convErr == nil && !seenFormatVersion {
 		convErr = fmt.Errorf("snowpkg archive is missing the format-version member")
 	}
-	// Drain stdout so zstd can exit; a still-running producer after a
-	// conversion error is killed via context cancellation of any
-	// remaining copy by waiting for cmd with stdin closed.
-	if convErr != nil {
-		_ = stdin.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-	}
-	<-copyDone
-	waitErr := cmd.Wait()
 	if convErr == nil {
-		if waitErr != nil {
-			convErr = fmt.Errorf("snowpkg decompression failed: %w", waitErr)
-		} else if err := zw.Close(); err != nil {
+		if err := zw.Close(); err != nil {
 			convErr = err
 		}
 	}

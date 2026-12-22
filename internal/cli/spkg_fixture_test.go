@@ -25,9 +25,6 @@ func signSPKGTestIndex(t *testing.T, index []byte) []byte {
 	if err != nil {
 		t.Skip("gpg is unavailable; signed SPKG integration fixtures skipped")
 	}
-	if _, err := exec.LookPath("gpgv"); err != nil {
-		t.Skip("gpgv is unavailable; signed SPKG integration fixtures skipped")
-	}
 	spkgFixtureKeyOnce.Do(func() {
 		spkgFixtureGPG = gpg
 		home, err := os.MkdirTemp("", "snowman-spkg-cli-test-key-")

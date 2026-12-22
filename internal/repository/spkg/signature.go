@@ -1,14 +1,14 @@
 package spkg
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/oversonv/snowman/internal/domain"
 )
 
@@ -85,9 +85,33 @@ func collectTrustedKeyrings(patterns []string) ([]string, error) {
 	return keyrings, nil
 }
 
+func loadOpenPGPKeyring(paths []string) (openpgp.EntityList, error) {
+	var keyring openpgp.EntityList
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("repository keyring %q is unavailable: %w", p, err)
+		}
+		var entities openpgp.EntityList
+		if bytes.Contains(raw, []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----")) {
+			entities, err = openpgp.ReadArmoredKeyRing(bytes.NewReader(raw))
+		} else {
+			entities, err = openpgp.ReadKeyRing(bytes.NewReader(raw))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid repository keyring %q: %w", p, err)
+		}
+		keyring = append(keyring, entities...)
+	}
+	return keyring, nil
+}
+
 func VerifyIndexSignature(parent context.Context, release, signature []byte, channel domain.Channel) error {
 	if parent == nil {
 		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		return err
 	}
 	if len(release) == 0 || len(signature) == 0 {
 		return fmt.Errorf("index metadata or detached signature is empty")
@@ -99,110 +123,24 @@ func VerifyIndexSignature(parent context.Context, release, signature []byte, cha
 	if len(keyrings) == 0 {
 		return fmt.Errorf("no keyring is configured for this repository; use channel install --keyring PATH or set SNOWMAN_KEYRING_<CHANNEL>")
 	}
-	tempDir, err := os.MkdirTemp("", "snowman-spkg-verify-")
+	entityList, err := loadOpenPGPKeyring(keyrings)
 	if err != nil {
-		return fmt.Errorf("cannot create signature verification workspace: %w", err)
-	}
-	defer os.RemoveAll(tempDir)
-	releasePath := filepath.Join(tempDir, "index.json")
-	signaturePath := filepath.Join(tempDir, "index.json.sig")
-	if err := os.WriteFile(releasePath, release, 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(signaturePath, signature, 0o600); err != nil {
-		return err
+	if len(entityList) == 0 {
+		return fmt.Errorf("repository keyring contains no usable OpenPGP keys")
 	}
-	output, err := runGPGVVerify(parent, tempDir, keyrings, []string{signaturePath, releasePath})
+	var signer *openpgp.Entity
+	if bytes.Contains(signature, []byte("-----BEGIN PGP SIGNATURE-----")) {
+		signer, err = openpgp.CheckArmoredDetachedSignature(entityList, bytes.NewReader(release), bytes.NewReader(signature), nil)
+	} else {
+		signer, err = openpgp.CheckDetachedSignature(entityList, bytes.NewReader(release), bytes.NewReader(signature), nil)
+	}
 	if err != nil {
-		message := strings.TrimSpace(string(output))
-		if message == "" {
-			message = err.Error()
-		}
-		return fmt.Errorf("SPKG index signature verification failed: %s", message)
+		return fmt.Errorf("SPKG index signature verification failed: %w", err)
 	}
-	if !gpgvHasValidSignature(output) {
-		return fmt.Errorf("SPKG index signature verification failed: gpgv reported no valid signature (missing VALIDSIG)")
+	if signer == nil {
+		return fmt.Errorf("SPKG index signature verification failed: no matching signer")
 	}
 	return nil
-}
-
-func resolveGPGV() (string, error) {
-	candidates := []string{}
-	if prefix := os.Getenv("PREFIX"); strings.TrimSpace(prefix) != "" {
-		candidates = append(candidates, filepath.Join(prefix, "bin", "gpgv"))
-	}
-	candidates = append(candidates, "/usr/bin/gpgv", "/bin/gpgv")
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate, nil
-		}
-	}
-	return exec.LookPath("gpgv")
-}
-
-// runGPGVVerify runs gpgv in an isolated, empty homedir inside tempDir with
-// GNUPGHOME pinned to it, so user-level ~/.gnupg state (keys, config) and
-// the inherited GNUPGHOME cannot influence verification. Keyrings are
-// passed explicitly (--keyring); callers must not call this with an empty
-// keyring list (gpgv would fall back to its default homedir keyring).
-// Note: gpgv has no --batch/--no-options/--trust-model options (those are
-// gpg(1) options; gpgv rejects them), and it does not read options files
-// from the homedir, but homedir isolation is kept as defense in depth and
-// to pin GNUPGHOME regardless of inherited environment.
-func runGPGVVerify(parent context.Context, tempDir string, keyrings, operands []string) ([]byte, error) {
-	gpgv, err := resolveGPGV()
-	if err != nil {
-		return nil, fmt.Errorf("gpgv is required to verify signed SPKG channel metadata")
-	}
-	gnupgHome := filepath.Join(tempDir, "gnupg-home")
-	if err := os.Mkdir(gnupgHome, 0o700); err != nil {
-		return nil, fmt.Errorf("cannot create signature verification workspace: %w", err)
-	}
-	args := []string{"--status-fd=1", "--homedir", gnupgHome}
-	for _, keyring := range keyrings {
-		args = append(args, "--keyring", keyring)
-	}
-	args = append(args, operands...)
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, gpgv, args...)
-	cmd.Env = gpgvEnv(gnupgHome)
-	return cmd.CombinedOutput()
-}
-
-// gpgvEnv returns the inherited environment with GNUPGHOME pinned to the
-// isolated homedir and dynamic-linker preload hooks removed. Other
-// variables (PATH, LD_LIBRARY_PATH, LANG, ...) are preserved: gpgv may
-// legitimately need them to run, and they do not select trust anchors.
-func gpgvEnv(gnupgHome string) []string {
-	env := []string{"GNUPGHOME=" + gnupgHome}
-	for _, kv := range os.Environ() {
-		key, _, _ := strings.Cut(kv, "=")
-		switch key {
-		case "GNUPGHOME", "LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_FORCE_FLAT_NAMESPACE":
-			continue
-		}
-		env = append(env, kv)
-	}
-	return env
-}
-
-// gpgvHasValidSignature reports whether the --status-fd stream contained a
-// VALIDSIG line and no EXPKEYSIG/REVKEYSIG status. SEC-04: exit code alone
-// is not accepted. Fingerprint allowlisting per channel would need a
-// settings-schema decision and is intentionally not done here; any key in
-// the channel-configured keyring(s) remains trusted, for this channel.
-func gpgvHasValidSignature(output []byte) bool {
-	valid := false
-	for _, line := range strings.Split(string(output), "\n") {
-		switch {
-		case strings.Contains(line, "[GNUPG:] EXPKEYSIG "), strings.Contains(line, "[GNUPG:] REVKEYSIG "):
-			return false
-		case strings.HasPrefix(strings.TrimSpace(line), "[GNUPG:] VALIDSIG "):
-			if fields := strings.Fields(line); len(fields) >= 3 {
-				valid = true
-			}
-		}
-	}
-	return valid
 }
