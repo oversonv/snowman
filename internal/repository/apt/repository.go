@@ -772,12 +772,12 @@ func parseProvidesToken(token string) (name, providedVersion string) {
 		providedVersion = strings.TrimSpace(rest)
 		providedVersion = strings.TrimSpace(strings.TrimPrefix(providedVersion, "="))
 		providedVersion = strings.TrimSpace(strings.TrimPrefix(providedVersion, "="))
-		return version.NormalizePackageName(name), providedVersion
+		return version.NormalizeDebianPackageName(name), providedVersion
 	}
 	if idx := strings.IndexAny(token, " \t"); idx >= 0 {
 		token = token[:idx]
 	}
-	return version.NormalizePackageName(token), ""
+	return version.NormalizeDebianPackageName(token), ""
 }
 
 // providedVersionFor returns the version entry declares for virtualKey in
@@ -1317,7 +1317,7 @@ func FindRepositoryVersionCached(ctx context.Context, settings domain.Settings, 
 			continue
 		}
 		sawValidIndex = true
-		versions := index.Packages[version.NormalizePackageName(requestedName)]
+		versions := index.Packages[version.NormalizeDebianPackageName(requestedName)]
 		if len(versions) > 0 {
 			sawPackage = true
 		}
@@ -1373,7 +1373,7 @@ func SelectRepositoryVersionCached(ctx context.Context, settings domain.Settings
 			continue
 		}
 		sawValidIndex = true
-		key := version.NormalizePackageName(name)
+		key := version.NormalizeDebianPackageName(name)
 		versions := index.Packages[key]
 		virtual := len(versions) == 0
 		type versionedEntry struct {

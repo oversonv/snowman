@@ -29,7 +29,7 @@ import (
 const (
 	maxAPTIndexCompressed   = int64(128 << 20)
 	maxAPTIndexDecompressed = int64(128 << 20)
-	maxAPTReleaseAge        = 7 * 24 * time.Hour
+	maxAPTReleaseAge        = 180 * 24 * time.Hour
 )
 
 // Release holds parsed APT Release metadata.
@@ -304,7 +304,7 @@ func mergeAPTEntries(result *domain.RepositoryIndex, entries []domain.Repository
 		if item.Architecture != "all" && item.Architecture != channelArch {
 			continue
 		}
-		key := version.NormalizePackageName(item.Package)
+		key := version.NormalizeDebianPackageName(item.Package)
 		if result.Packages[key] == nil {
 			result.Packages[key] = map[string]domain.RepositoryVersion{}
 		}
@@ -862,7 +862,7 @@ func ParseAPTRelease(raw string) (Release, error) {
 				return fmt.Errorf("invalid %s entry", field)
 			}
 			size, parseErr := strconv.ParseInt(parts[1], 10, 64)
-			if parseErr != nil || size <= 0 || len(parts[0]) != hexLen || !ValidRelativePath(parts[2]) {
+			if parseErr != nil || size < 0 || len(parts[0]) != hexLen || !ValidRelativePath(parts[2]) {
 				return fmt.Errorf("invalid %s entry", field)
 			}
 			if _, decodeErr := hex.DecodeString(parts[0]); decodeErr != nil {
