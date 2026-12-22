@@ -505,13 +505,6 @@ func EnsureProfileClosureLight(paths platform.AppPaths, db *domain.Database, set
 	return ensureProfileClosure(paths, db, settings, closureCheckOptions{})
 }
 
-// EnsureProfileClosureWithMissingArtifactsWithCache verifies the profile
-// closure allowing missing artifacts when allowMissing is set, sharing one
-// invocation-wide verification cache. A nil cache disables caching.
-func EnsureProfileClosureWithMissingArtifactsWithCache(paths platform.AppPaths, db *domain.Database, settings domain.Settings, allowMissing bool, verified map[string]error) error {
-	return ensureProfileClosure(paths, db, settings, closureCheckOptions{allowMissing: allowMissing, verifyContent: true, verified: verified})
-}
-
 // EnsureProfileClosureStaged is EnsureProfileClosure for the staged
 // case (PROFILE-P1): the profile file's enabled list validly differs
 // from the installed closure (manual additions not yet installed

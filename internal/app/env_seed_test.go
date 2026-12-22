@@ -11,7 +11,7 @@ import (
 
 // verifiedCacheKey replicates store.verifiedPackageKey's wire format so
 // a test can pre-seed the invocation-wide verification cache the way
-// EnsureProfileClosureWithMissingArtifactsWithCache would after hashing
+// EnsureProfileClosureStaged / EnsureProfileClosureForMutation would after hashing
 // a valid artifact. If the store key format changes, the seeded-hit
 // cases below fail loudly instead of silently verifying on disk.
 func verifiedCacheKey(p domain.InstalledPackage) string {
