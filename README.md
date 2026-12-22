@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Snowman-2.0.0-7c3aed?style=for-the-badge" alt="Snowman 2.0.0">
+  <img src="https://img.shields.io/badge/Snowman-2.1.0-7c3aed?style=for-the-badge" alt="Snowman 2.1.0">
   <img src="https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.20 or newer">
   <a href="https://github.com/oversonv/snowman/actions/workflows/ci.yml"><img src="https://github.com/oversonv/snowman/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="#english">🇺🇸 English</a> · <a href="#русский">🇷🇺 Русский</a> ·
-  <a href="https://github.com/oversonv/snowman/releases/tag/v2.0.0">Release v2.0.0</a>
+  <a href="https://github.com/oversonv/snowman/releases/tag/v2.1.0">Release v2.1.0</a>
 </p>
 
 ---
@@ -23,7 +23,7 @@
 
 ### Install
 
-The `v2.0.0` release provides:
+The `v2.1.0` release provides:
 
 | Binary | Platform |
 |---|---|
@@ -35,7 +35,7 @@ The `v2.0.0` release provides:
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-Requires `curl` or `wget`, `gpgv`, and `zstd`. On Termux: `pkg install gpgv zstd`. The installer verifies the binary download against the release `SHA256SUMS`; Snowman verifies the signed SPKG index and each package hash.
+The installer requires `curl` or `wget` and verifies the binary download against the release `SHA256SUMS`. Snowman verifies the signed SPKG index and decompresses `.spkg` archives in-process (pure Go — no external `gpgv` or `zstd` binaries needed).
 
 ### Quick start
 
@@ -130,7 +130,7 @@ snowman profiles rollback work 2
 
 ### Formats & security
 
-- **`.spkg` only** — SPKG/2 (zstd-compressed tar containing `format-version`, `package.toml`, `checksums.sha256`, `payload/`, and optional `maintainer/`). Snowman verifies the detached signature of `index.json` with `gpgv`, checks the downloaded package SHA-256, and converts SPKG into its internal Store artifact. Format and repacker: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- **`.spkg` only** — SPKG/2 (zstd-compressed tar containing `format-version`, `package.toml`, `checksums.sha256`, `payload/`, and optional `maintainer/`). Snowman verifies the detached signature of `index.json` via `ProtonMail/go-crypto/openpgp`, checks the downloaded package SHA-256, decompresses with `klauspost/compress/zstd`, and converts SPKG into its internal Store artifact. Format and repacker: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
 - **DEB/APT ingestion is not supported.** Snowman does not parse `.deb`, read APT `Release`/`Packages` indexes, or invoke `dpkg`. Repositories must publish SPKG/2 packages and a signed `index.json`; legacy APT channels in existing settings must be replaced with SPKG channels.
 - Maintainer scripts are recorded and **never executed** (declarative installs). Packages that depend on script side effects (users, alternatives, caches) may be incomplete. Conffiles and full Multi-Arch are not supported.
 - Packages run as your user. The Store is not a sandbox.
@@ -152,7 +152,7 @@ snowman profiles rollback work 2
 
 ### Установка
 
-В релизе `v2.0.0` доступны бинарники:
+В релизе `v2.1.0` доступны бинарники:
 
 | Бинарник | Платформа |
 |---|---|
@@ -164,7 +164,7 @@ snowman profiles rollback work 2
 curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | sh
 ```
 
-Нужны `curl` или `wget`, `gpgv` и `zstd`. В Termux: `pkg install gpgv zstd`. Установщик сверяет бинарник с `SHA256SUMS` релиза; Snowman проверяет подпись SPKG-индекса и хеш каждого пакета.
+Для установщика нужен `curl` или `wget`; он сверяет бинарник с `SHA256SUMS` релиза. Snowman проверяет подпись SPKG-индекса и распаковывает `.spkg` внутри себя (pure Go — системные `gpgv` и `zstd` не нужны).
 
 ### Быстрый старт
 
@@ -259,7 +259,7 @@ snowman profiles rollback work 2
 
 ### Форматы и безопасность
 
-- **Только `.spkg`** — SPKG/2 (tar с zstd: `format-version`, `package.toml`, `checksums.sha256`, `payload/` и необязательный `maintainer/`). Snowman проверяет отделённую подпись `index.json` через `gpgv`, SHA-256 загруженного пакета и преобразует SPKG во внутренний артефакт Store. Формат и репакер: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
+- **Только `.spkg`** — SPKG/2 (tar с zstd: `format-version`, `package.toml`, `checksums.sha256`, `payload/` и необязательный `maintainer/`). Snowman проверяет отделённую подпись `index.json` через `ProtonMail/go-crypto/openpgp`, SHA-256 загруженного пакета, распаковывает через `klauspost/compress/zstd` и преобразует SPKG во внутренний артефакт Store. Формат и репакер: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
 - **Импорт DEB/APT не поддерживается.** Snowman не разбирает `.deb`, не читает APT `Release`/`Packages` и не вызывает `dpkg`. Репозитории должны публиковать SPKG/2 и подписанный `index.json`; старые APT-каналы в настройках необходимо заменить SPKG-каналами.
 - Maintainer-скрипты записываются и **никогда не исполняются** (декларативная установка). Пакеты, зависящие от побочных эффектов скриптов (пользователи, alternatives, кэши), могут работать не полностью. Нет поддержки conffiles и полной Multi-Arch.
 - Пакеты запускаются с правами пользователя. Store — не песочница.
