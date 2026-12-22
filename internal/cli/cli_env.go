@@ -380,12 +380,15 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			return reportError(cliCtx, appError("io_error", statErr.Error()))
 		}
 		var fileEnabled []string
+		var profileParseErr error
 		var generations []domain.ProfileGeneration
 		var currentID string
 		if profileExists {
 			if raw, readErr := os.ReadFile(profilePath); readErr == nil {
 				if parsed, parseErr := settingsformat.ParseProfileTOML(string(raw)); parseErr == nil {
 					fileEnabled = parsed
+				} else {
+					profileParseErr = parseErr
 				}
 			}
 			var genErr error
@@ -403,7 +406,13 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 				hasCurrentGen = true
 			}
 		}
-		if !stringSlicesEqualUnordered(fileEnabled, currentGen.Enabled) {
+		if profileParseErr != nil {
+			// A syntactically broken declaration is not a staged edit:
+			// name the parse failure and its remedy instead of the
+			// misleading "enabled differs" diff (whose advice —
+			// profiles update — would itself refuse on the syntax).
+			renderWarningTree(os.Stderr, "Profile file cannot be parsed", profilePath+": "+profileParseErr.Error(), fmt.Sprintf("fix profiles/%s, then run 'snowman profiles update'", filename), terminalColorsEnabled(os.Stderr))
+		} else if !stringSlicesEqualUnordered(fileEnabled, currentGen.Enabled) {
 			renderWarningTree(os.Stderr, "Profile file has unapplied changes", "profile enabled entries differ from current generation", "run 'snowman profiles update'", terminalColorsEnabled(os.Stderr))
 		}
 		enabledRoots := map[string]bool{}

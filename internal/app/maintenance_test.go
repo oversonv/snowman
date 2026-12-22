@@ -108,6 +108,54 @@ func writeDoctorFixture(t *testing.T, paths platform.AppPaths, name string) doma
 	}
 }
 
+func TestCollectDoctorReportFlagsBrokenDeclaration(t *testing.T) {
+	setup := func(t *testing.T, declaration []byte) (platform.AppPaths, domain.Database, domain.Settings) {
+		t.Helper()
+		paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+		if err := os.MkdirAll(paths.Profiles, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		profilePath := filepath.Join(paths.Profiles, "default.toml")
+		if declaration != nil {
+			if err := os.WriteFile(profilePath, declaration, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		settings := domain.Settings{ProfileName: "default.toml", ProfilePath: profilePath, Enabled: []string{}}
+		return paths, store.EmptyDatabase(), settings
+	}
+	declarationItem := func(report DoctorReport) *DoctorCheckItem {
+		for i := range report.Items {
+			if report.Items[i].Label == "active profile declaration" {
+				return &report.Items[i]
+			}
+		}
+		return nil
+	}
+
+	paths, db, settings := setup(t, []byte("bareword\n"))
+	report := CollectDoctorReport(paths, db, settings)
+	item := declarationItem(report)
+	if item == nil || item.Status != DoctorFail {
+		t.Fatalf("doctor items = %+v, want declaration DoctorFail", report.Items)
+	}
+	if !strings.Contains(item.Detail, "default.toml") || report.Failures < 1 {
+		t.Fatalf("declaration item = %+v failures=%d, want parse detail and Failures>=1", item, report.Failures)
+	}
+
+	// Parseable declaration: no declaration item (output unchanged);
+	// missing file with ProfileMissing keeps only the warn path.
+	paths, db, settings = setup(t, []byte("[profile]\nenabled = []\n"))
+	if item := declarationItem(CollectDoctorReport(paths, db, settings)); item != nil {
+		t.Fatalf("healthy declaration produced item %+v, want none", item)
+	}
+	settings.ProfileMissing = true
+	report = CollectDoctorReport(paths, db, settings)
+	if item := declarationItem(report); item != nil {
+		t.Fatalf("missing profile produced declaration item %+v, want existing warn path only", item)
+	}
+}
+
 // BUG-03: on a current-format install Packages is empty; packages live in
 // Artifacts + ProfileClosures. Doctor must verify the active profile's
 // packages and flag a corrupted artifact.
