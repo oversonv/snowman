@@ -254,6 +254,9 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			break
 		}
 		if confirmErr := confirmProfileRemoval(execOpts); confirmErr != nil {
+			if strings.Contains(confirmErr.Error(), "non-interactive") {
+				return reportErrorWithCorrection(ctx, confirmErr, "run with -y to confirm")
+			}
 			return reportError(ctx, confirmErr)
 		}
 		if err := app.RemoveProfile(paths, arg); err != nil {

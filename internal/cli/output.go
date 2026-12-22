@@ -732,14 +732,24 @@ func isInteractiveFile(file *os.File) bool {
 }
 
 func confirmProfileRemoval(opts app.ExecutionOptions) error {
-	if opts.DryRun || opts.Yes || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
+	return confirmProfileRemovalIO(opts, os.Stdin, os.Stdout, isInteractiveFile(os.Stdin) && isInteractiveFile(os.Stdout))
+}
+
+func confirmProfileRemovalIO(opts app.ExecutionOptions, in io.Reader, out io.Writer, interactive bool) error {
+	if opts.DryRun || opts.Yes {
 		return nil
 	}
-	fmt.Printf("%s ", uvHeading("Confirm profile deletion? Y/n:"))
-	reader := bufio.NewReader(os.Stdin)
-	line, _ := reader.ReadString('\n')
+	if !interactive {
+		return appError("operation_cancelled", "confirmation required in non-interactive mode")
+	}
+	fmt.Fprintf(out, "%s ", uvHeading("Confirm profile deletion? y/N:"))
+	reader := bufio.NewReader(in)
+	line, err := reader.ReadString('\n')
+	if err != nil && err != io.EOF {
+		return appError("operation_cancelled", "aborted by user")
+	}
 	answer := strings.ToLower(strings.TrimSpace(line))
-	if answer != "" && answer != "y" && answer != "yes" {
+	if answer != "y" && answer != "yes" {
 		return appError("operation_cancelled", "aborted by user")
 	}
 	return nil
