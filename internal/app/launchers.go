@@ -57,10 +57,6 @@ func packageRuntimeLibraries(paths platform.AppPaths, packages map[string]domain
 // present at launcher/shellenv runtime.
 const termuxExecLibPathSuffix = "/lib/libtermux-exec.so"
 
-func androidSystemLibraryDir() string {
-	return androidSystemLibraryDirFor(platform.GOARCH)
-}
-
 func androidSystemLibraryDirFor(goarch string) string {
 	switch goarch {
 	case "arm64", "amd64":
