@@ -94,14 +94,6 @@ func reportWarning(message string) {
 // needs the same legacy-entry migration warning config emits.
 func ReportWarning(message string) { reportWarning(message) }
 
-func stderrColorsEnabled() bool {
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	info, err := os.Stderr.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
-
 func ProfileFilename(name string) (string, error) {
 	return profilefiles.Filename(name)
 }
