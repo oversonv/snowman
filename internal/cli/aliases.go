@@ -12,10 +12,8 @@ type (
 	ChannelStatus          = domain.ChannelStatus
 	Database               = domain.Database
 	InstalledPackage       = domain.InstalledPackage
-	PackageArtifact        = domain.PackageArtifact
 	PackageFilesReport     = domain.PackageFilesReport
 	PackageInfo            = domain.PackageInfo
-	PackageManifest        = domain.PackageManifest
 	PackageOwnerMatch      = domain.PackageOwnerMatch
 	PackageTransactionItem = domain.PackageTransactionItem
 	PackageWhyReport       = domain.PackageWhyReport
