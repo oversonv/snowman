@@ -731,15 +731,15 @@ func isInteractiveFile(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func confirmRemoveActiveProfile(name string, opts app.ExecutionOptions) error {
+func confirmProfileRemoval(opts app.ExecutionOptions) error {
 	if opts.DryRun || opts.Yes || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
 		return nil
 	}
-	fmt.Printf("%s %s%s ", uvHeading("Remove active profile"), uvBright(name), uvHeading("? [y/N]"))
+	fmt.Printf("%s ", uvHeading("Confirm profile deletion? Y/n:"))
 	reader := bufio.NewReader(os.Stdin)
 	line, _ := reader.ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))
-	if answer != "y" && answer != "yes" {
+	if answer != "" && answer != "y" && answer != "yes" {
 		return appError("operation_cancelled", "aborted by user")
 	}
 	return nil

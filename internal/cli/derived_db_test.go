@@ -90,7 +90,7 @@ func envListOutputWithStderr(t *testing.T) (int, string, string) {
 func TestFreshEnvListHasNoStoreWarning(t *testing.T) {
 	paths := sandboxPaths(t)
 	code, stdout, stderr := envListOutputWithStderr(t)
-	if code != 0 || stdout != "No packages are installed.\n" {
+	if code != 0 || stdout != "No packages in this profile.\n" {
 		t.Fatalf("fresh env list code=%d stdout=%q", code, stdout)
 	}
 	if stderr != "" {

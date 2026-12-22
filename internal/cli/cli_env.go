@@ -446,7 +446,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			break
 		}
 		if len(closureNames) == 0 {
-			fmt.Printf("%s\n", uvDim("No packages are installed."))
+			fmt.Printf("%s\n", uvDim("No packages in this profile."))
 			break
 		}
 		colored := uvColorsEnabled()

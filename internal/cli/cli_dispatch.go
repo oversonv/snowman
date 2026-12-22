@@ -253,12 +253,8 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			fmt.Println(uvDim("[dry-run] No changes were made."))
 			break
 		}
-		if !execOpts.Yes {
-			if _, _, currentProf, listErr := config.ListProfilesWithOptions(paths, true); listErr == nil && currentProf != "" && currentProf == arg {
-				if confirmErr := confirmRemoveActiveProfile(arg, execOpts); confirmErr != nil {
-					return reportError(ctx, confirmErr)
-				}
-			}
+		if confirmErr := confirmProfileRemoval(execOpts); confirmErr != nil {
+			return reportError(ctx, confirmErr)
 		}
 		if err := app.RemoveProfile(paths, arg); err != nil {
 			return reportError(ctx, err)
