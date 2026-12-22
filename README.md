@@ -135,7 +135,7 @@ snowman profiles rollback work 2
 
 - **`.deb`** — signed APT metadata verified with `gpgv`, SHA-256 checked downloads.
 - **`.spkg`** — SPKG/2 (zstd tar: `package.toml`, `checksums.sha256`, `payload/`, `maintainer/`), converted to the same internal artifact. Spec and repacker: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
-- Maintainer scripts are recorded and **never executed** (declarative installs, like `nix profile install`). Packages that depend on script side effects (users, alternatives, caches) may be incomplete. Not a full `dpkg` replacement: no conffiles, no full Multi-Arch.
+- Maintainer scripts are recorded and **never executed** (declarative installs). Packages that depend on script side effects (users, alternatives, caches) may be incomplete. Conffiles and full Multi-Arch are not supported.
 - Packages run as your user. The Store is not a sandbox.
 
 ### Links
@@ -265,7 +265,7 @@ snowman profiles rollback work 2
 
 - **`.deb`** — подписанные APT-метаданные (`gpgv`), загрузки с проверкой SHA-256.
 - **`.spkg`** — SPKG/2 (zstd tar: `package.toml`, `checksums.sha256`, `payload/`, `maintainer/`), конвертируется в тот же внутренний артефакт. Спека и переупаковщик: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
-- Maintainer-скрипты записываются и **никогда не исполняются** (декларативная установка, как `nix profile install`). Пакеты, зависящие от побочных эффектов скриптов (пользователи, alternatives, кэши), могут работать не полностью. Это не полноценная замена `dpkg`: нет conffiles и полной Multi-Arch.
+- Maintainer-скрипты записываются и **никогда не исполняются** (декларативная установка). Пакеты, зависящие от побочных эффектов скриптов (пользователи, alternatives, кэши), могут работать не полностью. Нет поддержки conffiles и полной Multi-Arch.
 - Пакеты запускаются с правами пользователя. Store — не песочница.
 
 ### Ссылки
