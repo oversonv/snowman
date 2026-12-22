@@ -710,14 +710,19 @@ func isKnownCLIGroup(group string) bool {
 
 // resolveHelpCommand maps help topics to a command definition for
 // per-command help (spec 02 §D). One token may be an env shortcut word
-// (install, list, ...); two tokens must be a grouped command such as
+// (install, list, ...) or a top-level rewrite word (doctor, clean,
+// self-update, shellenv, spkg-key) that execution rewrites to its
+// grouped equivalent; two tokens must be a grouped command such as
 // "env install". Groups and unknown topics are deliberately not
 // resolved here: they keep the existing group/global usage fallbacks.
 func resolveHelpCommand(tokens []string) (cliCommandDefinition, bool) {
 	switch len(tokens) {
 	case 1:
-		if tokens[0] == "spkg-key" {
-			return cliDefinition("system spkg-key")
+		switch tokens[0] {
+		case "doctor", "clean", "self-update", "spkg-key":
+			return cliDefinition("system " + tokens[0])
+		case "shellenv":
+			return cliDefinition("env shellenv")
 		}
 		action, isShortcut := topLevelEnvShortcuts[tokens[0]]
 		if !isShortcut {

@@ -194,7 +194,7 @@ func setupCloneEditHome(t *testing.T) AppPaths {
 	return paths
 }
 
-func TestProfilesCloneDeclarationOnlyAndErrors(t *testing.T) {
+func TestProfilesCloneSeedsCurrentGenerationAndErrors(t *testing.T) {
 	paths := setupCloneEditHome(t)
 	workPath := filepath.Join(paths.Profiles, "work.toml")
 	srcBytes := []byte("enabled = [\n  \"main#alpha#9.9.9\",\n]\n# staged comment\n")
@@ -220,9 +220,48 @@ func TestProfilesCloneDeclarationOnlyAndErrors(t *testing.T) {
 	if string(got) != string(srcBytes) {
 		t.Fatalf("cloned declaration = %q, want byte-identical %q", got, srcBytes)
 	}
+	// src (work) has a current generation (showgen2), so the clone is
+	// seeded with a fresh generation for play carrying the same
+	// snapshot under a new ID/profile.
 	gens, current, err := config.ListProfileGenerations(paths, "play")
-	if err != nil || len(gens) != 0 || current != "" {
-		t.Fatalf("cloned profile generations=%d current=%q err=%v; want none", len(gens), current, err)
+	if err != nil || len(gens) != 1 || current == "" || current == "showgen2" || current != gens[0].ID {
+		t.Fatalf("cloned profile generations=%d current=%q err=%v; want one seeded current", len(gens), current, err)
+	}
+	seeded := gens[0]
+	if seeded.Profile != "play.toml" {
+		t.Fatalf("seeded generation profile=%q, want play.toml", seeded.Profile)
+	}
+	srcGens, srcCurrent, err := config.ListProfileGenerations(paths, "work")
+	if err != nil {
+		t.Fatalf("list src generations: %v", err)
+	}
+	var srcGenFound bool
+	for _, g := range srcGens {
+		if g.ID == srcCurrent {
+			srcGenFound = true
+			if len(seeded.Enabled) != len(g.Enabled) || len(seeded.Closure) != len(g.Closure) || len(seeded.Frozen) != len(g.Frozen) {
+				t.Fatalf("seeded snapshot sizes enabled=%d closure=%d frozen=%d, want src %d/%d/%d",
+					len(seeded.Enabled), len(seeded.Closure), len(seeded.Frozen), len(g.Enabled), len(g.Closure), len(g.Frozen))
+			}
+			for k, v := range g.Closure {
+				if seeded.Closure[k] != v {
+					t.Errorf("seeded closure[%q]=%q, want %q", k, seeded.Closure[k], v)
+				}
+			}
+			for k, v := range g.Frozen {
+				if seeded.Frozen[k] != v {
+					t.Errorf("seeded frozen[%q]=%q, want %q", k, seeded.Frozen[k], v)
+				}
+			}
+			for i, e := range g.Enabled {
+				if seeded.Enabled[i] != e {
+					t.Errorf("seeded enabled[%d]=%q, want %q", i, seeded.Enabled[i], e)
+				}
+			}
+		}
+	}
+	if !srcGenFound {
+		t.Fatalf("src current generation %q not found in %v", srcCurrent, srcGens)
 	}
 	after, err := config.LoadSettings(paths)
 	if err != nil || after.ProfileName != before.ProfileName {
@@ -249,6 +288,101 @@ func TestProfilesCloneDeclarationOnlyAndErrors(t *testing.T) {
 		if code == 0 {
 			t.Errorf("%v succeeded, want failure", argv)
 		}
+	}
+}
+
+func TestProfilesCloneEnvListMatchesSrcImmediately(t *testing.T) {
+	paths := setupCloneEditHome(t)
+	// Re-seal src's current generation with qualified enabled entries
+	// and a declaration that matches them, so neither src nor clone
+	// warns about unapplied changes.
+	writeShowGenerationFixture(t, paths, "showgen2",
+		time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC),
+		[]string{"beta#2.0.0", "alpha#1.0.0"},
+		map[string]string{"beta": "beta-dir", "alpha": "alpha-dir"}, map[string]string{})
+	if err := os.WriteFile(filepath.Join(paths.Profiles, "work.toml"),
+		[]byte("[profile]\nenabled = [\n  \"beta#2.0.0\",\n  \"alpha#1.0.0\",\n]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, srcOut, srcErr := runCaptureBoth(t, []string{"--profile", "work", "env", "list"})
+	if code != 0 {
+		t.Fatalf("src env list exit=%d stderr=%q", code, srcErr)
+	}
+	if !strings.Contains(srcOut, "alpha") || !strings.Contains(srcOut, "beta") {
+		t.Fatalf("src env list output=%q, want alpha and beta", srcOut)
+	}
+	if srcErr != "" {
+		t.Fatalf("src env list stderr=%q, want empty", srcErr)
+	}
+
+	code, stdout := runCaptureStdout(t, []string{"profiles", "clone", "work", "play"})
+	if code != 0 {
+		t.Fatalf("clone exit=%d stdout=%q", code, stdout)
+	}
+	// Clone must not touch the global bin farm for a non-active profile.
+	binSnapshot := func() string {
+		if _, err := os.Stat(paths.Bin); os.IsNotExist(err) {
+			return ""
+		}
+		return hashTreeExcluding(t, paths.Bin, "")
+	}
+	binBefore := binSnapshot()
+
+	code, dstOut, dstErr := runCaptureBoth(t, []string{"--profile", "play", "env", "list"})
+	if code != 0 {
+		t.Fatalf("dst env list exit=%d stderr=%q", code, dstErr)
+	}
+	if dstOut != srcOut {
+		t.Fatalf("dst env list=%q, want src %q", dstOut, srcOut)
+	}
+	if dstErr != "" {
+		t.Fatalf("dst env list stderr=%q, want empty (no profiles-update warning)", dstErr)
+	}
+
+	// Empty src (default has an empty current generation): clone env
+	// list is empty with no spurious warning.
+	code, _ = runCaptureStdout(t, []string{"profiles", "clone", "default", "emptyclone"})
+	if code != 0 {
+		t.Fatalf("clone empty exit=%d", code)
+	}
+	code, emptyOut, emptyErr := runCaptureBoth(t, []string{"--profile", "emptyclone", "env", "list"})
+	if code != 0 || !strings.Contains(emptyOut, "No packages in this profile.") {
+		t.Fatalf("emptyclone env list exit=%d stdout=%q stderr=%q", code, emptyOut, emptyErr)
+	}
+	if emptyErr != "" {
+		t.Fatalf("emptyclone env list stderr=%q, want empty", emptyErr)
+	}
+	gens, current, err := config.ListProfileGenerations(paths, "emptyclone")
+	srcEmptyGens, srcEmptyCurrent, srcEmptyErr := config.ListProfileGenerations(paths, "default")
+	if srcEmptyErr != nil {
+		t.Fatalf("list default generations: %v", srcEmptyErr)
+	}
+	if err != nil || len(gens) != len(srcEmptyGens) || (len(gens) > 0 && (current == "" || len(gens[0].Closure) != 0)) || (len(gens) == 0 && current != "" && srcEmptyCurrent == "") {
+		t.Fatalf("emptyclone generations=%d current=%q err=%v; want mirror of default (%d gens, current %q)", len(gens), current, err, len(srcEmptyGens), srcEmptyCurrent)
+	}
+
+	// Declaration-only src (no generations): hand-made profile file.
+	if err := os.WriteFile(filepath.Join(paths.Profiles, "bare.toml"), []byte("[profile]\nenabled = []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _ = runCaptureStdout(t, []string{"profiles", "clone", "bare", "bareclone"})
+	if code != 0 {
+		t.Fatalf("clone bare exit=%d", code)
+	}
+	gens, current, err = config.ListProfileGenerations(paths, "bareclone")
+	if err != nil || len(gens) != 0 || current != "" {
+		t.Fatalf("bareclone generations=%d current=%q err=%v; want none (declaration only)", len(gens), current, err)
+	}
+	code, bareOut, bareErr := runCaptureBoth(t, []string{"--profile", "bareclone", "env", "list"})
+	if code != 0 || !strings.Contains(bareOut, "No packages in this profile.") {
+		t.Fatalf("bareclone env list exit=%d stdout=%q stderr=%q", code, bareOut, bareErr)
+	}
+	if bareErr != "" {
+		t.Fatalf("bareclone env list stderr=%q, want empty", bareErr)
+	}
+	binAfter := binSnapshot()
+	if binAfter != binBefore {
+		t.Fatalf("clone touched global bin farm:\nbefore %s\nafter  %s", binBefore, binAfter)
 	}
 }
 

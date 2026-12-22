@@ -669,11 +669,17 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			if err != nil {
 				return reportError(ctx, err)
 			}
+			// JSON emits profile names, matching the text renderer;
+			// ListProfilesWithOptions returns "*.toml" filenames.
+			names := make([]string, len(profiles))
+			for i, filename := range profiles {
+				names[i] = strings.TrimSuffix(filename, ".toml")
+			}
 			if err := renderJSONOutput(struct {
 				Profiles []string `json:"profiles"`
 				Current  string   `json:"current"`
 				Default  string   `json:"default"`
-			}{Profiles: profiles, Current: currentProf, Default: defaultProf}); err != nil {
+			}{Profiles: names, Current: strings.TrimSuffix(currentProf, ".toml"), Default: strings.TrimSuffix(defaultProf, ".toml")}); err != nil {
 				return reportError(ctx, err)
 			}
 			return 0

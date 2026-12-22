@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
 	pkgversion "github.com/oversonv/snowman/internal/version"
 )
@@ -306,11 +308,14 @@ func PreviewCloneProfileDeclaration(paths platform.AppPaths, src, dst string) er
 }
 
 // CloneProfileDeclaration copies the source profile's declaration file
-// byte-for-byte to a new profile. No generations are copied (the new
-// profile starts with none; its first mutating operation seals
-// generation 1), no frozen pins are copied (the destination inherits
-// only via the global freeze registry), and the current profile is
-// not switched.
+// byte-for-byte to a new profile and, when the source has a current
+// generation, seeds the destination with a fresh generation carrying
+// the same Enabled/Closure/Frozen/channel snapshot (rebuilt for the
+// destination profile name, with a new ID and digest) so the clone is
+// usable immediately without a profiles update. A source with no
+// generations yields a declaration-only clone. The current profile is
+// not switched and no bin links are touched. If seeding fails, the
+// partially written destination is removed.
 func CloneProfileDeclaration(paths platform.AppPaths, src, dst string) error {
 	if err := config.EnsureConfiguration(paths); err != nil {
 		return err
@@ -340,6 +345,71 @@ func CloneProfileDeclaration(paths platform.AppPaths, src, dst string) error {
 	}
 	if err := platform.AtomicWriteFile(dstPath, content, 0o644); err != nil {
 		return apperrors.Wrap("io_error", "write cloned profile", err)
+	}
+	if err := seedClonedGeneration(paths, src, dst, srcFilename, dstFilename); err != nil {
+		// Roll back the half-clone: a destination without its seeded
+		// generation would be the dead copy this seeding exists to
+		// prevent, and a leftover declaration would block retries.
+		_ = os.Remove(dstPath)
+		_ = os.RemoveAll(filepath.Join(paths.Profiles, strings.TrimSuffix(dstFilename, ".toml")))
+		return err
+	}
+	return nil
+}
+
+// seedClonedGeneration writes dst's first generation from src's current
+// generation snapshot, plus dst's current-generation pointer. A src
+// with no generations (or no current pointer) seeds nothing.
+func seedClonedGeneration(paths platform.AppPaths, src, dst, srcFilename, dstFilename string) error {
+	generations, current, err := config.ListProfileGenerations(paths, src)
+	if err != nil {
+		return err
+	}
+	if current == "" {
+		return nil
+	}
+	var srcGen domain.ProfileGeneration
+	found := false
+	for _, generation := range generations {
+		if generation.ID == current {
+			srcGen = generation
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	seeded, err := profilefiles.NewGenerationWithSnapshot(srcGen.Enabled, srcGen.Closure, srcGen.Frozen, dstFilename, srcGen.Channels)
+	if err != nil {
+		return err
+	}
+	if srcGen.FrozenGlobal != nil {
+		seeded, err = profilefiles.WithFrozenGlobal(seeded, *srcGen.FrozenGlobal)
+		if err != nil {
+			return err
+		}
+	}
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, seeded.Profile, seeded.ID)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+		return apperrors.Wrap("io_error", "create cloned profile generation directory", err)
+	}
+	content, err := profilefiles.Encode(seeded)
+	if err != nil {
+		return err
+	}
+	if err := platform.AtomicWriteFile(manifestPath, content, 0o644); err != nil {
+		return apperrors.Wrap("io_error", "write cloned profile generation", err)
+	}
+	pointerPath, err := profilefiles.PointerPath(paths.Profiles, dstFilename)
+	if err != nil {
+		return err
+	}
+	if err := platform.AtomicWriteFile(pointerPath, []byte(seeded.ID+"\n"), 0o600); err != nil {
+		return apperrors.Wrap("io_error", "write cloned profile generation pointer", err)
 	}
 	return nil
 }

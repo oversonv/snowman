@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
@@ -235,6 +236,52 @@ func TestProfilesShowJSON(t *testing.T) {
 	for _, want := range []string{`"id": "showgen2"`, `"alpha": "alpha-dir"`, `"beta": "2.0.0"`} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("profiles show --json output missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestProfilesListJSONNamesMatchText(t *testing.T) {
+	setupProfilesShowHome(t)
+	code, stdoutJSON := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI(context.Background(), []string{"--json", "profiles", "list"})
+	})
+	if code != 0 {
+		t.Fatalf("profiles list --json exit=%d stdout=%q", code, stdoutJSON)
+	}
+	var parsed struct {
+		Profiles []string `json:"profiles"`
+		Current  string   `json:"current"`
+		Default  string   `json:"default"`
+	}
+	if err := json.Unmarshal([]byte(stdoutJSON), &parsed); err != nil {
+		t.Fatalf("invalid json %q: %v", stdoutJSON, err)
+	}
+	code, textOut := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI(context.Background(), []string{"profiles", "list"})
+	})
+	if code != 0 {
+		t.Fatalf("profiles list exit=%d", code)
+	}
+	for _, name := range parsed.Profiles {
+		if strings.HasSuffix(name, ".toml") {
+			t.Errorf("json profile name %q still carries .toml suffix", name)
+		}
+		if !strings.Contains(textOut, name) {
+			t.Errorf("json profile name %q missing from text output %q", name, textOut)
+		}
+	}
+	if len(parsed.Profiles) == 0 {
+		t.Fatalf("expected at least one profile in %s", stdoutJSON)
+	}
+	for _, field := range []string{parsed.Current, parsed.Default} {
+		if strings.HasSuffix(field, ".toml") {
+			t.Errorf("json current/default %q still carries .toml suffix", field)
+		}
+	}
+	// Names are sorted bare names matching the text listing.
+	for i := 1; i < len(parsed.Profiles); i++ {
+		if parsed.Profiles[i-1] >= parsed.Profiles[i] {
+			t.Errorf("json profiles not sorted: %v", parsed.Profiles)
 		}
 	}
 }

@@ -270,6 +270,30 @@ func TestPerCommandHelp(t *testing.T) {
 		{"help self-update", []string{"help", "system", "self-update"}, []string{
 			"Usage: snowman system self-update [--check]", "--check", "--json",
 		}},
+		{"top-level self-update --help", []string{"self-update", "--help"}, []string{
+			"Usage: snowman system self-update [--check]", "--check", "--json",
+		}},
+		{"help top-level self-update", []string{"help", "self-update"}, []string{
+			"Usage: snowman system self-update [--check]", "--check",
+		}},
+		{"top-level doctor --help", []string{"doctor", "--help"}, []string{
+			"Usage: snowman system doctor", "--json",
+		}},
+		{"help doctor", []string{"help", "doctor"}, []string{
+			"Usage: snowman system doctor",
+		}},
+		{"top-level clean --help", []string{"clean", "--help"}, []string{
+			"Usage: snowman system clean", "-n, --dry-run",
+		}},
+		{"help clean", []string{"help", "clean"}, []string{
+			"Usage: snowman system clean",
+		}},
+		{"top-level shellenv --help", []string{"shellenv", "--help"}, []string{
+			"Usage: snowman env shellenv <bash|zsh|fish>",
+		}},
+		{"help shellenv", []string{"help", "shellenv"}, []string{
+			"Usage: snowman env shellenv <bash|zsh|fish>",
+		}},
 		{"help store gc", []string{"help", "store", "gc"}, []string{
 			"Usage: snowman store gc", "-n, --dry-run", "-y, --yes",
 		}},

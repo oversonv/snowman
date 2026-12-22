@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
 )
 
@@ -55,9 +56,29 @@ func runSpkgKeyCommand(ctx context.Context, path string) int {
 		})
 	}
 	if err != nil {
-		return reportError(ctx, appError("io_error", err.Error()))
+		return reportError(ctx, spkgKeyUserError(err))
 	}
 	return 0
+}
+
+// spkgKeyUserError classifies a restore-phase failure for display:
+// coded errors from the download phase (network_error & friends, built
+// by classifyNetworkError-based helpers) pass through with their
+// headline and cause intact; everything else is a genuine local
+// failure (temp files, GPG validation, fingerprint mismatch, keyring
+// write) and stays io_error. context.Canceled passes through so
+// reportError's interrupted path applies.
+func spkgKeyUserError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	if _, ok := apperrors.As(err); ok {
+		return err
+	}
+	return appError("io_error", err.Error())
 }
 
 func restoreSpkgKeyring(ctx context.Context, path, gpg string) error {
@@ -92,26 +113,35 @@ func restoreSpkgKeyring(ctx context.Context, path, gpg string) error {
 }
 
 func downloadSpkgKeyring(ctx context.Context) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, spkgKeyURL, nil)
+	return downloadSpkgKeyringFrom(ctx, spkgKeyURL)
+}
+
+// downloadSpkgKeyringFrom fetches the keyring from rawURL. Every
+// fetch-phase failure (request build, DNS/connect/TLS transport, body
+// read, non-HTTPS scheme, HTTP status) is classified as network_error
+// via the classifyNetworkError helpers, keeping the underlying cause;
+// local validation/write failures happen later in restoreSpkgKeyring.
+func downloadSpkgKeyringFrom(ctx context.Context, rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("create Snowpkg keyring request: %w", err)
+		return nil, classifiedTransportError(err, requestHost(rawURL), phaseTransport)
 	}
 	req.Header.Set("User-Agent", "Snowman")
 	client := &http.Client{Timeout: 30 * time.Second}
 	response, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("download Snowpkg keyring: %w", err)
+		return nil, classifiedTransportError(err, requestHost(rawURL), phaseTransport)
 	}
 	defer response.Body.Close()
 	if response.Request == nil || response.Request.URL.Scheme != "https" {
-		return nil, fmt.Errorf("Snowpkg keyring download did not use HTTPS")
+		return nil, appError("network_error", "Snowpkg keyring download did not use HTTPS")
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("download Snowpkg keyring: HTTP %s", response.Status)
+		return nil, appError("network_error", httpStatusDetail(response.StatusCode, assetBasename(rawURL), requestHost(rawURL)))
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, spkgKeyMaxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read Snowpkg keyring: %w", err)
+		return nil, classifiedTransportError(err, requestHost(rawURL), phaseBodyRead)
 	}
 	if len(data) == 0 || len(data) > spkgKeyMaxBytes {
 		return nil, fmt.Errorf("downloaded Snowpkg keyring is empty or too large")
