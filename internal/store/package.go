@@ -831,7 +831,6 @@ func readZipFileLimitCtx(ctx context.Context, f *zip.File, maxBytes int64) ([]by
 	}
 	return content, nil
 }
-func PackageHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
 func PackageDirectory(hash, name, version string) string {
 	return hash + "-" + versionpkg.NormalizePackageName(name) + "-" + sanitizeVersion(version)
 }
