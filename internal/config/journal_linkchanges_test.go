@@ -54,9 +54,17 @@ func TestBuildLinkChangesOrphanOrderingAndReuse(t *testing.T) {
 	if err := os.Symlink("/usr/bin/foreign", filepath.Join(paths.Bin, "foreign")); err != nil {
 		t.Fatal(err)
 	}
+	// ENV-ROOTS farm shape: retained alpha is rewritten to its
+	// through-current target, zed is created through-current, the
+	// `current` flip (missing on disk, first materialization) lands
+	// between additions and the m-orphan deletion.
+	farmRoot := filepath.Join(paths.Profiles, ".farm")
+	through := func(name string) string { return filepath.Join(farmRoot, "current", "bin", name) }
 	want := []transaction.Link{
+		{Name: "alpha", OldTarget: targets["alpha"], NewTarget: through("alpha")},
+		{Name: "zed", OldTarget: "", NewTarget: through("zed")},
+		{Name: "current", OldTarget: "", NewTarget: filepath.Join(paths.Profiles, "main", "env"), Dir: farmRoot},
 		{Name: "m-orphan", OldTarget: orphanTarget, NewTarget: ""},
-		{Name: "zed", OldTarget: "", NewTarget: targets["zed"]},
 	}
 	for attempt := 0; attempt < 10; attempt++ {
 		// Identical old/new inputs also exercise the shared-map reuse path.
@@ -90,9 +98,63 @@ func TestBuildLinkChangesReuseWithChangedEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []transaction.Link{{Name: "alpha", OldTarget: targets["alpha"], NewTarget: ""}}
+	farmRoot := filepath.Join(paths.Profiles, ".farm")
+	want := []transaction.Link{
+		{Name: "current", OldTarget: "", NewTarget: filepath.Join(paths.Profiles, "main", "env"), Dir: farmRoot},
+		{Name: "alpha", OldTarget: targets["alpha"], NewTarget: ""},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("BuildLinkChanges = %+v, want %+v", got, want)
+	}
+}
+
+// ENV-ROOTS switch ordering: switching profiles with disjoint tool
+// sets must ADD the new names before the single `current` flip and
+// REMOVE stale names only after it, so a crash mid-journal resolves
+// the farm fully to the old or fully to the new profile.
+func TestBuildLinkChangesSwitchOrderingAddFlipRemove(t *testing.T) {
+	paths := platform.PathsForPlatform(t.TempDir(), "linux", "")
+	for _, dir := range []string{paths.Bin, paths.Store, paths.Profiles} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alpha := domain.InstalledPackage{Name: "alpha", Version: "1.0.0", Dir: "alpha-id", Entrypoints: []string{"payload/bin/alpha"}}
+	beta := domain.InstalledPackage{Name: "beta", Version: "2.0.0", Dir: "beta-id", Entrypoints: []string{"payload/bin/beta"}}
+	db := domain.Database{
+		Artifacts: map[string]domain.InstalledPackage{"alpha-id": alpha, "beta-id": beta},
+		ProfileClosures: map[string]map[string]string{
+			"a.toml": {"alpha": "alpha-id"},
+			"b.toml": {"beta": "beta-id"},
+		},
+	}
+	oldSettings := domain.Settings{ProfileName: "a.toml", Enabled: []string{"alpha#1.0.0"}}
+	newSettings := domain.Settings{ProfileName: "b.toml", Enabled: []string{"beta#2.0.0"}}
+	farmRoot := filepath.Join(paths.Profiles, ".farm")
+	through := func(name string) string { return filepath.Join(farmRoot, "current", "bin", name) }
+	envA := filepath.Join(paths.Profiles, "a", "env")
+	envB := filepath.Join(paths.Profiles, "b", "env")
+	// Pre-switch farm: alpha through-current, current -> a/env.
+	if err := os.Symlink(through("alpha"), filepath.Join(paths.Bin, "alpha")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(farmRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envA, filepath.Join(farmRoot, "current")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := BuildLinkChanges(paths, db, db, oldSettings, newSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []transaction.Link{
+		{Name: "beta", OldTarget: "", NewTarget: through("beta")},
+		{Name: "current", OldTarget: envA, NewTarget: envB, Dir: farmRoot},
+		{Name: "alpha", OldTarget: through("alpha"), NewTarget: ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("switch ordering = %+v, want %+v", got, want)
 	}
 }
 

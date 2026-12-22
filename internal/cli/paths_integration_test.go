@@ -71,8 +71,11 @@ func TestRootDataAndCommandLinksMigrateFromHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(paths.Bin, "demo")
-	if target, err := os.Readlink(link); err != nil || target != newEntrypoint {
+	if target, err := os.Readlink(link); err != nil || target != filepath.Join(paths.Profiles, ".farm", "current", "bin", "demo") {
 		t.Fatalf("command link did not move to the system data root: target=%q err=%v", target, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(link); err != nil || resolved != newEntrypoint {
+		t.Fatalf("command link does not resolve to the system data root entrypoint: resolved=%q err=%v", resolved, err)
 	}
 	if _, err := os.Lstat(filepath.Join(paths.LegacyLocalBin, "demo")); !os.IsNotExist(err) {
 		t.Fatalf("old user bin link was not removed: %v", err)
@@ -109,8 +112,11 @@ func TestLegacyNixBinLinksMigrateIntoTermuxPathAndRunByName(t *testing.T) {
 	}
 	newLink := filepath.Join(paths.Bin, "neofetch")
 	target, err := os.Readlink(newLink)
-	if err != nil || target != entrypoint {
+	if err != nil || target != filepath.Join(paths.Profiles, ".farm", "current", "bin", "neofetch") {
 		t.Fatalf("Termux command link is incorrect: target=%q err=%v", target, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(newLink); err != nil || resolved != entrypoint {
+		t.Fatalf("Termux command link does not resolve to the entrypoint: resolved=%q err=%v", resolved, err)
 	}
 	if _, err := os.Lstat(filepath.Join(paths.LegacyBin, "neofetch")); !os.IsNotExist(err) {
 		t.Fatalf("legacy command link was not removed: %v", err)
@@ -365,8 +371,11 @@ func TestLegacyMigrationReplacesStaleSnowmanLinkInTermuxBin(t *testing.T) {
 		t.Fatalf("legacy link migration failed: %v", err)
 	}
 	target, err := os.Readlink(termuxLink)
-	if err != nil || target != newEntrypoint {
+	if err != nil || target != filepath.Join(paths.Profiles, ".farm", "current", "bin", "neofetch") {
 		t.Fatalf("stale Snowman link in PREFIX/bin was not refreshed: target=%q err=%v", target, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(termuxLink); err != nil || resolved != newEntrypoint {
+		t.Fatalf("refreshed link does not resolve to the new entrypoint: resolved=%q err=%v", resolved, err)
 	}
 	if _, err := os.Lstat(filepath.Join(paths.LegacyBin, "neofetch")); !os.IsNotExist(err) {
 		t.Fatalf("legacy Snowman link was not removed: %v", err)

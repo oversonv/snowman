@@ -155,17 +155,27 @@ func TestProfileSwitchSnapshotAndActivation(t *testing.T) {
 			t.Fatalf("snapshot[%d] = %+v, want %+v", i, generation.Channels[i], want[i])
 		}
 	}
-	// Link points at the new generation's launcher.
+	// Farm link points through .farm/current at the new generation's
+	// launcher (ENV-ROOTS): string is profile-invariant, resolution
+	// lands on the new-gen launcher via work's env root.
 	linkTarget, err := os.Readlink(filepath.Join(fx.paths.Bin, "foo"))
 	if err != nil {
 		t.Fatalf("readlink foo: %v", err)
+	}
+	wantThrough := profilefiles.FarmLinkTarget(fx.paths.Profiles, "foo")
+	if linkTarget != wantThrough {
+		t.Fatalf("bin/foo -> %q, want farm through-current %q", linkTarget, wantThrough)
 	}
 	wantLauncher, err := profilefiles.LauncherPath(fx.paths.Profiles, "work.toml", current, "foo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if linkTarget != wantLauncher {
-		t.Fatalf("bin/foo -> %q, want new-gen launcher %q", linkTarget, wantLauncher)
+	resolved, err := filepath.EvalSymlinks(filepath.Join(fx.paths.Bin, "foo"))
+	if err != nil {
+		t.Fatalf("resolve bin/foo: %v", err)
+	}
+	if resolved != wantLauncher {
+		t.Fatalf("bin/foo resolves to %q, want new-gen launcher %q", resolved, wantLauncher)
 	}
 }
 
@@ -302,11 +312,19 @@ func TestProfileSwitchHealReDerivesLinksFromSelectedGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantThrough := profilefiles.FarmLinkTarget(fx.paths.Profiles, "foo")
+	if linkTarget != wantThrough {
+		t.Fatalf("healed bin/foo -> %q, want farm through-current %q", linkTarget, wantThrough)
+	}
 	wantLauncher, err := profilefiles.LauncherPath(fx.paths.Profiles, "work.toml", current, "foo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if linkTarget != wantLauncher {
-		t.Fatalf("healed bin/foo -> %q, want selected generation launcher %q", linkTarget, wantLauncher)
+	resolved, err := filepath.EvalSymlinks(filepath.Join(fx.paths.Bin, "foo"))
+	if err != nil {
+		t.Fatalf("resolve healed bin/foo: %v", err)
+	}
+	if resolved != wantLauncher {
+		t.Fatalf("healed bin/foo resolves to %q, want selected generation launcher %q", resolved, wantLauncher)
 	}
 }

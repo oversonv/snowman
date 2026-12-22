@@ -554,9 +554,21 @@ func hashTreeExcluding(t *testing.T, root, excludeRel string) string {
 	}
 	sort.Strings(files)
 	for _, rel := range files {
-		data, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
+		full := filepath.Join(root, rel)
+		var data []byte
+		if info, statErr := os.Lstat(full); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// ENV-ROOTS: record link targets (.farm/current, env/bin
+			// links) instead of following them — `current` points at a
+			// directory and must not be read as a file.
+			target, linkErr := os.Readlink(full)
+			if linkErr != nil {
+				t.Fatalf("readlink %s: %v", rel, linkErr)
+			}
+			data = []byte("link:" + target)
+		} else if readData, err := os.ReadFile(full); err != nil {
 			t.Fatalf("read %s: %v", rel, err)
+		} else {
+			data = readData
 		}
 		sum := sha256.Sum256(data)
 		h.Write([]byte(rel + "\x00" + hex.EncodeToString(sum[:]) + "\x00"))

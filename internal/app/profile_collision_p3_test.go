@@ -127,17 +127,25 @@ func TestProfileCollisionSecondInstallRefusedAtomically(t *testing.T) {
 	if string(dbBefore) != string(dbAfter) {
 		t.Fatal("database changed on collision refusal")
 	}
-	// bin/tool still belongs solely to foo's generation launcher.
+	// bin/tool still belongs solely to foo's generation launcher: farm
+	// string is through-current (ENV-ROOTS), resolution lands on it.
 	linkTarget, err := os.Readlink(filepath.Join(fx.paths.Bin, "tool"))
 	if err != nil {
 		t.Fatalf("bin/tool missing after refusal: %v", err)
+	}
+	if wantThrough := profilefiles.FarmLinkTarget(fx.paths.Profiles, "tool"); linkTarget != wantThrough {
+		t.Fatalf("bin/tool -> %q after refusal, want farm through-current %q", linkTarget, wantThrough)
 	}
 	wantLauncher, err := profilefiles.LauncherPath(fx.paths.Profiles, "work.toml", selectorBefore, "tool")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if linkTarget != wantLauncher {
-		t.Fatalf("bin/tool -> %q after refusal, want %q", linkTarget, wantLauncher)
+	resolved, err := filepath.EvalSymlinks(filepath.Join(fx.paths.Bin, "tool"))
+	if err != nil {
+		t.Fatalf("resolve bin/tool: %v", err)
+	}
+	if resolved != wantLauncher {
+		t.Fatalf("bin/tool resolves to %q after refusal, want %q", resolved, wantLauncher)
 	}
 }
 

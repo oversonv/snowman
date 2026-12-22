@@ -102,7 +102,7 @@ func legacyBinHasManagedLink(paths platform.AppPaths, dir string, legacyPaths pl
 }
 
 func MigrateLegacyCommandLinks(paths platform.AppPaths, db domain.Database, settings domain.Settings) error {
-	desired, err := config.PackageLinkMap(paths, db, settings)
+	desired, err := config.PackageLinkMap(paths, db, generationEffectiveSettings(paths, settings))
 	if err != nil {
 		return err
 	}

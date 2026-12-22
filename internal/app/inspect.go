@@ -9,6 +9,7 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/profilefiles"
 	"github.com/oversonv/snowman/internal/store"
 	gversion "github.com/oversonv/snowman/internal/version"
 )
@@ -205,9 +206,13 @@ func FindPackageOwningCommand(paths platform.AppPaths, settings domain.Settings,
 			if settings.GenerationID != "" {
 				profileLauncher, _ = ProfileLauncherPath(paths, settings.ProfileName, settings.GenerationID, command)
 			}
+			envLauncher := ""
+			if envBin, envErr := profilefiles.EnvBinPath(paths.Profiles, settings.ProfileName); envErr == nil {
+				envLauncher = filepath.Join(envBin, command)
+			}
 			matched := !pathQuery && query == command
 			if pathQuery {
-				for _, candidate := range []string{filepath.ToSlash(filepath.Join("payload", strings.TrimPrefix(filepath.ToSlash(ep), "payload/"))), filepath.ToSlash(ep), launcher, profileLauncher} {
+				for _, candidate := range []string{filepath.ToSlash(filepath.Join("payload", strings.TrimPrefix(filepath.ToSlash(ep), "payload/"))), filepath.ToSlash(ep), launcher, profileLauncher, envLauncher} {
 					if candidate == "" {
 						continue
 					}
@@ -365,11 +370,24 @@ func renderProfileShellEnvironmentForGOOS(paths platform.AppPaths, settings doma
 	}
 	manPaths, bashPaths, zshPaths, fishPaths := sortedPathKeys(manDirs), sortedPathKeys(bashDirs), sortedPathKeys(zshDirs), sortedPathKeys(fishDirs)
 	var out strings.Builder
+	// ENV-ROOTS: the global Bin is only a compat farm mirroring the
+	// active profile. Emit it first, then the active profile's env bin:
+	// each block prepends, so the env root lands BEFORE the farm in the
+	// final PATH and profile tools win (Nix profile order).
+	pathDirs := []string{}
 	if paths.Bin != "" {
+		pathDirs = append(pathDirs, paths.Bin)
+	}
+	if settings.ProfileName != "" {
+		if envBin, envErr := profilefiles.EnvBinPath(paths.Profiles, settings.ProfileName); envErr == nil && filepath.Clean(envBin) != filepath.Clean(paths.Bin) {
+			pathDirs = append(pathDirs, envBin)
+		}
+	}
+	for _, pathDir := range pathDirs {
 		if shell == "fish" {
-			fmt.Fprintf(&out, "if not contains -- %s $PATH; set -gx PATH %s $PATH; end\n", fishQuote(paths.Bin), fishQuote(paths.Bin))
+			fmt.Fprintf(&out, "if not contains -- %s $PATH; set -gx PATH %s $PATH; end\n", fishQuote(pathDir), fishQuote(pathDir))
 		} else {
-			fmt.Fprintf(&out, "_snowman_path_dir=%s; case \":${PATH-}:\" in *\":${_snowman_path_dir}:\") ;; *) export PATH=\"${_snowman_path_dir}${PATH:+:$PATH}\" ;; esac; unset _snowman_path_dir;\n", shellQuote(paths.Bin))
+			fmt.Fprintf(&out, "_snowman_path_dir=%s; case \":${PATH-}:\" in *\":${_snowman_path_dir}:\") ;; *) export PATH=\"${_snowman_path_dir}${PATH:+:$PATH}\" ;; esac; unset _snowman_path_dir;\n", shellQuote(pathDir))
 		}
 	}
 	if shell == "fish" {

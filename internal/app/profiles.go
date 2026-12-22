@@ -86,6 +86,15 @@ func InstallProfile(paths platform.AppPaths, name string) error {
 	if err := transaction.Apply(paths, journal, newDB, config.JournalHooks()); err != nil {
 		return apperrors.Wrap("transaction_failed", "create profile", err)
 	}
+	// ENV-ROOTS: env roots are per-profile and lazy — created here at
+	// profile creation (empty; links arrive on first commit) and never
+	// through the global catalog list. CloneProfileDeclaration does not
+	// create one: a clone is declaration-only until its first commit.
+	if envBin, envErr := profilefiles.EnvBinPath(paths.Profiles, filename); envErr == nil {
+		if err := platform.EnsureDirectory(envBin, 0o755); err != nil {
+			return apperrors.Wrap("io_error", "create profile env root", err)
+		}
+	}
 	return nil
 }
 
@@ -560,10 +569,58 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 	newDB := store.CloneDatabase(db)
 	delete(newDB.ProfileClosures, filename)
 	delete(newDB.ProfileFrozen, filename)
-	links, err := config.BuildLinkChanges(paths, db, newDB, active, next)
+	farmActive, farmNext := active, next
+	if next.ProfileName != "" && next.ProfileName != filename && active.ProfileName != next.ProfileName {
+		farmActive = generationEffectiveSettingsForced(paths, active)
+		farmNext = generationEffectiveSettingsForced(paths, next)
+	}
+	links, err := config.BuildLinkChanges(paths, db, newDB, farmActive, farmNext)
 	if err != nil {
 		return err
 	}
+	// ENV-ROOTS M-1: removing the active profile flips the farm to
+	// `next`; materialize next's env root from its sealed generation
+	// in this journal, ordered before the farm flip (prepended below
+	// after the removed profile's own env deletions are collected).
+	var destEnvLinks []transaction.Link
+	if next.ProfileName != "" && next.ProfileName != filename {
+		dest := generationEffectiveSettingsForced(paths, next)
+		destEnvLinks, err = config.BuildEnvMaterializeChanges(paths, newDB, dest)
+		if err != nil {
+			return err
+		}
+	}
+	// ENV-ROOTS: the removed profile's env-root links are deleted inside
+	// the same transaction (Dir-scoped links, journaled rollback), and
+	// the env root tree itself is removed after commit below.
+	envBin, envErr := profilefiles.EnvBinPath(paths.Profiles, filename)
+	if envErr != nil {
+		return envErr
+	}
+	envRoot := filepath.Dir(envBin)
+	if entries, readErr := os.ReadDir(envBin); readErr == nil {
+		for _, entry := range entries {
+			path := filepath.Join(envBin, entry.Name())
+			info, statErr := os.Lstat(path)
+			if statErr != nil {
+				return apperrors.Wrap("io_error", "inspect profile env link", statErr)
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				return apperrors.New("invalid_database", "profile env bin contains a non-link entry: "+entry.Name())
+			}
+			target, statErr := os.Readlink(path)
+			if statErr != nil {
+				return apperrors.Wrap("io_error", "read profile env link", statErr)
+			}
+			links = append(links, transaction.Link{Name: entry.Name(), OldTarget: target, NewTarget: "", Dir: envBin})
+		}
+	} else if !os.IsNotExist(readErr) {
+		return apperrors.Wrap("io_error", "list profile env bin", readErr)
+	}
+	// Destination env materialization first (before the farm flip in
+	// `links`), then the farm links, then the removed profile's env
+	// deletions collected above.
+	links = append(destEnvLinks, links...)
 	if err := platform.EnsureDirectory(paths.Staging, 0o755); err != nil {
 		return apperrors.Wrap("io_error", "prepare profile removal transaction", err)
 	}
@@ -668,6 +725,12 @@ func RemoveProfile(paths platform.AppPaths, name string) error {
 		if err := removeEmptyDirectory(dir, true); err != nil {
 			return apperrors.Wrap("io_error", "remove empty profile launcher directory", err)
 		}
+	}
+	// Every env link was journaled above; the env root tree (bin dir
+	// included) goes now so the strict empty-dir removal below sees only
+	// genuinely unexpected leftovers.
+	if err := os.RemoveAll(envRoot); err != nil {
+		return apperrors.Wrap("io_error", "remove profile env root", err)
 	}
 	for _, dir := range []string{launchersDir, generationDir, filepath.Dir(generationDir)} {
 		if err := removeEmptyDirectory(dir, true); err != nil {
