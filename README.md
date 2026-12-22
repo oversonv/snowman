@@ -131,7 +131,6 @@ snowman profiles rollback work 2
 ### Formats & security
 
 - **`.spkg` only** — SPKG/2 (zstd-compressed tar containing `format-version`, `package.toml`, `checksums.sha256`, `payload/`, and optional `maintainer/`). Snowman verifies the detached signature of `index.json` via `ProtonMail/go-crypto/openpgp`, checks the downloaded package SHA-256, decompresses with `klauspost/compress/zstd`, and converts SPKG into its internal Store artifact. Format and repacker: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
-- **DEB/APT ingestion is not supported.** Snowman does not parse `.deb`, read APT `Release`/`Packages` indexes, or invoke `dpkg`. Repositories must publish SPKG/2 packages and a signed `index.json`; legacy APT channels in existing settings must be replaced with SPKG channels.
 - Maintainer scripts are recorded and **never executed** (declarative installs). Packages that depend on script side effects (users, alternatives, caches) may be incomplete. Conffiles and full Multi-Arch are not supported.
 - Packages run as your user. The Store is not a sandbox.
 
@@ -260,7 +259,6 @@ snowman profiles rollback work 2
 ### Форматы и безопасность
 
 - **Только `.spkg`** — SPKG/2 (tar с zstd: `format-version`, `package.toml`, `checksums.sha256`, `payload/` и необязательный `maintainer/`). Snowman проверяет отделённую подпись `index.json` через `ProtonMail/go-crypto/openpgp`, SHA-256 загруженного пакета, распаковывает через `klauspost/compress/zstd` и преобразует SPKG во внутренний артефакт Store. Формат и репакер: [oversonv/snowpkg](https://github.com/oversonv/snowpkg).
-- **Импорт DEB/APT не поддерживается.** Snowman не разбирает `.deb`, не читает APT `Release`/`Packages` и не вызывает `dpkg`. Репозитории должны публиковать SPKG/2 и подписанный `index.json`; старые APT-каналы в настройках необходимо заменить SPKG-каналами.
 - Maintainer-скрипты записываются и **никогда не исполняются** (декларативная установка). Пакеты, зависящие от побочных эффектов скриптов (пользователи, alternatives, кэши), могут работать не полностью. Нет поддержки conffiles и полной Multi-Arch.
 - Пакеты запускаются с правами пользователя. Store — не песочница.
 
