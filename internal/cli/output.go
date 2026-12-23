@@ -855,7 +855,15 @@ func renderProfiles(paths AppPaths, readOnly ...bool) error {
 	if err != nil {
 		return err
 	}
-	if len(profiles) == 0 {
+	// Orphaned generations (generations dir without a declaration
+	// file) are visible here so users can see/manage the leftover
+	// state; they are not selectable profiles (see
+	// config.ListOrphanGenerationProfileNames).
+	orphans, err := config.ListOrphanGenerationProfileNames(paths)
+	if err != nil {
+		return err
+	}
+	if len(profiles) == 0 && len(orphans) == 0 {
 		fmt.Println(uvDim("No profiles."))
 		return nil
 	}
@@ -873,6 +881,9 @@ func renderProfiles(paths AppPaths, readOnly ...bool) error {
 		} else {
 			fmt.Println(uvBright(name))
 		}
+	}
+	for _, name := range orphans {
+		fmt.Printf("%s %s\n", uvBright(name), styleUsage("(orphaned generations)", colorUsageGray, uvColorsEnabled()))
 	}
 	return nil
 }

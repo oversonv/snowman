@@ -671,11 +671,22 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 			for i, filename := range profiles {
 				names[i] = strings.TrimSuffix(filename, ".toml")
 			}
+			// Additive field (existing shape otherwise unchanged):
+			// bare names with orphaned generations (generations dir
+			// present, declaration file gone), matching the text
+			// renderer's "(orphaned generations)" marker. Always
+			// emitted (empty array when none) so consumers need not
+			// probe for key presence.
+			orphans, orphanErr := config.ListOrphanGenerationProfileNames(paths)
+			if orphanErr != nil {
+				return reportError(ctx, orphanErr)
+			}
 			if err := renderJSONOutput(struct {
-				Profiles []string `json:"profiles"`
-				Current  string   `json:"current"`
-				Default  string   `json:"default"`
-			}{Profiles: names, Current: strings.TrimSuffix(currentProf, ".toml"), Default: strings.TrimSuffix(defaultProf, ".toml")}); err != nil {
+				Profiles         []string `json:"profiles"`
+				Current          string   `json:"current"`
+				Default          string   `json:"default"`
+				OrphanedProfiles []string `json:"orphaned_profiles"`
+			}{Profiles: names, Current: strings.TrimSuffix(currentProf, ".toml"), Default: strings.TrimSuffix(defaultProf, ".toml"), OrphanedProfiles: orphans}); err != nil {
 				return reportError(ctx, err)
 			}
 			return 0

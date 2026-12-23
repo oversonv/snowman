@@ -106,6 +106,17 @@ func InstallProfile(paths platform.AppPaths, name string) error {
 // UseProfile changes which saved profile is active without resolving newer
 // repository versions. The selected profile's pinned closure stays unchanged.
 func UseProfile(paths platform.AppPaths, name string) error {
+	// Orphaned generations (generations dir present, declaration
+	// gone) are listed by `profiles list` but are not selectable:
+	// refuse naming the missing declaration file rather than the
+	// generic missing-profile error. Missing profiles without a
+	// generations dir keep the loader's existing error below.
+	if orphan, orphanErr := config.IsOrphanGenerationProfile(paths, name); orphanErr != nil {
+		return orphanErr
+	} else if orphan {
+		filename, _ := config.ProfileFilename(name)
+		return apperrors.New("profile_not_found", filepath.Join(paths.Profiles, filename)+": profile declaration file is missing (only orphaned generations remain); restore the profile file to use this profile")
+	}
 	if err := config.EnsureConfiguration(paths); err != nil {
 		return err
 	}

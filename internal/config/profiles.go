@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 
 	"github.com/oversonv/snowman/internal/domain"
@@ -69,6 +71,75 @@ func ListProfilesWithOptions(paths platform.AppPaths, readOnly bool) ([]string, 
 		return nil, "", "", err
 	}
 	return filenames, defaultProfile, currentProfile, nil
+}
+
+// ListOrphanGenerationProfileNames returns bare profile names whose
+// generations directory exists (profiles/<name>/generations) but
+// whose declaration file (<name>.toml) is gone — orphaned
+// generations. Their artifacts stay GC roots (profilefiles'
+// referenced-artifact scan covers every generations dir), but the
+// profiles are not selectable: `profiles use` refuses naming the
+// missing declaration, and rollback remains impossible without the
+// declaration file (ListProfileGenerations requires it), because a
+// rollback commits a DeclarationReplacement against the profile's
+// channels/settings context. Restoring <name>.toml makes the
+// profile normal again with its generations intact. A missing
+// profiles directory yields an empty list (read-only listing of an
+// uninitialized home).
+func ListOrphanGenerationProfileNames(paths platform.AppPaths) ([]string, error) {
+	entries, err := os.ReadDir(paths.Profiles)
+	if os.IsNotExist(err) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, apperrors.Wrap("io_error", "list profiles directory", err)
+	}
+	orphans := []string{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if _, nameErr := profilefiles.Filename(name); nameErr != nil {
+			continue
+		}
+		orphan, orphanErr := IsOrphanGenerationProfile(paths, name)
+		if orphanErr != nil {
+			return nil, orphanErr
+		}
+		if orphan {
+			orphans = append(orphans, name)
+		}
+	}
+	sort.Strings(orphans)
+	return orphans, nil
+}
+
+// IsOrphanGenerationProfile reports whether name has a generations
+// directory but no declaration file. An invalid profile name is an
+// error (same validation as ProfileFilename), not a false.
+func IsOrphanGenerationProfile(paths platform.AppPaths, name string) (bool, error) {
+	filename, err := profilefiles.Filename(name)
+	if err != nil {
+		return false, err
+	}
+	profileFile, err := profilefiles.ProfilePath(paths.Profiles, filename)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(profileFile); err == nil {
+		return false, nil
+	} else if !os.IsNotExist(err) {
+		return false, apperrors.Wrap("io_error", "inspect profile declaration", err)
+	}
+	info, err := os.Lstat(filepath.Join(paths.Profiles, name, "generations"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, apperrors.Wrap("io_error", "inspect profile generations directory", err)
+	}
+	return info.IsDir(), nil
 }
 
 func ListProfileGenerations(paths platform.AppPaths, name string) ([]domain.ProfileGeneration, string, error) {
