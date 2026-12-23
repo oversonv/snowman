@@ -100,6 +100,22 @@ func CollectDoctorReport(paths platform.AppPaths, db domain.Database, settings d
 		add(DoctorOK, dir.label, dir.path)
 	}
 
+	// Corrupt derived cache (store.json present but unparseable /
+	// failing validation): read-only loads suppress the derivation
+	// warning (they never rewrite the cache, so it would repeat on
+	// every command), so doctor — whose purpose is reporting state —
+	// surfaces it here instead. Warn, not fail: the view rebuilt
+	// cleanly from generations+store, and the next mutating command
+	// rewrites the cache. A missing cache is normal and adds no item
+	// (same precedent as the declaration check below); a load error
+	// here cannot happen after the successful Bootstrap load that
+	// produced db, and is ignored for the same reason.
+	if paths.Database != "" {
+		if _, corrupt, reason, err := store.LoadDatabaseWithCacheStatus(paths.Database, true); err == nil && corrupt {
+			add(DoctorWarn, "store cache", fmt.Sprintf("%s is corrupt (%s); rebuilt from generation manifests and store artifacts — run a mutating command to rewrite it", paths.Database, reason))
+		}
+	}
+
 	// Read-only report: structural closure check only. Content integrity
 	// of stored packages is still verified exhaustively by the
 	// VerifyStoredPackage loop below, so corruption is still reported.

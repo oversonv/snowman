@@ -103,7 +103,8 @@ func TestFreshEnvListHasNoStoreWarning(t *testing.T) {
 
 // Phase 3 end-to-end: freeze survives cache deletion, read-only env
 // list performs zero writes, a missing cache stays silent, and a corrupt
-// cache warns while rebuilding an identical view with flows still working.
+// cache rebuilds silently on read-only loads (doctor reports it; a
+// mutating load warns) while flows still work on the rebuilt view.
 func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	paths := derivedInstallDemo(t)
 
@@ -168,14 +169,38 @@ func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	if code != 0 || afterCorrupt != before {
 		t.Fatalf("post-corrupt env list code=%d\nbefore %q\nafter  %q", code, before, afterCorrupt)
 	}
-	if !strings.Contains(stderr, "Warning: store database ") || !strings.Contains(stderr, " is corrupt (") {
-		t.Fatalf("corrupt store.json warning missing or inaccurate: %q", stderr)
+	// Read-only loads suppress the derivation warning (they never
+	// rewrite the cache, so it would repeat on every command).
+	if strings.Contains(stderr, "Warning: store database") || strings.Contains(stderr, " is corrupt (") {
+		t.Fatalf("read-only env list repeated corrupt-cache derivation warning: %q", stderr)
+	}
+	// Cache file must be left as the corrupt bytes we wrote:
+	// read-only loads never write it.
+	if raw, readErr := os.ReadFile(paths.Database); readErr != nil || string(raw) != "garbage{{{truncated" {
+		t.Fatalf("read-only load rewrote corrupt cache: %q (%v)", raw, readErr)
 	}
 
-	// Mutating flow still works on the rebuilt view (unfreeze), and
-	// the commit rewrites a valid store.json cache.
-	if code := runCLI(context.Background(), []string{"env", "unfreeze", "demo#1.0.0"}); code != 0 {
-		t.Fatalf("unfreeze on rebuilt view exit %d", code)
+	// Doctor surfaces the corrupt cache as its own warn item (on
+	// stdout), without the stderr derivation warning duplication.
+	code, doctorOut, doctorStderr := runCaptureBoth(t, []string{"system", "doctor"})
+	if code != 0 {
+		t.Fatalf("doctor exit %d, want 0 (warn item, not fail)\nstdout %q\nstderr %q", code, doctorOut, doctorStderr)
+	}
+	if !strings.Contains(doctorOut, "store cache") || !strings.Contains(doctorOut, "is corrupt") {
+		t.Fatalf("doctor missing corrupt-cache item:\nstdout %q\nstderr %q", doctorOut, doctorStderr)
+	}
+	if strings.Contains(doctorStderr, "Warning: store database") {
+		t.Fatalf("doctor duplicated derivation warning on stderr: %q", doctorStderr)
+	}
+
+	// Mutating flow still works on the rebuilt view (unfreeze) and
+	// warns once (its commit rewrites a valid store.json cache).
+	code, _, unfreezeStderr := runCaptureBoth(t, []string{"env", "unfreeze", "demo#1.0.0"})
+	if code != 0 {
+		t.Fatalf("unfreeze on rebuilt view exit %d (stderr %q)", code, unfreezeStderr)
+	}
+	if !strings.Contains(unfreezeStderr, "Warning: store database ") || !strings.Contains(unfreezeStderr, " is corrupt (") {
+		t.Fatalf("mutating load missing corrupt-cache warning: %q", unfreezeStderr)
 	}
 	dbAfter, err := store.LoadDatabase(paths.Database)
 	if err != nil {

@@ -217,6 +217,49 @@ func TestDerivedDatabaseCorruptCacheRebuilds(t *testing.T) {
 	}
 }
 
+// Read-only loads suppress the derivation warning (they never
+// rewrite the cache, so it would repeat forever) but still report
+// the corrupt verdict via LoadDatabaseWithCacheStatus for doctor.
+// A missing cache is neither warned about nor flagged corrupt.
+func TestDerivedDatabaseCorruptCacheReadOnlySilentButFlagged(t *testing.T) {
+	paths, db, _ := derivedSetup(t)
+
+	// Missing cache: silent, not corrupt.
+	stderr := captureStoreStderr(t, func() {
+		_, corrupt, _, err := LoadDatabaseWithCacheStatus(paths.Database, true)
+		if err != nil {
+			t.Fatalf("missing-cache load: %v", err)
+		}
+		if corrupt {
+			t.Fatal("missing cache flagged corrupt, want silent normal state")
+		}
+	})
+	if strings.Contains(stderr, "is corrupt") {
+		t.Fatalf("missing cache warned: %q", stderr)
+	}
+
+	if err := os.WriteFile(paths.Database, []byte("garbage{{{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rebuilt domain.Database
+	var corrupt bool
+	var reason string
+	stderr = captureStoreStderr(t, func() {
+		var err error
+		rebuilt, corrupt, reason, err = LoadDatabaseWithCacheStatus(paths.Database, true)
+		if err != nil {
+			t.Fatalf("read-only load of corrupt cache: %v", err)
+		}
+	})
+	if !corrupt || reason == "" {
+		t.Fatalf("read-only corrupt load = corrupt=%v reason=%q, want true + reason", corrupt, reason)
+	}
+	if strings.Contains(stderr, "Warning: store database") || strings.Contains(stderr, "is corrupt") {
+		t.Fatalf("read-only load repeated derivation warning: %q", stderr)
+	}
+	assertDerivedEquality(t, db, rebuilt)
+}
+
 func captureStoreStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	reader, writer, err := os.Pipe()

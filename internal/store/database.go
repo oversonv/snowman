@@ -43,16 +43,42 @@ func LoadDatabase(path string) (domain.Database, error) {
 // promotion and stale-record cleaning happen in memory only and reach
 // disk at the next commit's journaled DB write. A missing or corrupt
 // (unparseable / failing validation) cache is rebuilt from generation
-// manifests + store artifacts; corrupt existing caches warn, while a
-// cache that has never been created is a normal state and stays silent.
+// manifests + store artifacts; corrupt existing caches warn on
+// mutating loads only (see LoadDatabaseWithOptions), while a cache
+// that has never been created is a normal state and stays silent.
 // Deliberately still fatal: a newer schema_version, an unknown
 // top-level field (both signal a newer binary's format, where silent
 // rebuild would downgrade data), a JSON null tombstone, and legacy
 // promotion conflicts (differing same-Dir records would lose data).
-// readOnly is retained for caller compatibility; every load is now
-// read-only with respect to the filesystem.
+// readOnly suppresses the corrupt-cache derivation warning: a
+// read-only load never rewrites the cache, so warning on every such
+// command (env list etc.) would repeat forever. Mutating loads keep
+// the warning — their commit rewrites the cache, making it
+// one-time-ish. Doctor reports corrupt caches via its own check
+// item (LoadDatabaseWithCacheStatus) instead of the stderr warning.
+// Every load is read-only with respect to the filesystem regardless.
 func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error) {
-	_ = readOnly
+	db, _, _, err := LoadDatabaseWithCacheStatus(path, readOnly)
+	return db, err
+}
+
+// cacheLoadStatus records whether a load found a present-but-corrupt
+// cache and rebuilt the view from generations/store.
+type cacheLoadStatus struct {
+	corrupt bool
+	reason  string
+}
+
+// LoadDatabaseWithCacheStatus is LoadDatabaseWithOptions plus the
+// corrupt-cache verdict, for doctor's report item. A missing cache
+// is not corrupt (it is a normal, silent state).
+func LoadDatabaseWithCacheStatus(path string, readOnly bool) (domain.Database, bool, string, error) {
+	status := &cacheLoadStatus{}
+	db, err := loadDatabaseWithOptions(path, readOnly, status)
+	return db, status.corrupt, status.reason, err
+}
+
+func loadDatabaseWithOptions(path string, readOnly bool, status *cacheLoadStatus) (domain.Database, error) {
 	root := filepath.Dir(filepath.Dir(path))
 	storePath := filepath.Join(root, "store")
 	profilesDir := filepath.Join(root, "profiles")
@@ -70,7 +96,13 @@ func LoadDatabaseWithOptions(path string, readOnly bool) (domain.Database, error
 			return domain.Database{}, apperrors.New("invalid_database", err.Error())
 		}
 		if warn {
-			warnRebuild(path, reason)
+			if status != nil {
+				status.corrupt = true
+				status.reason = reason
+			}
+			if !readOnly {
+				warnRebuild(path, reason)
+			}
 		}
 		return db, nil
 	}
