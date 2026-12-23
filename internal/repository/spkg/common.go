@@ -242,6 +242,13 @@ func FindRepositoryVersionCached(ctx context.Context, settings domain.Settings, 
 		return "", domain.Channel{}, "", domain.RepositoryVersion{}, apperrors.New("package_not_found", requestedName)
 	}
 	sort.Strings(available)
+	deduped := available[:0]
+	for i, v := range available {
+		if i == 0 || v != available[i-1] {
+			deduped = append(deduped, v)
+		}
+	}
+	available = deduped
 	if len(available) > 5 {
 		available = available[len(available)-5:]
 	}
@@ -251,29 +258,62 @@ func FindRepositoryVersionCached(ctx context.Context, settings domain.Settings, 
 	return "", domain.Channel{}, "", domain.RepositoryVersion{}, apperrors.New("version_not_found", detail)
 }
 
-// SelectRepositoryVersionCached resolves the highest version satisfying a constraint.
+// SelectRepositoryVersionCached resolves the version satisfying a
+// constraint using a TOTAL deterministic order (Phase 7, B8), so the
+// result never depends on Go map iteration order or index layout:
+//
+//  1. Channel rank per OrderedChannels(settings, preferred): the
+//     preferred channel (explicit channel pin / qualified-spec pin /
+//     requirer's or installed package's Source, as supplied by the
+//     caller) first, then configured channel order. Callers apply
+//     explicit command-line pins and installed-source preference
+//     BEFORE this selection (see app.resolveDependencyGroup), so this
+//     rank is the channel-preference input that remains here.
+//  2. Highest version satisfying the constraint (version.Compare).
+//  3. Provider package name (normalized), then channel name, then
+//     version string, then entry file — tie-breaks that only matter
+//     for virtual entries (index key != entry.Package) or duplicate
+//     channel names; they make the order total.
+//
+// SPKG/2 index and manifest entries carry no Provides list (the
+// snowpkgEntry schema has no providers field), so virtual provision
+// is expressed only by an index key whose entry.Package names the
+// real provider; step 3 keeps that provider choice deterministic.
 func SelectRepositoryVersionCached(ctx context.Context, settings domain.Settings, name, constraint, preferred string, opts CacheOptions, cache map[string]domain.RepositoryIndex) (string, domain.Channel, string, domain.RepositoryVersion, error) {
 	type candidate struct {
-		repo    string
-		channel domain.Channel
-		ver     string
-		entry   domain.RepositoryVersion
+		repo     string
+		channel  domain.Channel
+		rank     int
+		ver      string
+		entry    domain.RepositoryVersion
+		provider string
 	}
 	candidates := []candidate{}
 	var lastErr error
 	sawIndex := false
 	key := version.NormalizePackageName(name)
-	for _, ch := range OrderedChannels(settings, preferred) {
+	for rank, ch := range OrderedChannels(settings, preferred) {
 		index, err := LoadRepositoryIndexCached(ctx, ch, opts, cache)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		sawIndex = true
-		for ver, entry := range index.Packages[key] {
+		versions := index.Packages[key]
+		vers := make([]string, 0, len(versions))
+		for ver := range versions {
+			vers = append(vers, ver)
+		}
+		sort.Strings(vers)
+		for _, ver := range vers {
+			entry := versions[ver]
 			ok, checkErr := version.Satisfies(ver, constraint)
 			if checkErr == nil && ok {
-				candidates = append(candidates, candidate{repo: ch.Name, channel: ch, ver: ver, entry: entry})
+				provider := entry.Package
+				if provider == "" {
+					provider = name
+				}
+				candidates = append(candidates, candidate{repo: ch.Name, channel: ch, rank: rank, ver: ver, entry: entry, provider: version.NormalizePackageName(provider)})
 			}
 		}
 	}
@@ -284,14 +324,23 @@ func SelectRepositoryVersionCached(ctx context.Context, settings domain.Settings
 		return "", domain.Channel{}, "", domain.RepositoryVersion{}, apperrors.New("dependency_not_found", name+constraint)
 	}
 	sort.Slice(candidates, func(i, j int) bool {
-		cmp, err := version.Compare(candidates[i].ver, candidates[j].ver)
-		if err == nil && cmp != 0 {
+		a, b := candidates[i], candidates[j]
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		if cmp, err := version.Compare(a.ver, b.ver); err == nil && cmp != 0 {
 			return cmp > 0
 		}
-		if candidates[i].repo != candidates[j].repo {
-			return candidates[i].repo < candidates[j].repo
+		if a.provider != b.provider {
+			return a.provider < b.provider
 		}
-		return candidates[i].ver > candidates[j].ver
+		if a.repo != b.repo {
+			return a.repo < b.repo
+		}
+		if a.ver != b.ver {
+			return a.ver < b.ver
+		}
+		return a.entry.File < b.entry.File
 	})
 	best := candidates[0]
 	return best.repo, best.channel, best.ver, best.entry, nil

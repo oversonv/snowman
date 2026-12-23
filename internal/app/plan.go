@@ -146,6 +146,21 @@ type PackagePlan struct {
 	ParallelDownload          bool
 	Opts                      ExecutionOptions
 	resolveStartOnce          *sync.Once
+	// resolveDepth (Phase 7): nesting depth of ResolvePackage calls on
+	// this plan. 0 at entry means this call is a top-level root resolve;
+	// outermost failure cleanup keys off it (see ResolvePackage).
+	resolveDepth int
+	// constraints records every dependency constraint seen for a
+	// normalized package name during this plan's resolution, in
+	// first-seen order, deduplicated. Selection intersects ALL of
+	// them (effectiveConstraint), so a diamond (A→C, B→C) resolves C
+	// once at the highest version satisfying every requirer,
+	// regardless of which requirer is visited first. Records are
+	// monotonic within a plan (not undo-journaled): a constraint from
+	// a rolled-back alternative stays recorded for its name, which is
+	// inert unless that name is selected again — in which case
+	// intersecting it is the conservative choice.
+	constraints map[string][]string
 	// undo is the PERF-09 rollback journal: non-nil only while a
 	// dependency-alternative attempt is in flight (see planUndoJournal).
 	undo *planUndoJournal
@@ -189,6 +204,7 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *PackagePlan {
 		DownloadSizes:    map[string]int64{},
 		PendingDownloads: map[string]pendingPackageDownload{},
 		VerifiedDirs:     map[string]error{},
+		constraints:      map[string][]string{},
 		Opts:             opts,
 		resolveStartOnce: &sync.Once{},
 	}
@@ -355,6 +371,22 @@ func (p *PackagePlan) artifactCandidates(db domain.Database, key string) []domai
 			name := gversion.NormalizePackageName(candidate.Name)
 			index[name] = append(index[name], candidate)
 		}
+		// Phase 7: db.Artifacts is a map; sort each candidate list
+		// so the cached-artifact pick below is deterministic
+		// (first verified match) regardless of iteration order.
+		for name := range index {
+			candidates := index[name]
+			sort.Slice(candidates, func(i, j int) bool {
+				if candidates[i].Dir != candidates[j].Dir {
+					return candidates[i].Dir < candidates[j].Dir
+				}
+				if candidates[i].Version != candidates[j].Version {
+					return candidates[i].Version < candidates[j].Version
+				}
+				return candidates[i].Hash < candidates[j].Hash
+			})
+			index[name] = candidates
+		}
 		p.artifactIndex = index
 		p.artifactIndexMapPtr = mapPtr
 		p.artifactIndexMapLen = len(db.Artifacts)
@@ -408,7 +440,124 @@ func packageFrozen(plan *PackagePlan, db domain.Database, settings domain.Settin
 	return false
 }
 
+// resolutionConflict is one unsatisfiable dependency edge collected
+// during the graph/selection phase (Phase 7). line is the fully
+// rendered "requirer requires dep: detail" entry.
+type resolutionConflict struct {
+	code string
+	line string
+}
+
+// combinedDependencyError renders ALL collected conflicts as one
+// error: detail lines sorted (deterministic regardless of traversal
+// order) and deduplicated, code dependency_conflict when any edge is
+// a conflict, else dependency_not_found — the same two codes the
+// resolver used per-edge before Phase 7; no new codes. cause (the
+// first failure encountered) is preserved in the wrap chain.
+func combinedDependencyError(conflicts []resolutionConflict, cause error) error {
+	lines := make([]string, 0, len(conflicts))
+	code := "dependency_not_found"
+	for _, c := range conflicts {
+		lines = append(lines, c.line)
+		if c.code == "dependency_conflict" {
+			code = "dependency_conflict"
+		}
+	}
+	sort.Strings(lines)
+	deduped := lines[:0]
+	for i, line := range lines {
+		if i == 0 || line != lines[i-1] {
+			deduped = append(deduped, line)
+		}
+	}
+	lines = deduped
+	detail := strings.Join(lines, "; ")
+	if cause != nil {
+		return apperrors.Wrap(code, detail, cause)
+	}
+	return apperrors.New(code, detail)
+}
+
+// recordConstraint stores one dependency constraint for key in
+// first-seen order (deduplicated). Empty constraints are recorded
+// too when nothing else exists — effectiveConstraint decides.
+func (p *PackagePlan) recordConstraint(key, constraint string) {
+	if p.constraints == nil {
+		p.constraints = map[string][]string{}
+	}
+	for _, existing := range p.constraints[key] {
+		if existing == constraint {
+			return
+		}
+	}
+	p.constraints[key] = append(p.constraints[key], constraint)
+}
+
+// effectiveConstraint intersects every recorded constraint for key
+// (comma-joined; version.Satisfies requires all parts to hold).
+// Falls back to the constraint being resolved right now.
+func (p *PackagePlan) effectiveConstraint(key, current string) string {
+	parts := []string{}
+	for _, c := range p.constraints[key] {
+		if strings.TrimSpace(c) != "" {
+			parts = append(parts, c)
+		}
+	}
+	if len(parts) == 0 {
+		return current
+	}
+	joined := strings.Join(parts, ", ")
+	if strings.TrimSpace(current) != "" && !strings.Contains(joined, current) {
+		if joined != "" {
+			joined += ", "
+		}
+		joined += current
+	}
+	return joined
+}
+
+// ResolvePackage is the deterministic solver entry point (Phase 7,
+// B8). Graph collection and selection run purely on index metadata
+// (repositoryLoader) plus installed DB state: dependencies come from
+// the signed index entry, and downloads are DEFERRED as
+// PendingDownloads, executed only by downloadPendingPackages after
+// the caller has resolved every root. Selection is therefore fully
+// decided before any download starts; on outermost failure the
+// pending downloads this call added are removed so a failed resolve
+// never leaves downloads queued (seed-repair attempts nested in an
+// undo checkpoint keep their pre-existing pending set intact).
 func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, repo, name, version string, allowDowngrade bool) error {
+	outermost := plan.resolveDepth == 0
+	var beforePending, beforeSizes map[string]bool
+	if outermost {
+		beforePending = make(map[string]bool, len(plan.PendingDownloads))
+		for k := range plan.PendingDownloads {
+			beforePending[k] = true
+		}
+		beforeSizes = make(map[string]bool, len(plan.DownloadSizes))
+		for k := range plan.DownloadSizes {
+			beforeSizes[k] = true
+		}
+	}
+	plan.resolveDepth++
+	err := resolvePackageInternal(paths, settings, db, plan, repo, name, version, allowDowngrade)
+	plan.resolveDepth--
+	if err != nil && outermost {
+		for k := range plan.PendingDownloads {
+			if !beforePending[k] {
+				delete(plan.PendingDownloads, k)
+			}
+		}
+		for k := range plan.DownloadSizes {
+			if !beforeSizes[k] {
+				delete(plan.DownloadSizes, k)
+			}
+		}
+	}
+	return err
+}
+
+func resolvePackageInternal(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, repo, name, version string, allowDowngrade bool) error {
 	key := gversion.NormalizePackageName(name)
 	// Lane F2 (spec 02 §A): --force bypasses only the downgrade guard
 	// (and, in CheckPackageConflicts, the installed-conflict guard).
@@ -497,7 +646,6 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	}
 
 	plan.putResolving(key)
-	var artifact *domain.PackageArtifact
 	var cachedArtifact *domain.InstalledPackage
 	var plannedPkg *domain.InstalledPackage
 	dependencies := []string{}
@@ -528,7 +676,19 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 		}
 		if cachedArtifact != nil {
 			dependencies = append(dependencies, cachedArtifact.Dependencies...)
-		} else if plan.Opts.DryRun || plan.ParallelDownload {
+		} else {
+			// Phase 7 (B8): graph/selection phase is pure index
+			// metadata in EVERY mode. Dependencies come from the
+			// signed index entry; the download itself is deferred
+			// as a pending download and executed only by
+			// downloadPendingPackages after all roots have been
+			// selected (callers already set ParallelDownload, so
+			// this preserves the production path; the former
+			// serial download-during-resolution branch is gone —
+			// it entangled selection with download callbacks and
+			// could start downloads before later conflicts were
+			// known). Architecture is still verified against the
+			// downloaded manifest in downloadPendingPackages.
 			dependencies = append(dependencies, parseSPKGDependencyList(entry.Dependencies)...)
 			plan.putDownloadSize(key, entry.Size)
 			if !plan.Opts.DryRun {
@@ -548,20 +708,6 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 				Source:       repo,
 				Dependencies: append([]string{}, dependencies...),
 			}
-		} else {
-			resolved, downloadErr := downloadRepositoryPackageWithContext(plan.Opts.context(), channel.URL, name, version, entry, repo)
-			if downloadErr != nil {
-				delete(plan.Resolving, key)
-				return downloadErr
-			}
-			if entry.Architecture != "" && !repositoryEntryArchitectureMatches(entry, resolved.Manifest.Architecture) {
-				delete(plan.Resolving, key)
-				removeArtifactRawPath(resolved)
-				return apperrors.New("invalid_package", "SPKG architecture does not match the signed channel index")
-			}
-			artifact = &resolved
-			plan.putDownloadSize(key, entry.Size)
-			dependencies = append(dependencies, resolved.Manifest.Dependencies...)
 		}
 	}
 
@@ -571,34 +717,43 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 	// callers that build a whole-profile closure retain previously
 	// installed packages themselves (see install.go/update.go).
 	if !plan.Opts.NoDeps {
+		// Phase 7 (B8): collect EVERY unsatisfiable dependency edge
+		// of this package instead of failing on the first, then
+		// report them together (sorted, deduplicated). Sibling
+		// dependencies are still attempted so independent conflicts
+		// surface in one error; no download has started yet because
+		// downloads are deferred pending entries (see above) and
+		// the outermost ResolvePackage wrapper drops them on error.
+		// A dependency_conflict from below (e.g. a violating
+		// command-line pin, spec B.1) keeps its code in its entry
+		// and is not masked as dependency_not_found.
+		var conflicts []resolutionConflict
+		var firstErr error
 		for _, dependency := range dependencies {
 			if dependencyErr := resolveDependencyGroup(paths, settings, db, plan, dependency, repo, effectiveAllowDowngrade); dependencyErr != nil {
-				delete(plan.Resolving, key)
-				if artifact != nil {
-					// This freshly downloaded artifact never enters the plan
-					// on failure, so its temp file is owned here.
-					removeArtifactRawPath(*artifact)
+				if firstErr == nil {
+					firstErr = dependencyErr
 				}
-				// A dependency_conflict from below (e.g. a violating
-				// command-line pin, spec B.1) must not be masked as
-				// dependency_not_found: preserve its code and fold its
-				// detail into this boundary so both sides are named.
-				if appErr, ok := apperrors.As(dependencyErr); ok && appErr.Code == "dependency_conflict" {
-					detail := name + " requires " + dependency
-					if appErr.Detail != "" {
-						detail += ": " + appErr.Detail
+				code := "dependency_not_found"
+				line := name + " requires " + dependency
+				if appErr, ok := apperrors.As(dependencyErr); ok {
+					if appErr.Code == "dependency_conflict" {
+						code = "dependency_conflict"
 					}
-					return apperrors.Wrap("dependency_conflict", detail, dependencyErr)
+					if appErr.Detail != "" {
+						line += ": " + appErr.Detail
+					}
 				}
-				return apperrors.Wrap("dependency_not_found", name+" requires "+dependency, dependencyErr)
+				conflicts = append(conflicts, resolutionConflict{code: code, line: line})
 			}
+		}
+		if len(conflicts) > 0 {
+			delete(plan.Resolving, key)
+			return combinedDependencyError(conflicts, firstErr)
 		}
 	}
 	delete(plan.Resolving, key)
-	if artifact != nil {
-		plan.putArtifact(key, *artifact)
-		plan.putResolved(key, installedPackageFromArtifact(*artifact))
-	} else if cachedArtifact != nil {
+	if cachedArtifact != nil {
 		plan.putResolved(key, *cachedArtifact)
 	} else if plannedPkg != nil {
 		plan.putResolved(key, *plannedPkg)
@@ -806,6 +961,9 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 	for _, alternative := range alternatives {
 		name, constraint := alternative[0], alternative[1]
 		key := gversion.NormalizePackageName(name)
+		// Phase 7: record every constraint edge for this name so
+		// later selection intersects all requirers (diamond rule).
+		plan.recordConstraint(key, constraint)
 		// Lane F2 (spec 02 §B.1): an explicit command-line pin for this
 		// name outranks already-installed and index candidates. A
 		// satisfying pin is resolved exactly (never a second version);
@@ -874,21 +1032,58 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 		if _, hasPin := plan.ExplicitPins[gversion.NormalizePackageName(name)]; hasPin {
 			continue
 		}
-		repo, _, resolvedVersion, selectedEntry, selectErr := repositoryLoader.SelectVersionCached(plan.Opts.context(), settings, name, constraint, preferredRepo, plan.Opts.cacheOptions(), plan.Indexes)
+		key := gversion.NormalizePackageName(name)
+		// Phase 7: intersect ALL constraints recorded for this name
+		// (diamond: A→C and B→C select once, satisfying both), not
+		// just the edge being resolved right now.
+		effective := plan.effectiveConstraint(key, constraint)
+		repo, _, resolvedVersion, selectedEntry, selectErr := repositoryLoader.SelectVersionCached(plan.Opts.context(), settings, name, effective, preferredRepo, plan.Opts.cacheOptions(), plan.Indexes)
 		if selectErr != nil {
 			lastErr = selectErr
 			continue
 		}
 		// resolvedVersion is the provider's real version. When the
 		// dependency named a virtual package, ResolvePackage must look
-		// up the providing package, not the virtual name.
+		// up the providing package, not the virtual name. SPKG/2 has
+		// no Provides list; entry.Package is the only provider signal
+		// and Select's total order makes its choice deterministic.
 		resolveName := name
 		if selectedEntry.Package != "" && gversion.NormalizePackageName(selectedEntry.Package) != gversion.NormalizePackageName(name) {
 			resolveName = selectedEntry.Package
 		}
+		providerKey := gversion.NormalizePackageName(resolveName)
 		plan.undoMark()
+		// Late-arriving constraint (diamond visited in the other
+		// order): an earlier selection for this provider that the
+		// intersected selection supersedes must be evicted before
+		// re-resolving, else ResolvePackage's already-planned
+		// check reports a spurious conflict. Saved copies restore
+		// it if this attempt rolls back (deletes are not journaled).
+		priorResolved, hadResolved := plan.Resolved[providerKey]
+		priorPending, hadPending := plan.PendingDownloads[providerKey]
+		priorSize, hadSize := plan.DownloadSizes[providerKey]
+		priorArtifact, hadArtifact := plan.Artifacts[providerKey]
+		evicted := hadResolved && !gversion.Equal(priorResolved.Version, resolvedVersion)
+		if evicted {
+			delete(plan.Resolved, providerKey)
+			delete(plan.PendingDownloads, providerKey)
+			delete(plan.DownloadSizes, providerKey)
+			delete(plan.Artifacts, providerKey)
+		}
 		if resolveErr := ResolvePackage(paths, settings, db, plan, repo, resolveName, resolvedVersion, allowDowngrade); resolveErr != nil {
 			plan.undoRollback()
+			if evicted {
+				plan.Resolved[providerKey] = priorResolved
+				if hadPending {
+					plan.PendingDownloads[providerKey] = priorPending
+				}
+				if hadSize {
+					plan.DownloadSizes[providerKey] = priorSize
+				}
+				if hadArtifact {
+					plan.Artifacts[providerKey] = priorArtifact
+				}
+			}
 			lastErr = resolveErr
 			continue
 		}
