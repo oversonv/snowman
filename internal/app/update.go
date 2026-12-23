@@ -829,30 +829,123 @@ func UpdateProfileWithPlanWithOptions(paths platform.AppPaths, name string, make
 	return UpdateProfileLoaded(paths, makeCurrent, opts, onPlan, settings, active, db)
 }
 
+// readCurrentGeneration reads the profile's current generation
+// manifest. found=false means there is no current generation
+// pointer (no generation sealed yet).
+func readCurrentGeneration(paths platform.AppPaths, settings domain.Settings) (domain.ProfileGeneration, bool, error) {
+	if settings.ProfileName == "" {
+		return domain.ProfileGeneration{}, false, nil
+	}
+	generationID, err := profilefiles.ReadCurrent(paths.Profiles, settings.ProfileName)
+	if err != nil {
+		return domain.ProfileGeneration{}, false, err
+	}
+	if generationID == "" {
+		return domain.ProfileGeneration{}, false, nil
+	}
+	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, generationID)
+	if err != nil {
+		return domain.ProfileGeneration{}, false, err
+	}
+	generation, err := profilefiles.ReadManifest(manifestPath, settings.ProfileName, generationID)
+	if err != nil {
+		return domain.ProfileGeneration{}, false, err
+	}
+	return generation, true, nil
+}
+
+// channelSnapshotFormatCompatible reports whether a lock-snapshot
+// channel format can be served by a currently configured channel.
+// Configured channels have no format field of their own (every
+// channel resolves through the SPKG loader), and new snapshots
+// always record "spkg"; an empty snapshot format (legacy witness)
+// is compatible, any other recorded format is not.
+func channelSnapshotFormatCompatible(format string) bool {
+	return format == "" || strings.EqualFold(format, "spkg")
+}
+
+// channelRebasesForProfile computes lock-snapshot channel rebases
+// for profiles update ONLY: for each qualified entry whose channel
+// is no longer configured, if the current generation's lock
+// snapshot recorded that channel with a URL that a configured
+// channel now serves under a different name (format compatible),
+// the entry rebinds to that configured channel. This is the
+// channel-rename migration: the snapshot proves the two names
+// denote the same repository (same URL), whereas a URL change
+// proves nothing and keeps today's refusal. Any snapshot-read
+// failure yields no rebases, so the P1 gate below refuses exactly
+// as it did before rebasing existed. env install/remove never
+// consult this helper (see gateTargetProfileWithRebases).
+func channelRebasesForProfile(paths platform.AppPaths, settings domain.Settings) map[string]string {
+	configured := map[string]bool{}
+	for _, ch := range settings.Channels {
+		configured[ch.Name] = true
+	}
+	raw, err := readRawEnabled(settings)
+	if err != nil {
+		return nil
+	}
+	unknown := map[string]bool{}
+	for _, entry := range raw {
+		canonical, _, canonErr := gversion.CanonicalizeStoredSpec(entry)
+		if canonErr != nil {
+			continue
+		}
+		entryChannel, _, _, qualified, parseErr := gversion.ParseStoredSpec(canonical)
+		if parseErr != nil || !qualified {
+			continue
+		}
+		if !configured[entryChannel] {
+			unknown[entryChannel] = true
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	generation, found, genErr := readCurrentGeneration(paths, settings)
+	if genErr != nil || !found || len(generation.Channels) == 0 {
+		// No current generation, pre-P2 generation (no snapshot),
+		// or an unreadable manifest: no rebind evidence. The gate
+		// refuses unknown channels as today.
+		return nil
+	}
+	rebases := map[string]string{}
+	for _, locked := range generation.Channels {
+		if !unknown[locked.Name] || locked.URL == "" || !channelSnapshotFormatCompatible(locked.Format) {
+			continue
+		}
+		for _, ch := range settings.Channels {
+			if ch.URL == locked.URL {
+				// First configured channel (settings order is the
+				// documented preference order) serving the locked
+				// URL wins when several names share one URL.
+				rebases[locked.Name] = ch.Name
+				break
+			}
+		}
+	}
+	if len(rebases) == 0 {
+		return nil
+	}
+	return rebases
+}
+
 // applyLockedGeneration preloads plan.Indexes with the snapshot-store
 // indexes locked by the profile's current generation manifest
 // (ProfileGeneration.Channels), so Find/Select/Resolve all resolve
 // against the locked identities. Missing snapshots warn and leave
 // that channel to live resolution; a corrupt/mismatched snapshot is
-// a hard error from repository.LoadIndexSnapshot.
-func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, opts ExecutionOptions, plan *PackagePlan) error {
-	if settings.ProfileName == "" {
+// a hard error from repository.LoadIndexSnapshot. A locked channel
+// renamed in configuration (rebases) preloads under its new
+// configured name, since URL+format match proves same repository;
+// the rebind itself is warned about (once) by UpdateProfileLoaded.
+func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, opts ExecutionOptions, plan *PackagePlan, rebases map[string]string) error {
+	generation, found, err := readCurrentGeneration(paths, settings)
+	if err != nil {
+		return err
+	}
+	if !found {
 		return nil
-	}
-	generationID, err := profilefiles.ReadCurrent(paths.Profiles, settings.ProfileName)
-	if err != nil {
-		return err
-	}
-	if generationID == "" {
-		return nil
-	}
-	manifestPath, err := profilefiles.ManifestPath(paths.Profiles, settings.ProfileName, generationID)
-	if err != nil {
-		return err
-	}
-	generation, err := profilefiles.ReadManifest(manifestPath, settings.ProfileName, generationID)
-	if err != nil {
-		return err
 	}
 	if len(generation.Channels) == 0 {
 		// Pre-P2 generation: no lock was recorded. Resolve live
@@ -869,7 +962,11 @@ func applyLockedGeneration(paths platform.AppPaths, settings domain.Settings, op
 			config.ReportWarning(fmt.Sprintf("lock snapshot for channel %s has no index identity; resolving against live index", locked.Name))
 			continue
 		}
-		channel, ok := repository.RepositoryChannel(settings, locked.Name)
+		channelName := locked.Name
+		if newName, rebound := rebases[locked.Name]; rebound {
+			channelName = newName
+		}
+		channel, ok := repository.RepositoryChannel(settings, channelName)
 		if !ok {
 			config.ReportWarning(fmt.Sprintf("locked channel %s is not configured; resolving against live indexes", locked.Name))
 			continue
@@ -903,12 +1000,18 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 	if settings.ProfileDeclarationError != "" {
 		return apperrors.New("invalid_config", settings.ProfileDeclarationError)
 	}
+	// Channel-rename rebind (profiles update ONLY): a qualified
+	// entry whose channel was renamed in configuration rebinds to
+	// the configured channel now serving the lock snapshot's URL
+	// (see channelRebasesForProfile). env install/remove keep
+	// refusing unknown channels at their gate.
+	rebases := channelRebasesForProfile(paths, settings)
 	// PROFILE-P1 gate: refuse on an invalid RAW enabled list
 	// (duplicates, "latest", malformed entries) before any
 	// resolution/download/commit — dry-run included. A valid
 	// staged profile is applied as-is below (manually added
 	// packages resolve and install; manually removed ones drop).
-	if _, err := gateTargetProfile(settings, nil); err != nil {
+	if _, err := gateTargetProfileWithRebases(settings, nil, rebases); err != nil {
 		return err
 	}
 	newSettings := config.CloneSettings(settings)
@@ -933,7 +1036,7 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 	// warning; a pre-P2 generation (no Channels) resolves live with
 	// no warning.
 	if !opts.ForceRefresh {
-		if err := applyLockedGeneration(paths, settings, opts, plan); err != nil {
+		if err := applyLockedGeneration(paths, settings, opts, plan, rebases); err != nil {
 			return err
 		}
 	}
@@ -943,9 +1046,14 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 			return err
 		}
 		preferredRepo := ""
+		rebasedFrom := ""
 		if qualified {
 			// Qualified entries resolve ONLY via their channel.
 			preferredRepo = entryChannel
+			if newName, rebound := rebases[entryChannel]; rebound {
+				rebasedFrom = entryChannel
+				preferredRepo = newName
+			}
 		} else if installed, exists := profileDB.Packages[gversion.NormalizePackageName(packageName)]; exists {
 			preferredRepo = installed.Source
 		}
@@ -972,6 +1080,16 @@ func UpdateProfileLoaded(paths platform.AppPaths, makeCurrent bool, opts Executi
 			plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: packageName, Version: resolvedVersion, Channel: repo})
 			if !opts.DryRun {
 				config.ReportWarning(fmt.Sprintf("qualified legacy entry %s to %s", spec, gversion.FormatQualifiedPackageVersion(repo, packageName, resolvedVersion)))
+			}
+		} else if rebasedFrom != "" {
+			// Channel-rename rebind (profiles update ONLY), the
+			// same journaled declaration-delta mechanics as the
+			// qualification migration above: rewrite the entry to
+			// the new channel name in the same commit that seals
+			// the new generation, and warn once per rebound entry.
+			plan.DeclarationDeltas = append(plan.DeclarationDeltas, profileDeclarationDelta{Name: packageName, Version: resolvedVersion, Channel: repo})
+			if !opts.DryRun {
+				config.ReportWarning(fmt.Sprintf("rebased entry %s: channel %s was renamed to %s (same URL in lock snapshot); declaration rewritten to %s", spec, rebasedFrom, repo, gversion.FormatQualifiedPackageVersion(repo, packageName, resolvedVersion)))
 			}
 		}
 	}

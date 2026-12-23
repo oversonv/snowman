@@ -84,6 +84,18 @@ func (s profileGateState) notice(settings domain.Settings) {
 // detection (may be nil/empty for profiles update, which applies
 // staged edits by definition and only needs the validation).
 func gateTargetProfile(settings domain.Settings, installed map[string]domain.InstalledPackage) (profileGateState, error) {
+	return gateTargetProfileWithRebases(settings, installed, nil)
+}
+
+// gateTargetProfileWithRebases is gateTargetProfile with channel
+// rebases accepted in addition to configured channel names.
+// rebases maps a renamed (unknown) channel name to the configured
+// channel it rebinds to (lock-snapshot URL match, computed by the
+// profiles-update applier only). env install/remove never pass
+// rebases: they keep refusing unknown channels, because silently
+// rewriting the user's declaration is a profiles-update migration,
+// not an install-time side effect.
+func gateTargetProfileWithRebases(settings domain.Settings, installed map[string]domain.InstalledPackage, rebases map[string]string) (profileGateState, error) {
 	// Syntax/TOML and entry-grammar failures use sealed installed state;
 	// duplicate/latest/channel gate failures remain strict below.
 	if settings.ProfileDeclarationError != "" {
@@ -97,6 +109,9 @@ func gateTargetProfile(settings domain.Settings, installed map[string]domain.Ins
 	channelNames := make(map[string]bool, len(settings.Channels))
 	for _, ch := range settings.Channels {
 		channelNames[ch.Name] = true
+	}
+	for oldName := range rebases {
+		channelNames[oldName] = true
 	}
 	if err := settingsformat.ValidateEnabledSpecsWithChannels(raw, channelNames); err != nil {
 		return profileGateState{}, gateErrorWithPath(settings, err)
