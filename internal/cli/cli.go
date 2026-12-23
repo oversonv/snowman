@@ -721,6 +721,7 @@ func RunCLI(argv []string) int {
 	// QUAL-11: route config-layer warnings through the CLI renderer so
 	// there is one warning implementation (color/TTY detection, stderr),
 	// rather than config's duplicated fallback writer.
+	resetWarningDedupe()
 	defer config.SetWarningSink(reportWarning)()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

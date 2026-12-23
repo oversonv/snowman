@@ -440,7 +440,22 @@ func renderChannelFetch(entry Channel, status ChannelStatus) {
 	}
 }
 
+// warningSeen dedupes identical warning messages within one CLI
+// invocation: a single run loads the profile more than once
+// (bootstrap + gate re-reads), and identical warnings must not
+// repeat. Reset per RunCLI; direct loader calls in tests bypass
+// this sink and are unaffected.
+var warningSeen = map[string]bool{}
+
+func resetWarningDedupe() {
+	warningSeen = map[string]bool{}
+}
+
 func reportWarning(message string) {
+	if warningSeen[message] {
+		return
+	}
+	warningSeen[message] = true
 	renderWarningTree(os.Stderr, message, "", "", terminalColorsEnabled(os.Stderr))
 }
 
