@@ -51,6 +51,7 @@ type BootstrapResult struct {
 // io_error for lock failure, transaction_failed for recovery failure,
 // and the underlying errors for loads and migrations.
 func Bootstrap(ctx context.Context, paths platform.AppPaths, opts BootstrapOptions) (BootstrapResult, error) {
+	config.ResetLoadWarnings()
 	result := BootstrapResult{Paths: paths}
 	var unlock func()
 	sharedHeld := false

@@ -75,6 +75,26 @@ func SetWarningSink(sink func(string)) (restore func()) {
 	}
 }
 
+// loadWarningSeen dedupes load-time warnings within one invocation:
+// a single CLI run loads the profile more than once (bootstrap +
+// gate re-reads), and identical warnings must not repeat.
+var loadWarningSeen = map[string]bool{}
+
+// ResetLoadWarnings clears load-time warning dedupe. Called once per
+// process by Bootstrap; tests calling loaders directly get a fresh
+// slate by calling it themselves.
+func ResetLoadWarnings() {
+	loadWarningSeen = map[string]bool{}
+}
+
+func reportLoadWarningOnce(key, message string) {
+	if loadWarningSeen[key] {
+		return
+	}
+	loadWarningSeen[key] = true
+	reportWarning(message)
+}
+
 func reportWarning(message string) {
 	warningSinkMu.Lock()
 	var sink func(string)
@@ -392,10 +412,10 @@ func warnConflictingProfilePackages(profile string, enabled []string) {
 				older = append(older, pkgversion.FormatPackageVersion(packageNames[key], version))
 			}
 			newer := pkgversion.FormatPackageVersion(packageNames[key], versions[len(versions)-1])
-			reportWarning(fmt.Sprintf("profile %s contains conflicting versions for %s: %s; newer version %s takes priority", profile, packageNames[key], strings.Join(older, ", "), newer))
+			reportLoadWarningOnce("conflict:"+profile+":"+packageNames[key], fmt.Sprintf("profile %s contains conflicting versions for %s: %s; newer version %s takes priority", profile, packageNames[key], strings.Join(older, ", "), newer))
 		}
 		for _, version := range duplicatesByPackage[key] {
-			reportWarning(fmt.Sprintf("profile %s repeats %s; duplicate entry will be ignored", profile, pkgversion.FormatPackageVersion(packageNames[key], version)))
+			reportLoadWarningOnce("repeat:"+profile+":"+pkgversion.FormatPackageVersion(packageNames[key], version), fmt.Sprintf("profile %s repeats %s; duplicate entry will be ignored", profile, pkgversion.FormatPackageVersion(packageNames[key], version)))
 		}
 	}
 }
