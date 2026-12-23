@@ -7,6 +7,8 @@ import (
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
+	"github.com/oversonv/snowman/internal/store"
+	gversion "github.com/oversonv/snowman/internal/version"
 )
 
 // Phase 7 (B8) deterministic-solver tests. Fixtures use the fake
@@ -140,6 +142,88 @@ func TestSolverDiamondVersionDependentDepsPrunedOnEviction(t *testing.T) {
 			}
 		}
 	}
+}
+
+// assertClosureConsistent: every resolved package's dependency
+// groups are satisfied (by name) within the Resolved set — no
+// dangling edges, i.e. no silently incomplete closure.
+func assertClosureConsistent(t *testing.T, plan *PackagePlan) {
+	t.Helper()
+	for key, pkg := range plan.Resolved {
+		for _, dep := range pkg.Dependencies {
+			alts, err := store.ParseDependencyGroup(dep)
+			if err != nil {
+				t.Fatalf("resolved %s has unparseable dep %q: %v", key, dep, err)
+			}
+			satisfied := false
+			for _, alt := range alts {
+				if _, ok := plan.Resolved[gversion.NormalizePackageName(alt[0])]; ok {
+					satisfied = true
+					break
+				}
+			}
+			if !satisfied {
+				t.Errorf("closure inconsistent: %s (%s) depends on %q but no alternative is in Resolved %v", key, pkg.Version, dep, closureDirs(plan))
+			}
+		}
+	}
+}
+
+// Enclosing alternatives rollback after an eviction+prune (police
+// re-audit must-fix). Fixture: r → [s, p]; s pulls C2 (deps d2).
+// p depends on "x | y". Alternative x → [b, missingx]; b evicts
+// C2→C1 (pruning d2), then missingx fails, so the group rolls the
+// x attempt back and resolves y → c. Rollback must restore C2 AND
+// its pruned dep d2; on 4474e1a prune deletes were not journaled,
+// so C2 came back without d2 — a silently broken closure.
+func TestSolverAlternativesRollbackAfterEvictionPrune(t *testing.T) {
+	index := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{
+		"r": {"1.0.0": solverEntry("r", "1.0.0", "s, p")},
+		"s": {"1.0.0": solverEntry("s", "1.0.0", "c (>=1.0.0)")},
+		"p": {"1.0.0": solverEntry("p", "1.0.0", "x | y")},
+		"x": {"1.0.0": solverEntry("x", "1.0.0", "b, missingx")},
+		"b": {"1.0.0": solverEntry("b", "1.0.0", "c (<2.0.0)")},
+		"y": {"1.0.0": solverEntry("y", "1.0.0", "c")},
+		"c": {
+			"1.0.0": solverEntry("c", "1.0.0", "d1"),
+			"2.0.0": solverEntry("c", "2.0.0", "d2"),
+		},
+		"d1": {"1.0.0": solverEntry("d1", "1.0.0", "")},
+		"d2": {"1.0.0": solverEntry("d2", "1.0.0", "")},
+	}}
+	swapRepositoryLoader(t, fakeRepositoryLoader{indexes: map[string]domain.RepositoryIndex{"main": index}})
+
+	plan := solverPlan()
+	if err := ResolvePackage(platform.AppPaths{}, solverSettings(), domain.Database{}, plan, "main", "r", "1.0.0", false); err != nil {
+		t.Fatalf("resolve r: %v", err)
+	}
+	got := closureDirs(plan)
+	want := map[string]bool{
+		"r": true, "s": true, "p": true, "y": true, "d2": true,
+	}
+	for key := range want {
+		if _, ok := got[key]; !ok {
+			t.Errorf("closure missing %q: %v", key, got)
+		}
+	}
+	if !strings.HasSuffix(got["c"], "@2.0.0") {
+		t.Errorf("c = %q, want restored 2.0.0 (pre-x selection) after rollback", got["c"])
+	}
+	for _, stale := range []string{"x", "b", "d1"} {
+		if _, ok := got[stale]; ok {
+			t.Errorf("stale %q from rolled-back alternative x in closure: %v", stale, got)
+		}
+		if _, ok := plan.PendingDownloads[stale]; ok {
+			t.Errorf("stale %q from rolled-back alternative x in PendingDownloads", stale)
+		}
+	}
+	if _, ok := plan.Resolved["d2"]; !ok {
+		t.Errorf("d2 (dep of restored C2) lost by rollback — prune deletions were not journaled: %v", got)
+	}
+	if _, ok := plan.PendingDownloads["d2"]; !ok {
+		t.Errorf("d2 pending download lost by rollback: %v", plan.PendingDownloads)
+	}
+	assertClosureConsistent(t, plan)
 }
 
 // Two independent unsatisfiable deps must surface in ONE error

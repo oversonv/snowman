@@ -236,7 +236,11 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *PackagePlan {
 // Replace, DownloadSizes and PendingDownloads — exactly the six journaled
 // here. Frozen, RemoveArtifacts, ActivateGeneration and ParallelDownload
 // are set by top-level callers before resolution and never written during
-// it, so the old clone's copies of them were dead weight. VerifiedDirs and
+// it, so the old clone's copies of them were dead weight. (Phase 7
+// follow-up: pruneEvictedSubtree additionally deletes from
+// resolveEdges/constraintSrc, journaled via delEdges/
+// delConstraint* into the edges/constraints segments above.)
+// VerifiedDirs and
 // Indexes are intentionally NOT journaled: clones shared them too
 // (VER-01/PERF-02), and their writes are write-once caches whose retention
 // across a failed alternative is the pre-existing behaviour.
@@ -248,6 +252,7 @@ type planUndoEntry[V any] struct {
 
 type planUndoMark struct {
 	artifacts, resolved, resolving, replace, downloadSizes, pending int
+	edges, constraints                                              int
 }
 
 type planUndoJournal struct {
@@ -258,6 +263,14 @@ type planUndoJournal struct {
 	replace       []planUndoEntry[bool]
 	downloadSizes []planUndoEntry[int64]
 	pending       []planUndoEntry[pendingPackageDownload]
+	// edges / constraints (Phase 7 follow-up): pruneEvictedSubtree
+	// deletions from resolveEdges and constraintSrc are journaled
+	// here so an ENCLOSING alternatives rollback (not just the
+	// eviction attempt's own local snapshot) restores pruned
+	// subtree entries. Constraint entries hold a deep copy of the
+	// whole per-key by-requirer map (value type map[string][]string).
+	edges       []planUndoEntry[[]string]
+	constraints []planUndoEntry[map[string][]string]
 }
 
 func (p *PackagePlan) undoMark() {
@@ -269,6 +282,7 @@ func (p *PackagePlan) undoMark() {
 		artifacts: len(j.artifacts), resolved: len(j.resolved),
 		resolving: len(j.resolving), replace: len(j.replace),
 		downloadSizes: len(j.downloadSizes), pending: len(j.pending),
+		edges: len(j.edges), constraints: len(j.constraints),
 	})
 }
 
@@ -281,6 +295,7 @@ func (p *PackagePlan) undoSuccess() {
 	if len(j.marks) == 0 {
 		j.artifacts, j.resolved, j.resolving = j.artifacts[:0], j.resolved[:0], j.resolving[:0]
 		j.replace, j.downloadSizes, j.pending = j.replace[:0], j.downloadSizes[:0], j.pending[:0]
+		j.edges, j.constraints = j.edges[:0], j.constraints[:0]
 	}
 }
 
@@ -305,12 +320,16 @@ func (p *PackagePlan) undoRollback() {
 	rollbackEntries(j.replace, mark.replace, p.Replace)
 	rollbackEntries(j.downloadSizes, mark.downloadSizes, p.DownloadSizes)
 	rollbackEntries(j.pending, mark.pending, p.PendingDownloads)
+	rollbackEntries(j.edges, mark.edges, p.resolveEdges)
+	rollbackEntries(j.constraints, mark.constraints, p.constraintSrc)
 	j.artifacts = j.artifacts[:mark.artifacts]
 	j.resolved = j.resolved[:mark.resolved]
 	j.resolving = j.resolving[:mark.resolving]
 	j.replace = j.replace[:mark.replace]
 	j.downloadSizes = j.downloadSizes[:mark.downloadSizes]
 	j.pending = j.pending[:mark.pending]
+	j.edges = j.edges[:mark.edges]
+	j.constraints = j.constraints[:mark.constraints]
 	j.marks = j.marks[:len(j.marks)-1]
 }
 
@@ -364,6 +383,124 @@ func (p *PackagePlan) putPendingDownload(key string, value pendingPackageDownloa
 		p.undo.pending = append(p.undo.pending, planUndoEntry[pendingPackageDownload]{key, old, ok})
 	}
 	p.PendingDownloads[key] = value
+}
+
+// Journaled deletes (Phase 7 follow-up): pruneEvictedSubtree removes
+// entries from the six PERF-09 maps plus resolveEdges/constraintSrc.
+// A raw delete would be invisible to an ENCLOSING alternatives-group
+// rollback: the journal would restore the evicted provider's old
+// version (its put was journaled) but not the pruned subtree, leaving
+// a silently broken closure. These helpers record the prior
+// (value, existed) pair exactly like put*, so any enclosing
+// undoRollback restores pruned entries. No-op (and no journal entry)
+// when the key is absent.
+func (p *PackagePlan) delArtifact(key string) {
+	old, ok := p.Artifacts[key]
+	if !ok {
+		return
+	}
+	if p.undoActive() {
+		p.undo.artifacts = append(p.undo.artifacts, planUndoEntry[domain.PackageArtifact]{key, old, ok})
+	}
+	delete(p.Artifacts, key)
+}
+
+func (p *PackagePlan) delResolved(key string) {
+	old, ok := p.Resolved[key]
+	if !ok {
+		return
+	}
+	if p.undoActive() {
+		p.undo.resolved = append(p.undo.resolved, planUndoEntry[domain.InstalledPackage]{key, old, ok})
+	}
+	delete(p.Resolved, key)
+}
+
+func (p *PackagePlan) delReplace(key string) {
+	old, ok := p.Replace[key]
+	if !ok {
+		return
+	}
+	if p.undoActive() {
+		p.undo.replace = append(p.undo.replace, planUndoEntry[bool]{key, old, ok})
+	}
+	delete(p.Replace, key)
+}
+
+func (p *PackagePlan) delDownloadSize(key string) {
+	old, ok := p.DownloadSizes[key]
+	if !ok {
+		return
+	}
+	if p.undoActive() {
+		p.undo.downloadSizes = append(p.undo.downloadSizes, planUndoEntry[int64]{key, old, ok})
+	}
+	delete(p.DownloadSizes, key)
+}
+
+func (p *PackagePlan) delPendingDownload(key string) {
+	old, ok := p.PendingDownloads[key]
+	if !ok {
+		return
+	}
+	if p.undoActive() {
+		p.undo.pending = append(p.undo.pending, planUndoEntry[pendingPackageDownload]{key, old, ok})
+	}
+	delete(p.PendingDownloads, key)
+}
+
+func (p *PackagePlan) delEdges(key string) {
+	old, ok := p.resolveEdges[key]
+	if !ok {
+		return
+	}
+	if p.undoActive() {
+		p.undo.edges = append(p.undo.edges, planUndoEntry[[]string]{key, old, ok})
+	}
+	delete(p.resolveEdges, key)
+}
+
+// copyConstraintEntry deep-copies one constraintSrc entry (outer map
+// plus each requirer's slice) for journaling/snapshotting.
+func copyConstraintEntry(byRequirer map[string][]string) map[string][]string {
+	copied := make(map[string][]string, len(byRequirer))
+	for requirer, list := range byRequirer {
+		copied[requirer] = append([]string(nil), list...)
+	}
+	return copied
+}
+
+// delConstraintKey journaled-deletes a whole constraintSrc entry.
+func (p *PackagePlan) delConstraintKey(key string) {
+	old, ok := p.constraintSrc[key]
+	if !ok {
+		return
+	}
+	if p.undoActive() {
+		p.undo.constraints = append(p.undo.constraints, planUndoEntry[map[string][]string]{key, copyConstraintEntry(old), ok})
+	}
+	delete(p.constraintSrc, key)
+}
+
+// delConstraintRequirer journaled-deletes one requirer's records for
+// key (one journal entry holding the whole pre-delete entry, so
+// rollback restores it wholesale), dropping the key itself when its
+// last requirer goes away.
+func (p *PackagePlan) delConstraintRequirer(key, requirer string) {
+	old, ok := p.constraintSrc[key]
+	if !ok {
+		return
+	}
+	if _, present := old[requirer]; !present {
+		return
+	}
+	if p.undoActive() {
+		p.undo.constraints = append(p.undo.constraints, planUndoEntry[map[string][]string]{key, copyConstraintEntry(old), ok})
+	}
+	delete(p.constraintSrc[key], requirer)
+	if len(p.constraintSrc[key]) == 0 {
+		delete(p.constraintSrc, key)
+	}
 }
 
 // artifactCandidates returns db.Artifacts entries with the given normalized
@@ -567,7 +704,10 @@ func (p *PackagePlan) recordRoot(key string) {
 
 // evictionSnapshot captures everything pruneEvictedSubtree removed,
 // so a failed re-resolution attempt can restore the pre-eviction
-// state exactly (deletes are outside the undo journal).
+// state exactly. Prune deletions are also undo-journaled (del*
+// helpers), so enclosing rollbacks restore them too; this local
+// snapshot makes the immediate-attempt restore independent of
+// journal replay order (values are identical, writes idempotent).
 type evictionSnapshot struct {
 	keys        []string // pruned keys + provider key
 	resolved    map[string]domain.InstalledPackage
@@ -735,28 +875,37 @@ func (p *PackagePlan) pruneEvictedSubtree(providerKey string) *evictionSnapshot 
 		}
 		snap.constraints[key] = copied
 	}
-	// Apply deletions.
+	// Apply deletions — journaled (del* helpers), so an enclosing
+	// alternatives-group rollback restores the pruned subtree, not
+	// just this attempt's local snapshot (police re-audit must-fix).
+	// Interaction: on failure of THIS attempt, undoRollback replays
+	// these journal entries (restoring the same values the local
+	// snapshot holds) and restoreEvictionSnapshot then writes the
+	// identical values again — idempotent, no double-apply; the
+	// journal segment is truncated by the rollback either way.
 	for _, key := range pruned {
-		delete(p.Resolved, key)
-		delete(p.PendingDownloads, key)
-		delete(p.DownloadSizes, key)
-		delete(p.Artifacts, key)
-		delete(p.Replace, key)
-		delete(p.resolveEdges, key)
+		p.delResolved(key)
+		p.delPendingDownload(key)
+		p.delDownloadSize(key)
+		p.delArtifact(key)
+		p.delReplace(key)
+		p.delEdges(key)
 	}
-	delete(p.resolveEdges, providerKey)
+	p.delEdges(providerKey)
 	for key := range snap.constraints {
 		if deadRequirers[key] {
-			delete(p.constraintSrc, key)
+			p.delConstraintKey(key)
 			continue
 		}
+		dead := []string{}
 		for requirer := range p.constraintSrc[key] {
 			if deadRequirers[requirer] {
-				delete(p.constraintSrc[key], requirer)
+				dead = append(dead, requirer)
 			}
 		}
-		if len(p.constraintSrc[key]) == 0 {
-			delete(p.constraintSrc, key)
+		sort.Strings(dead)
+		for _, requirer := range dead {
+			p.delConstraintRequirer(key, requirer)
 		}
 	}
 	return snap
