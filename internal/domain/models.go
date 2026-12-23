@@ -209,6 +209,12 @@ type PackageInfo struct {
 	Description       string   `json:"description,omitempty"`
 	InstalledVersion  string   `json:"installed_version,omitempty"`
 	AvailableVersions []string `json:"available_versions,omitempty"`
+	// MaintainerScripts lists the package's maintainer scripts
+	// (never executed — INT-01), when known: from the installed
+	// record at the inspected/resolved version. Repository index
+	// entries do not carry scripts, so an uninstalled package
+	// reports none. Additive field (omitempty).
+	MaintainerScripts []string `json:"maintainer_scripts,omitempty"`
 }
 
 // PackageFilesReport lists store files and entrypoints for an installed package.

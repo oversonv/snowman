@@ -220,5 +220,5 @@ func TestCLIReportWireFormat(t *testing.T) {
 	})
 	assertNoKeys(t, "PackageInfo", got,
 		"dependencies", "host_dependencies", "provides", "description",
-		"installed_version", "available_versions")
+		"installed_version", "available_versions", "maintainer_scripts")
 }

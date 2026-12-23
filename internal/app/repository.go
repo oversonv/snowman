@@ -322,7 +322,7 @@ func SearchRepositoryPackagesWithOptions(ctx context.Context, settings domain.Se
 }
 
 func inspectInstalledPackage(settings domain.Settings, packages map[string]domain.InstalledPackage, pkg domain.InstalledPackage) domain.PackageInfo {
-	return domain.PackageInfo{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Architecture: pkg.Architecture, Size: pkg.Size, Dependencies: strings.Join(pkg.Dependencies, ", "), Description: pkg.Description, InstalledVersion: pkg.Version}
+	return domain.PackageInfo{Channel: pkg.Source, Name: pkg.Name, Version: pkg.Version, Architecture: pkg.Architecture, Size: pkg.Size, Dependencies: strings.Join(pkg.Dependencies, ", "), Description: pkg.Description, InstalledVersion: pkg.Version, MaintainerScripts: append([]string(nil), pkg.MaintainerScripts...)}
 }
 
 func InspectRepositoryPackageWithOptions(ctx context.Context, settings domain.Settings, db domain.Database, spec string, cacheOpts repository.CacheOptions) (domain.PackageInfo, error) {
@@ -360,8 +360,16 @@ func InspectRepositoryPackageWithOptions(ctx context.Context, settings domain.Se
 		displayName = name
 	}
 	installedVer := ""
+	var maintainerScripts []string
 	if pkg, ok := installed[key]; ok {
 		installedVer = pkg.Version
+		// Index entries carry no maintainer scripts; only the
+		// installed record at exactly the resolved version knows
+		// them. Any other version reports none rather than
+		// paraphrasing a different package's scripts.
+		if gversion.Equal(pkg.Version, resolvedVer) {
+			maintainerScripts = append([]string(nil), pkg.MaintainerScripts...)
+		}
 	}
 	return domain.PackageInfo{
 		Channel:           chName,
@@ -373,5 +381,6 @@ func InspectRepositoryPackageWithOptions(ctx context.Context, settings domain.Se
 		Description:       entry.Description,
 		InstalledVersion:  installedVer,
 		AvailableVersions: available,
+		MaintainerScripts: maintainerScripts,
 	}, nil
 }

@@ -278,6 +278,21 @@ func renderPackageChangesToWithRemoveVerb(writer io.Writer, packages []PackageTr
 	}
 }
 
+// renderMaintainerScriptNoticeTo renders the "scripts are not
+// executed" note for one install-like item. Coverage (residuals
+// Item 4 recon): every summary flow funnels through here —
+// install/remove/autoremove (renderPackageChangesTo), dry-run
+// (renderDryRunChangesTo), env update and profiles update
+// (renderEnvironmentUpdateResultTo / renderUpdateResultTo, both via
+// renderPackageChangesTo), rollback (renderRollbackPackageChanges),
+// and no-download installs (renderInstallNoopTo). Remove items are
+// excluded (nothing was installed). --quiet deliberately does NOT
+// suppress this notice: --quiet silences progress narration only
+// (renderResolvedTo, progress objects), while summaries stay
+// visible — and "maintainer scripts never execute" is
+// result-relevant safety information, not narration. The mutating
+// ops are not --json commands; their JSON-free summaries carry the
+// notice as text, and env info exposes the same fact as a field.
 func renderMaintainerScriptNoticeTo(writer io.Writer, item PackageTransactionItem) {
 	if len(item.Package.MaintainerScripts) == 0 || item.Action == "Remove" {
 		return
@@ -292,6 +307,13 @@ func renderInstallNoop(plan app.PackageInstallPlan) {
 }
 
 func renderInstallNoopTo(writer io.Writer, plan app.PackageInstallPlan) {
+	// Maintainer-script notice (residuals Item 4 gap): a
+	// no-download install is still an install of the root's
+	// scripts — the summary must not silently skip the notice
+	// just because no package changed.
+	notice := func(pkg InstalledPackage) {
+		renderMaintainerScriptNoticeTo(writer, PackageTransactionItem{Action: "Install", Package: pkg})
+	}
 	if len(plan.Roots) > 1 {
 		for _, root := range plan.Roots {
 			switch {
@@ -302,18 +324,22 @@ func renderInstallNoopTo(writer io.Writer, plan app.PackageInstallPlan) {
 			default:
 				fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(root.Root.Name, root.Root.Version))
 			}
+			notice(root.Root)
 		}
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir && !plan.ExplicitlyAdded {
 		fmt.Fprintf(writer, "%s %s\n", uvSummaryLabel("Already up to date:"), uvPackageRef(plan.Root.Name, plan.Root.Version))
+		notice(plan.Root)
 		return
 	}
 	if plan.HadPrevious && plan.Root.Dir == plan.Previous.Dir {
 		fmt.Fprintf(writer, "%s %s to the profile; package files were already available.\n", uvSummaryLabel("Added"), uvPackageRef(plan.Root.Name, plan.Root.Version))
+		notice(plan.Root)
 		return
 	}
 	fmt.Fprintf(writer, "%s %s; no download was needed.\n", uvDim("Using stored files for"), uvPackageRef(plan.Root.Name, plan.Root.Version))
+	notice(plan.Root)
 }
 
 func renderUpdateResultTo(writer io.Writer, plan app.PackageUpdatePlan, elapsed time.Duration) {
@@ -690,6 +716,14 @@ func renderPackageInfo(info PackageInfo) {
 			}
 		}
 		printInlineList("Depends", deps)
+	}
+	if len(info.MaintainerScripts) > 0 {
+		// Scripts are listed for visibility only — they are never
+		// executed (INT-01), same fact the install summaries note.
+		fmt.Printf("%s %s %s\n",
+			styleUsage("Maintainer scripts:", colorUsageHeading, colored),
+			styleUsage(strings.Join(info.MaintainerScripts, ", "), colorUsageBright, colored),
+			styleUsage("(never executed)", colorUsageLightGray, colored))
 	}
 
 	printInlineList("Versions", info.AvailableVersions)

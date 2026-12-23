@@ -47,6 +47,7 @@ func TestRenderPackageInfoFieldsAndLists(t *testing.T) {
 			Dependencies:      "libc6 (>= 2.17), libssl3, zlib1g | libz",
 			HostDependencies:  []string{"ca-certificates"},
 			InstalledVersion:  "3.15.2",
+			MaintainerScripts: []string{"postinst", "postrm"},
 			AvailableVersions: []string{"3.14.0", "3.15.2"},
 			Description:       "Line one.\n\nLine two.",
 		})
@@ -59,6 +60,7 @@ func TestRenderPackageInfoFieldsAndLists(t *testing.T) {
 		"Size: 1.00 MiB\n" +
 		"Status: installed (3.15.2)\n" +
 		"Depends: libc6 (>= 2.17), libssl3, zlib1g | libz\n" +
+		"Maintainer scripts: postinst, postrm (never executed)\n" +
 		"Versions: 3.14.0, 3.15.2\n" +
 		"Description: Line one.\n" +
 		"Line two.\n"
