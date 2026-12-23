@@ -45,6 +45,8 @@ Default channels:
 |---|---|---|
 | `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / SPKG/2 / signed `index.json` |
 
+Channel order in `channels.json` is preference order: for unqualified names, resolution prefers the requirer's (or installed package's) channel first, then earlier channels in `channels.json` order, taking the highest satisfying version in the first channel that has one. A qualified `channel#name#version` spec always pins its channel regardless of order.
+
 ```sh
 snowman env search neofetch
 snowman env install spkg#neofetch#latest
@@ -172,6 +174,8 @@ curl -fsSL https://raw.githubusercontent.com/oversonv/snowman/main/install.sh | 
 | Канал | Источник | Формат |
 |---|---|---|
 | `spkg` | `oversonv.github.io/snowpkg` | `.spkg` / SPKG/2 / подписанный `index.json` |
+
+Порядок каналов в `channels.json` — это порядок предпочтения: для неквалифицированных имён разрешение сначала предпочитает канал запрашивающего пакета (или установленного пакета), затем более ранние каналы в порядке `channels.json`, выбирая наибольшую подходящую версию в первом канале, где она есть. Квалифицированная спецификация `channel#name#version` всегда фиксирует свой канал независимо от порядка.
 
 ```sh
 snowman env search neofetch

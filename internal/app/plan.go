@@ -150,17 +150,28 @@ type PackagePlan struct {
 	// this plan. 0 at entry means this call is a top-level root resolve;
 	// outermost failure cleanup keys off it (see ResolvePackage).
 	resolveDepth int
-	// constraints records every dependency constraint seen for a
-	// normalized package name during this plan's resolution, in
-	// first-seen order, deduplicated. Selection intersects ALL of
-	// them (effectiveConstraint), so a diamond (A→C, B→C) resolves C
-	// once at the highest version satisfying every requirer,
-	// regardless of which requirer is visited first. Records are
-	// monotonic within a plan (not undo-journaled): a constraint from
-	// a rolled-back alternative stays recorded for its name, which is
-	// inert unless that name is selected again — in which case
-	// intersecting it is the conservative choice.
-	constraints map[string][]string
+	// constraintSrc records every dependency constraint seen for a
+	// normalized package name during this plan's resolution, keyed by
+	// REQUIRER (the package whose dependency edge carried it), each
+	// list in first-seen order, deduplicated. Selection intersects
+	// ALL of them (effectiveConstraint), so a diamond (A→C, B→C)
+	// resolves C once at the highest version satisfying every
+	// requirer, regardless of which requirer is visited first.
+	// Provenance matters on eviction: constraints recorded by an
+	// evicted version's edges are dropped with its subtree (see
+	// pruneEvictedSubtree); constraints recorded by other requirers
+	// of the same name survive. Records are otherwise monotonic
+	// within a plan (not undo-journaled).
+	constraintSrc map[string]map[string][]string
+	// resolveEdges is the direct-edge provenance of current
+	// selections: parent key -> child keys its successful dependency
+	// walk resolved. Together with resolutionRoots it lets eviction
+	// prune exactly the packages reachable only through the evicted
+	// version (police must-fix, SOLVER-P7).
+	resolveEdges map[string][]string
+	// resolutionRoots marks keys resolved through outermost
+	// ResolvePackage calls — the reachability seeds for pruning.
+	resolutionRoots map[string]bool
 	// undo is the PERF-09 rollback journal: non-nil only while a
 	// dependency-alternative attempt is in flight (see planUndoJournal).
 	undo *planUndoJournal
@@ -204,7 +215,9 @@ func newPackagePlanWithOptions(opts ExecutionOptions) *PackagePlan {
 		DownloadSizes:    map[string]int64{},
 		PendingDownloads: map[string]pendingPackageDownload{},
 		VerifiedDirs:     map[string]error{},
-		constraints:      map[string][]string{},
+		constraintSrc:    map[string]map[string][]string{},
+		resolveEdges:     map[string][]string{},
+		resolutionRoots:  map[string]bool{},
 		Opts:             opts,
 		resolveStartOnce: &sync.Once{},
 	}
@@ -478,42 +491,312 @@ func combinedDependencyError(conflicts []resolutionConflict, cause error) error 
 	return apperrors.New(code, detail)
 }
 
-// recordConstraint stores one dependency constraint for key in
-// first-seen order (deduplicated). Empty constraints are recorded
-// too when nothing else exists — effectiveConstraint decides.
-func (p *PackagePlan) recordConstraint(key, constraint string) {
-	if p.constraints == nil {
-		p.constraints = map[string][]string{}
+// recordConstraint stores one dependency constraint for key under
+// its requirer (empty requirer = unattributed edge, never pruned by
+// an eviction), first-seen order, deduplicated by exact equality.
+// Empty constraints are recorded too — effectiveConstraint decides.
+func (p *PackagePlan) recordConstraint(key, requirer, constraint string) {
+	if p.constraintSrc == nil {
+		p.constraintSrc = map[string]map[string][]string{}
 	}
-	for _, existing := range p.constraints[key] {
+	if p.constraintSrc[key] == nil {
+		p.constraintSrc[key] = map[string][]string{}
+	}
+	for _, existing := range p.constraintSrc[key][requirer] {
 		if existing == constraint {
 			return
 		}
 	}
-	p.constraints[key] = append(p.constraints[key], constraint)
+	p.constraintSrc[key][requirer] = append(p.constraintSrc[key][requirer], constraint)
 }
 
 // effectiveConstraint intersects every recorded constraint for key
-// (comma-joined; version.Satisfies requires all parts to hold).
-// Falls back to the constraint being resolved right now.
+// from every requirer (comma-joined; version.Satisfies requires all
+// parts to hold; requirers iterated in sorted order for a stable
+// string). The current edge's constraint is included by exact-part
+// membership, never substring matching. Falls back to current alone.
 func (p *PackagePlan) effectiveConstraint(key, current string) string {
 	parts := []string{}
-	for _, c := range p.constraints[key] {
-		if strings.TrimSpace(c) != "" {
-			parts = append(parts, c)
+	seen := map[string]bool{}
+	add := func(c string) {
+		if strings.TrimSpace(c) == "" || seen[c] {
+			return
+		}
+		seen[c] = true
+		parts = append(parts, c)
+	}
+	requirers := make([]string, 0, len(p.constraintSrc[key]))
+	for requirer := range p.constraintSrc[key] {
+		requirers = append(requirers, requirer)
+	}
+	sort.Strings(requirers)
+	for _, requirer := range requirers {
+		for _, c := range p.constraintSrc[key][requirer] {
+			add(c)
 		}
 	}
-	if len(parts) == 0 {
-		return current
+	add(current)
+	return strings.Join(parts, ", ")
+}
+
+// recordEdge notes that parent's successful dependency walk resolved
+// child (direct edge provenance for eviction pruning).
+func (p *PackagePlan) recordEdge(parent, child string) {
+	if parent == "" || child == "" {
+		return
 	}
-	joined := strings.Join(parts, ", ")
-	if strings.TrimSpace(current) != "" && !strings.Contains(joined, current) {
-		if joined != "" {
-			joined += ", "
+	if p.resolveEdges == nil {
+		p.resolveEdges = map[string][]string{}
+	}
+	for _, existing := range p.resolveEdges[parent] {
+		if existing == child {
+			return
 		}
-		joined += current
 	}
-	return joined
+	p.resolveEdges[parent] = append(p.resolveEdges[parent], child)
+}
+
+// recordRoot marks a key resolved through an outermost
+// ResolvePackage call (reachability seed for pruning).
+func (p *PackagePlan) recordRoot(key string) {
+	if p.resolutionRoots == nil {
+		p.resolutionRoots = map[string]bool{}
+	}
+	p.resolutionRoots[key] = true
+}
+
+// evictionSnapshot captures everything pruneEvictedSubtree removed,
+// so a failed re-resolution attempt can restore the pre-eviction
+// state exactly (deletes are outside the undo journal).
+type evictionSnapshot struct {
+	keys        []string // pruned keys + provider key
+	resolved    map[string]domain.InstalledPackage
+	pending     map[string]pendingPackageDownload
+	sizes       map[string]int64
+	artifacts   map[string]domain.PackageArtifact
+	replace     map[string]bool
+	edges       map[string][]string
+	edgePresent map[string]bool
+	constraints map[string]map[string][]string // affected key -> requirer -> list copy
+}
+
+// pruneEvictedSubtree removes, for the evicted providerKey, every
+// package reachable ONLY through the evicted version's dependency
+// edges (police must-fix: stale transitive entries from the evicted
+// version otherwise leak into the closure, making it visit-order
+// dependent). Reachability is re-derived from the roots over the
+// CURRENT selections' edges (recorded resolveEdges unioned with
+// edges parsed from Resolved.Dependencies, which covers installed/
+// seeded packages whose walks predate edge recording), never
+// traversing the evicted version's outgoing edges. Constraint
+// records written by evicted/pruned requirers are dropped;
+// records from surviving requirers of the same names stay. The
+// provider's own entries and outgoing records are dropped too
+// (its new selection re-records them). Returns a snapshot for
+// rollback. Graph phase only — no downloads are started here.
+func (p *PackagePlan) pruneEvictedSubtree(providerKey string) *evictionSnapshot {
+	// Old subtree: providerKey plus everything reachable from it
+	// over recorded edges.
+	subtree := map[string]bool{providerKey: true}
+	queue := []string{providerKey}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, child := range p.resolveEdges[cur] {
+			if !subtree[child] {
+				subtree[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	// Adjacency over current selections: recorded edges unioned
+	// with edges parsed from each resolved package's dependency
+	// specs (alternatives that name a resolved key; virtual names
+	// resolve via recorded edges only).
+	adjacency := map[string][]string{}
+	addEdge := func(from, to string) {
+		if from == to {
+			return
+		}
+		for _, existing := range adjacency[from] {
+			if existing == to {
+				return
+			}
+		}
+		adjacency[from] = append(adjacency[from], to)
+	}
+	for from, children := range p.resolveEdges {
+		for _, child := range children {
+			addEdge(from, child)
+		}
+	}
+	for from, pkg := range p.Resolved {
+		for _, dep := range pkg.Dependencies {
+			alts, parseErr := store.ParseDependencyGroup(dep)
+			if parseErr != nil {
+				continue
+			}
+			for _, alt := range alts {
+				key := gversion.NormalizePackageName(alt[0])
+				if _, ok := p.Resolved[key]; ok {
+					addEdge(from, key)
+				}
+			}
+		}
+	}
+	// Reachable from roots without traversing the evicted
+	// version's outgoing edges.
+	reachable := map[string]bool{}
+	var visit func(key string)
+	visit = func(key string) {
+		if reachable[key] {
+			return
+		}
+		reachable[key] = true
+		if key == providerKey {
+			return // old outgoing edges die with the evicted version
+		}
+		for _, child := range adjacency[key] {
+			visit(child)
+		}
+	}
+	for root := range p.resolutionRoots {
+		visit(root)
+	}
+	for root := range p.ExplicitRoots {
+		visit(root)
+	}
+	pruned := []string{}
+	for key := range subtree {
+		if key != providerKey && !reachable[key] {
+			pruned = append(pruned, key)
+		}
+	}
+	sort.Strings(pruned)
+
+	snap := &evictionSnapshot{
+		keys:        append(append([]string{}, pruned...), providerKey),
+		resolved:    map[string]domain.InstalledPackage{},
+		pending:     map[string]pendingPackageDownload{},
+		sizes:       map[string]int64{},
+		artifacts:   map[string]domain.PackageArtifact{},
+		replace:     map[string]bool{},
+		edges:       map[string][]string{},
+		edgePresent: map[string]bool{},
+		constraints: map[string]map[string][]string{},
+	}
+	for _, key := range snap.keys {
+		if v, ok := p.Resolved[key]; ok {
+			snap.resolved[key] = v
+		}
+		if v, ok := p.PendingDownloads[key]; ok {
+			snap.pending[key] = v
+		}
+		if v, ok := p.DownloadSizes[key]; ok {
+			snap.sizes[key] = v
+		}
+		if v, ok := p.Artifacts[key]; ok {
+			snap.artifacts[key] = v
+		}
+		if v, ok := p.Replace[key]; ok {
+			snap.replace[key] = v
+		}
+		if edges, ok := p.resolveEdges[key]; ok {
+			snap.edges[key] = append([]string(nil), edges...)
+			snap.edgePresent[key] = true
+		}
+	}
+	// Constraint records to drop: those written BY the provider or
+	// any pruned requirer, wherever they were recorded.
+	deadRequirers := map[string]bool{providerKey: true}
+	for _, key := range pruned {
+		deadRequirers[key] = true
+	}
+	for key, byRequirer := range p.constraintSrc {
+		drop := false
+		for requirer := range byRequirer {
+			if deadRequirers[requirer] {
+				drop = true
+				break
+			}
+		}
+		// Pruned packages also lose records ABOUT them from
+		// surviving requirers: they are no longer selected, and a
+		// later live edge re-records on demand.
+		if deadRequirers[key] {
+			drop = true
+		}
+		if !drop {
+			continue
+		}
+		copied := map[string][]string{}
+		for requirer, list := range byRequirer {
+			copied[requirer] = append([]string(nil), list...)
+		}
+		snap.constraints[key] = copied
+	}
+	// Apply deletions.
+	for _, key := range pruned {
+		delete(p.Resolved, key)
+		delete(p.PendingDownloads, key)
+		delete(p.DownloadSizes, key)
+		delete(p.Artifacts, key)
+		delete(p.Replace, key)
+		delete(p.resolveEdges, key)
+	}
+	delete(p.resolveEdges, providerKey)
+	for key := range snap.constraints {
+		if deadRequirers[key] {
+			delete(p.constraintSrc, key)
+			continue
+		}
+		for requirer := range p.constraintSrc[key] {
+			if deadRequirers[requirer] {
+				delete(p.constraintSrc[key], requirer)
+			}
+		}
+		if len(p.constraintSrc[key]) == 0 {
+			delete(p.constraintSrc, key)
+		}
+	}
+	return snap
+}
+
+// restoreEvictionSnapshot undoes pruneEvictedSubtree (called after
+// undoRollback when the re-resolution attempt failed).
+func (p *PackagePlan) restoreEvictionSnapshot(snap *evictionSnapshot) {
+	if snap == nil {
+		return
+	}
+	for _, key := range snap.keys {
+		if v, ok := snap.resolved[key]; ok {
+			p.Resolved[key] = v
+		}
+		if v, ok := snap.pending[key]; ok {
+			p.PendingDownloads[key] = v
+		}
+		if v, ok := snap.sizes[key]; ok {
+			p.DownloadSizes[key] = v
+		}
+		if v, ok := snap.artifacts[key]; ok {
+			p.Artifacts[key] = v
+		}
+		if v, ok := snap.replace[key]; ok {
+			p.Replace[key] = v
+		}
+		if snap.edgePresent[key] {
+			p.resolveEdges[key] = append([]string(nil), snap.edges[key]...)
+		} else {
+			delete(p.resolveEdges, key)
+		}
+	}
+	for key, byRequirer := range snap.constraints {
+		copied := map[string][]string{}
+		for requirer, list := range byRequirer {
+			copied[requirer] = append([]string(nil), list...)
+		}
+		p.constraintSrc[key] = copied
+	}
 }
 
 // ResolvePackage is the deterministic solver entry point (Phase 7,
@@ -538,6 +821,9 @@ func ResolvePackage(paths platform.AppPaths, settings domain.Settings, db domain
 		for k := range plan.DownloadSizes {
 			beforeSizes[k] = true
 		}
+		// Outermost call = a root of this plan's graph (also when
+		// later roots are resolved sequentially on the same plan).
+		plan.recordRoot(gversion.NormalizePackageName(name))
 	}
 	plan.resolveDepth++
 	err := resolvePackageInternal(paths, settings, db, plan, repo, name, version, allowDowngrade)
@@ -730,7 +1016,11 @@ func resolvePackageInternal(paths platform.AppPaths, settings domain.Settings, d
 		var conflicts []resolutionConflict
 		var firstErr error
 		for _, dependency := range dependencies {
-			if dependencyErr := resolveDependencyGroup(paths, settings, db, plan, dependency, repo, effectiveAllowDowngrade); dependencyErr != nil {
+			childKey, dependencyErr := resolveDependencyGroup(paths, settings, db, plan, key, dependency, repo, effectiveAllowDowngrade)
+			if dependencyErr == nil {
+				plan.recordEdge(key, childKey)
+			}
+			if dependencyErr != nil {
 				if firstErr == nil {
 					firstErr = dependencyErr
 				}
@@ -952,10 +1242,16 @@ func installedPackageFromArtifact(artifact domain.PackageArtifact) domain.Instal
 	}
 }
 
-func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, dependency, preferredRepo string, allowDowngrade bool) error {
+// resolveDependencyGroup resolves one dependency group (alternatives
+// "a | b") and returns the normalized key of the package that
+// satisfied it ("" on failure), so callers can record the direct
+// edge for eviction pruning. requirer is the normalized key of the
+// package whose edge this is ("" when unattributed, e.g. seed
+// repair) and stamps constraint provenance.
+func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, requirer, dependency, preferredRepo string, allowDowngrade bool) (string, error) {
 	alternatives, err := store.ParseDependencyGroup(dependency)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var lastErr error
 	for _, alternative := range alternatives {
@@ -963,7 +1259,7 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 		key := gversion.NormalizePackageName(name)
 		// Phase 7: record every constraint edge for this name so
 		// later selection intersects all requirers (diamond rule).
-		plan.recordConstraint(key, constraint)
+		plan.recordConstraint(key, requirer, constraint)
 		// Lane F2 (spec 02 §B.1): an explicit command-line pin for this
 		// name outranks already-installed and index candidates. A
 		// satisfying pin is resolved exactly (never a second version);
@@ -978,10 +1274,10 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 				continue
 			}
 			if planned, exists := plan.Artifacts[key]; exists && gversion.Equal(planned.Manifest.Version, pin.Version) {
-				return nil
+				return key, nil
 			}
 			if resolved, exists := plan.Resolved[key]; exists && gversion.Equal(resolved.Version, pin.Version) {
-				return nil
+				return key, nil
 			}
 			pinRepo := pin.Repo
 			if pinRepo == "" {
@@ -994,15 +1290,15 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 				continue
 			}
 			plan.undoSuccess()
-			return nil
+			return key, nil
 		}
 		if planned, exists := plan.Artifacts[key]; exists {
 			if satisfied, checkErr := gversion.Satisfies(planned.Manifest.Version, constraint); checkErr == nil && satisfied {
-				return nil
+				return key, nil
 			}
 		} else if resolved, exists := plan.Resolved[key]; exists {
 			if satisfied, checkErr := gversion.Satisfies(resolved.Version, constraint); checkErr == nil && satisfied {
-				return nil
+				return key, nil
 			}
 		}
 		if installed, exists := db.Packages[key]; exists {
@@ -1014,7 +1310,7 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 					// root silently drop its transitive dependencies from the closure.
 					plan.putResolved(key, installed)
 					plan.undoSuccess()
-					return nil
+					return key, nil
 				} else {
 					plan.undoRollback()
 					lastErr = closureErr
@@ -1057,43 +1353,30 @@ func resolveDependencyGroup(paths platform.AppPaths, settings domain.Settings, d
 		// order): an earlier selection for this provider that the
 		// intersected selection supersedes must be evicted before
 		// re-resolving, else ResolvePackage's already-planned
-		// check reports a spurious conflict. Saved copies restore
-		// it if this attempt rolls back (deletes are not journaled).
-		priorResolved, hadResolved := plan.Resolved[providerKey]
-		priorPending, hadPending := plan.PendingDownloads[providerKey]
-		priorSize, hadSize := plan.DownloadSizes[providerKey]
-		priorArtifact, hadArtifact := plan.Artifacts[providerKey]
-		evicted := hadResolved && !gversion.Equal(priorResolved.Version, resolvedVersion)
-		if evicted {
-			delete(plan.Resolved, providerKey)
-			delete(plan.PendingDownloads, providerKey)
-			delete(plan.DownloadSizes, providerKey)
-			delete(plan.Artifacts, providerKey)
+		// check reports a spurious conflict. Eviction prunes the
+		// provider AND every package reachable only through the
+		// evicted version's edges (with their constraint records),
+		// else stale transitive entries leak into the closure and
+		// make it visit-order dependent (police must-fix). The
+		// snapshot restores all of it if this attempt rolls back
+		// (deletes are not journaled).
+		var snap *evictionSnapshot
+		if priorResolved, hadResolved := plan.Resolved[providerKey]; hadResolved && !gversion.Equal(priorResolved.Version, resolvedVersion) {
+			snap = plan.pruneEvictedSubtree(providerKey)
 		}
 		if resolveErr := ResolvePackage(paths, settings, db, plan, repo, resolveName, resolvedVersion, allowDowngrade); resolveErr != nil {
 			plan.undoRollback()
-			if evicted {
-				plan.Resolved[providerKey] = priorResolved
-				if hadPending {
-					plan.PendingDownloads[providerKey] = priorPending
-				}
-				if hadSize {
-					plan.DownloadSizes[providerKey] = priorSize
-				}
-				if hadArtifact {
-					plan.Artifacts[providerKey] = priorArtifact
-				}
-			}
+			plan.restoreEvictionSnapshot(snap)
 			lastErr = resolveErr
 			continue
 		}
 		plan.undoSuccess()
-		return nil
+		return providerKey, nil
 	}
 	if lastErr != nil {
-		return lastErr
+		return "", lastErr
 	}
-	return apperrors.New("dependency_not_found", dependency)
+	return "", apperrors.New("dependency_not_found", dependency)
 }
 
 func ensureInstalledDependencies(paths platform.AppPaths, settings domain.Settings, db domain.Database, plan *PackagePlan, installed domain.InstalledPackage, preferredRepo string, allowDowngrade bool) error {
@@ -1106,9 +1389,11 @@ func ensureInstalledDependencies(paths platform.AppPaths, settings domain.Settin
 		delete(plan.Resolving, key)
 	}()
 	for _, dependency := range installed.Dependencies {
-		if err := resolveDependencyGroup(paths, settings, db, plan, dependency, preferredRepo, allowDowngrade); err != nil {
+		childKey, err := resolveDependencyGroup(paths, settings, db, plan, key, dependency, preferredRepo, allowDowngrade)
+		if err != nil {
 			return fmt.Errorf("%s requires %s: %w", installed.Name, dependency, err)
 		}
+		plan.recordEdge(key, childKey)
 	}
 	return nil
 }

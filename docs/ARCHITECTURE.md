@@ -48,7 +48,7 @@ There is no DEB importer, APT `Release`/`Packages` client, Debian archive parser
 
 ## State ownership
 
-`channels.json` is the repository configuration source. A legacy `settings.toml`, if present, is migrated by `internal/config/settings.go` and the codecs in `internal/settingsformat`. New installations receive only the built-in `spkg` channel. Channel records contain only `name`, `url` and optional `keyring`; every configured repository is SPKG/2.
+`channels.json` is the repository configuration source. A legacy `settings.toml`, if present, is migrated by `internal/config/settings.go` and the codecs in `internal/settingsformat`. New installations receive only the built-in `spkg` channel. Channel records contain only `name`, `url` and optional `keyring`; every configured repository is SPKG/2. Channel order in `channels.json` is preference order: dependency selection prefers the requirer's/preferred channel, then configured channel order, then the highest satisfying version in that channel; qualified `channel#name#version` specs pin their channel regardless of order. The deterministic solver's invariant is an identical closure under root/dependency-declaration permutation and map iteration; permuting channel order intentionally changes selection by following this preference order.
 
 Legacy repository selectors (`format`, `distribution`, `component`, `architecture`) are rejected by both the TOML and JSON channel decoders. An old APT `channels.json` or `settings.toml` therefore needs manual replacement with an SPKG/2 repository; it is not silently reinterpreted as SPKG.
 

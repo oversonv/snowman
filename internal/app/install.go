@@ -589,7 +589,8 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 					}
 				}
 			}
-			return resolveDependencyGroup(paths, settings, profileDB, plan, repair.dependency, repo, false)
+			_, repairGroupErr := resolveDependencyGroup(paths, settings, profileDB, plan, "", repair.dependency, repo, false)
+			return repairGroupErr
 		}()
 		if repairErr != nil {
 			// F3: drop temp artifact files created by the rolled-back
@@ -617,6 +618,9 @@ func seedInstalledRootClosure(paths platform.AppPaths, settings domain.Settings,
 			return false
 		}
 	}
+	// Phase 7: seeded roots are reachability seeds for eviction
+	// pruning, like outermost ResolvePackage roots.
+	plan.recordRoot(key)
 	return true
 }
 

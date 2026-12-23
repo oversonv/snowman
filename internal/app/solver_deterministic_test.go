@@ -87,6 +87,61 @@ func TestSolverDiamondDeterministicBothOrders(t *testing.T) {
 	}
 }
 
+// Version-dependent diamond (police must-fix): C1 deps=[d1], C2
+// deps=[d2] (disjoint). Order X visits A first (selects C2, pulls
+// d2), then B→C<2.0.0 evicts to C1 — d2 must be pruned with the
+// evicted subtree. Order Y visits B first (C1 directly). Closures
+// must be identical: {a,b,c=1.0.0,d1}, no d2 anywhere. Pre-fix,
+// order X leaked d2 into Resolved/PendingDownloads.
+func TestSolverDiamondVersionDependentDepsPrunedOnEviction(t *testing.T) {
+	index := domain.RepositoryIndex{Packages: map[string]map[string]domain.RepositoryVersion{
+		"a": {"1.0.0": solverEntry("a", "1.0.0", "c (>=1.0.0)")},
+		"b": {"1.0.0": solverEntry("b", "1.0.0", "c (<2.0.0)")},
+		"c": {
+			"1.0.0": solverEntry("c", "1.0.0", "d1"),
+			"2.0.0": solverEntry("c", "2.0.0", "d2"),
+		},
+		"d1": {"1.0.0": solverEntry("d1", "1.0.0", "")},
+		"d2": {"1.0.0": solverEntry("d2", "1.0.0", "")},
+	}}
+	swapRepositoryLoader(t, fakeRepositoryLoader{indexes: map[string]domain.RepositoryIndex{"main": index}})
+
+	var want map[string]string
+	for run, order := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		plan := solverPlan()
+		for _, root := range order {
+			if err := ResolvePackage(platform.AppPaths{}, solverSettings(), domain.Database{}, plan, "main", root, "1.0.0", false); err != nil {
+				t.Fatalf("run %d resolve %s: %v", run, root, err)
+			}
+		}
+		got := closureDirs(plan)
+		if got["c"] == "" || !strings.HasSuffix(got["c"], "@1.0.0") {
+			t.Fatalf("run %d (order %v): c = %q, want version 1.0.0", run, order, got["c"])
+		}
+		if _, leaked := plan.Resolved["d2"]; leaked {
+			t.Fatalf("run %d (order %v): stale d2 from evicted C2 leaked into Resolved: %v", run, order, got)
+		}
+		if _, leaked := plan.PendingDownloads["d2"]; leaked {
+			t.Fatalf("run %d (order %v): stale d2 from evicted C2 leaked into PendingDownloads: %v", run, order, plan.PendingDownloads)
+		}
+		if _, ok := plan.Resolved["d1"]; !ok {
+			t.Fatalf("run %d (order %v): d1 (dep of selected C1) missing: %v", run, order, got)
+		}
+		if len(got) != 4 {
+			t.Fatalf("run %d (order %v): closure = %v, want exactly a,b,c,d1", run, order, got)
+		}
+		if want == nil {
+			want = got
+			continue
+		}
+		for k, v := range want {
+			if got[k] != v {
+				t.Fatalf("order-dependent closure[%s]: %q vs %q (visit-order leak)", k, got[k], v)
+			}
+		}
+	}
+}
+
 // Two independent unsatisfiable deps must surface in ONE error
 // listing both (sorted), with no pending downloads left queued.
 func TestSolverMultiConflictReportsAllNoDownloads(t *testing.T) {
