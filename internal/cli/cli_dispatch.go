@@ -12,6 +12,7 @@ import (
 	"github.com/oversonv/snowman/internal/app"
 	"github.com/oversonv/snowman/internal/config"
 	apperrors "github.com/oversonv/snowman/internal/errors"
+	"github.com/oversonv/snowman/internal/platform"
 	repository "github.com/oversonv/snowman/internal/repository/spkg"
 )
 
@@ -796,6 +797,20 @@ func dispatchGroupCommand(ctx context.Context, group, command, arg string, args 
 				fmt.Fprintln(os.Stdout, uvDim("already up to date"))
 			}
 			return 0
+		}
+		if command == "system spkg-key" {
+			// Contract-dispatched like every other command (audit
+			// D6): gating/bootstrap happened in runCLI; the keyring
+			// path derives from the fetched home as before.
+			home, homeErr := platform.FetchHome()
+			if homeErr != nil {
+				return reportError(ctx, appError("io_error", homeErr.Error()))
+			}
+			keyring, keyErr := spkgKeyringPathForHome(home)
+			if keyErr != nil {
+				return reportError(ctx, appError("invalid_config", keyErr.Error()))
+			}
+			return runSpkgKeyCommand(ctx, keyring)
 		}
 		if command == "system doctor" {
 			report := app.CollectDoctorReport(paths, db, settings)

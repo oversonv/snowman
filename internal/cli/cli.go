@@ -253,6 +253,23 @@ func rejectCheckOnMetaPath(ctx context.Context, options cliOptions) (int, bool) 
 	return reportError(ctx, appError("unsupported_option", "--check is unavailable for this operation")), true
 }
 
+// hasOperationFlags is the single meta-path operation-flag guard
+// (audit W6): every early-return path (--help, --version, help,
+// version, completion) rejects operation flags through this one list
+// so the copies cannot drift. allowJSON is true only where --json is
+// meaningful (--version / version). --check is deliberately NOT in
+// this list: it keeps its own unsupported_option gate via
+// rejectCheckOnMetaPath above, matching the per-command gate.
+func hasOperationFlags(options cliOptions, allowJSON bool) bool {
+	set := options.dryRun || options.yes || options.refresh || options.installed || options.gc ||
+		options.profile != "" || options.keyring != "" || options.channelName != "" ||
+		options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug
+	if !allowJSON {
+		set = set || options.jsonOutput
+	}
+	return set
+}
+
 func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	// Flags lane F3: publish --quiet/--no-color to the render layer
 	// before any output (including parse-error reporting). The raw
@@ -281,7 +298,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if hasOperationFlags(options, false) {
 			return reportError(ctx, appError("invalid_args", "--help cannot be combined with operation flags"))
 		}
 		if len(options.positional) > 2 {
@@ -315,7 +332,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if len(options.positional) > 0 || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if len(options.positional) > 0 || hasOperationFlags(options, true) {
 			return reportError(ctx, appError("invalid_args", "--version cannot be combined with command or operation flags"))
 		}
 		if options.jsonOutput {
@@ -345,7 +362,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if hasOperationFlags(options, false) {
 			return reportError(ctx, appError("invalid_args", "help cannot be combined with operation flags"))
 		}
 		if len(positional) > 3 {
@@ -375,7 +392,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if hasOperationFlags(options, false) {
 			return reportError(ctx, appError("invalid_args", "completion cannot be combined with operation flags"))
 		}
 		if len(positional) < 2 {
@@ -395,7 +412,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
 			return code
 		}
-		if options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force || options.quiet || options.noColor || options.debug {
+		if hasOperationFlags(options, true) {
 			return reportError(ctx, appError("invalid_args", "version cannot be combined with operation flags"))
 		}
 		if len(positional) > 1 {
@@ -413,49 +430,6 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			return reportError(ctx, appError("io_error", err.Error()))
 		}
 		return 0
-	}
-	if (len(positional) > 0 && positional[0] == "spkg-key") || (len(positional) >= 2 && positional[0] == "system" && positional[1] == "spkg-key") {
-		if code, handled := rejectCheckOnMetaPath(ctx, options); handled {
-			return code
-		}
-		if options.jsonOutput || options.dryRun || options.yes || options.refresh || options.installed || options.gc || options.profile != "" || options.keyring != "" || options.channelName != "" || options.noDeps || options.reinstall || options.force {
-			return reportError(ctx, appError("invalid_args", "spkg-key cannot be combined with operation flags"))
-		}
-		keyArgs := positional[1:]
-		if positional[0] == "system" {
-			keyArgs = positional[2:]
-		}
-		if len(keyArgs) > 0 {
-			return reportError(ctx, appError("too_many_args", strings.Join(keyArgs, " ")))
-		}
-		home, err := platform.FetchHome()
-		if err != nil {
-			return reportError(ctx, appError("io_error", err.Error()))
-		}
-		keyring, err := spkgKeyringPathForHome(home)
-		if err != nil {
-			return reportError(ctx, appError("invalid_config", err.Error()))
-		}
-		if options.debug {
-			paths := platform.PathsForHome(home)
-			logger, logPath, logErr := openDebugLog(paths.Root)
-			if logErr != nil {
-				reportWarning("Debug logging could not be started: " + sanitizeDebugText(logErr.Error()))
-			} else {
-				started := time.Now()
-				ctx = contextWithDebugLogger(ctx, logger)
-				logDebugEvent(ctx, "debug_started", "log", logPath)
-				logDebugEvent(ctx, "command_selected", "command", "system spkg-key")
-				defer func() {
-					logDebugEvent(ctx, "command_finished", "exit_code", exitCode, "duration", time.Since(started).Round(time.Millisecond))
-					logDebugEvent(ctx, "debug_stopped")
-					if closeErr := logger.close(); closeErr != nil {
-						reportWarning("Debug log could not be closed cleanly.")
-					}
-				}()
-			}
-		}
-		return runSpkgKeyCommand(ctx, keyring)
 	}
 	if len(positional) == 1 {
 		switch positional[0] {

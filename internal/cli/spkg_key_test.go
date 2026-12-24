@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -104,6 +106,77 @@ func TestSpkgKeyLocalFailureStaysIOError(t *testing.T) {
 	// context.Canceled passes through for the interrupted path.
 	if got := spkgKeyUserError(context.Canceled); !errors.Is(got, context.Canceled) {
 		t.Fatalf("spkgKeyUserError(canceled) = %v, want context.Canceled", got)
+	}
+}
+
+// Audit D6: spkg-key flows through the generic contract path — its
+// definition fields (Mutating/Quiet) are consulted by the standard
+// gates instead of a hand-rolled pre-dispatch.
+func TestSpkgKeyContractGating(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	definition, ok := cliDefinition("system spkg-key")
+	if !ok || !definition.Mutating || !definition.Quiet || definition.JSON || definition.Yes || definition.DryRun {
+		t.Fatalf("system spkg-key definition = %#v,%t", definition, ok)
+	}
+	rejected := []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"--json", "spkg-key"}, "--json is unavailable"},
+		{[]string{"--dry-run", "system", "spkg-key"}, "--dry-run is unavailable"},
+		{[]string{"--yes", "spkg-key"}, "--yes is unavailable"},
+		{[]string{"--quiet", "spkg-key", "extra"}, "Too many CLI arguments"},
+	}
+	for _, tc := range rejected {
+		code, _, stderr := runCaptureBoth(t, tc.argv)
+		if code != 2 || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%v exit=%d stderr=%q want containing %q", tc.argv, code, stderr, tc.want)
+		}
+	}
+	// Per-command help lists it with its real flag set.
+	code, stdout, _ := runCaptureBoth(t, []string{"help", "system", "spkg-key"})
+	if code != 0 || !strings.Contains(stdout, "Usage: snowman system spkg-key") || !strings.Contains(stdout, "-q, --quiet") || strings.Contains(stdout, "--json") {
+		t.Fatalf("help system spkg-key exit=%d stdout=%q", code, stdout)
+	}
+}
+
+// Dispatch smoke through the normal path (bare spelling rewrite):
+// a fake gpg that reports the pinned fingerprint makes the existing
+// keyring valid, so no download is attempted.
+func TestSpkgKeyDispatchSmoke(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	home := t.TempDir()
+	paths := sandboxPathsForHome(t, home)
+	prefix := os.Getenv("PREFIX")
+	if prefix == "" {
+		t.Skip("sandboxPathsForHome did not set PREFIX")
+	}
+	gpgDir := filepath.Join(prefix, "bin")
+	if err := os.MkdirAll(gpgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := "#!/bin/sh\nprintf 'pub:-:255:22:X::::::scSC:::::ed25519:::0:\\nfpr:::::::::" + spkgKeyFingerprint + ":\\n'\n"
+	if err := os.WriteFile(filepath.Join(gpgDir, "gpg"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keyring, err := spkgKeyringPathForHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(keyring), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyring, []byte("fake-keyring"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = paths
+	code, _, stderr := runCaptureBoth(t, []string{"spkg-key"})
+	if code != 0 {
+		t.Fatalf("bare spkg-key dispatch exit=%d stderr=%q", code, stderr)
+	}
+	code, _, stderr = runCaptureBoth(t, []string{"system", "spkg-key"})
+	if code != 0 {
+		t.Fatalf("system spkg-key dispatch exit=%d stderr=%q", code, stderr)
 	}
 }
 
