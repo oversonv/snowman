@@ -98,7 +98,7 @@ func TestReportErrorUsageUnchanged(t *testing.T) {
 		t.Fatalf("exit = %d, want 2", code)
 	}
 	code, stderr = captureReportError(t, appError("invalid_package_spec", "detail"))
-	if want := "Error: Package must be specified as <package>#<version>.\n  Cause: detail\n    Correction: expected format: package#version\n"; stderr != want {
+	if want := "Error: Package must be specified as [<repo>#]<package>#<concrete-version>.\n  Cause: detail\n    Correction: expected format: [repo#]package#version\n"; stderr != want {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
 	}
 	if code != 2 {

@@ -73,7 +73,7 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 	available := store.PackagesForProfile(db, settings.ProfileName)
 	targets := map[string]domain.InstalledPackage{}
 	for _, spec := range specs {
-		name, version, parseErr := gversion.ParseRemoveSpec(spec)
+		channel, name, version, parseErr := gversion.ParseRemoveSpecWithChannel(spec)
 		if parseErr != nil {
 			return parseErr
 		}
@@ -81,6 +81,11 @@ func EnvRemoveManyLoaded(paths platform.AppPaths, specs []string, opts Execution
 		installed, exists := available[key]
 		if !exists || (!strings.EqualFold(version, "latest") && !gversion.Equal(installed.Version, version)) {
 			return apperrors.New("package_not_installed", spec)
+		}
+		// Qualified remove: the named channel must match the installed
+		// record's Source (see specChannelMismatch).
+		if detail, mismatch := specChannelMismatch(channel, installed); mismatch {
+			return apperrors.New("package_not_installed", spec+": "+detail)
 		}
 		if previous, duplicate := targets[key]; duplicate {
 			if !gversion.Equal(previous.Version, installed.Version) {

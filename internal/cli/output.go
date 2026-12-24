@@ -582,13 +582,13 @@ func reportErrorWithCorrection(ctx context.Context, err error, correction string
 		hint := "run 'snowman help' for usage"
 		switch appErr.Code {
 		case "invalid_env_install_format":
-			hint = "expected format: repo#package#version"
+			hint = "expected format: [repo#]package#version"
 		case "invalid_env_update_format":
-			hint = "expected format: repo#package#latest"
+			hint = "expected format: [repo#]package#latest"
 		case "invalid_env_remove_format":
-			hint = "expected format: package#version or package#latest"
+			hint = "expected format: [repo#]package#version or [repo#]package#latest"
 		case "invalid_package_spec":
-			hint = "expected format: package#version"
+			hint = "expected format: [repo#]package#version"
 		}
 		if suggestion := closestKnownFlag(appErr.Code, appErr.Detail); suggestion != "" {
 			hint = "did you mean " + suggestion + "? (run 'snowman help' for usage)"

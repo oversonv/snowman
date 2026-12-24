@@ -88,14 +88,25 @@ func FormatStoredSpec(channel, name, ver string) string {
 	return FormatPackageVersion(name, ver)
 }
 
-// ParseRepoPackageSpec parses <repo>#<name>#<version>.
+// ParseRepoPackageSpec parses [<repo>#]<name>#<version>. The
+// qualified three-part form pins the channel (repo non-empty); the
+// legacy two-part form returns repo="" and resolution searches the
+// configured channels (existing FindVersion with an empty preference).
 func ParseRepoPackageSpec(spec string) (string, string, string, error) {
 	parts := strings.Split(spec, specSeparator)
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+	var repo, name, ver string
+	switch len(parts) {
+	case 2:
+		name, ver = parts[0], parts[1]
+	case 3:
+		repo, name, ver = parts[0], parts[1], parts[2]
+		if !isValidChannelName(repo) {
+			return "", "", "", apperrors.New("invalid_env_install_format", spec)
+		}
+	default:
 		return "", "", "", apperrors.New("invalid_env_install_format", spec)
 	}
-	repo, name, ver := parts[0], parts[1], parts[2]
-	if !isValidChannelName(repo) {
+	if name == "" || ver == "" {
 		return "", "", "", apperrors.New("invalid_env_install_format", spec)
 	}
 	if !IsValidPackageName(name) || (!strings.EqualFold(ver, "latest") && !IsValid(ver)) {
@@ -104,7 +115,11 @@ func ParseRepoPackageSpec(spec string) (string, string, string, error) {
 	return repo, name, ver, nil
 }
 
-// parseEnvUpdateSpec parses <channel>#<package|all>#latest.
+// parseEnvUpdateSpec parses [<channel>#]<package|all>#latest. The
+// legacy two-part form (repo="") is only meaningful for a named
+// package: the channel is then derived from the installed record (see
+// updateEnvironmentLoaded); "all#latest" without a channel is refused
+// there, not here, so the parser stays purely syntactic.
 func parseEnvUpdateSpec(spec string) (string, string, error) {
 	repo, name, ver, err := ParseRepoPackageSpec(spec)
 	if err != nil {
@@ -116,16 +131,32 @@ func parseEnvUpdateSpec(spec string) (string, string, error) {
 	return repo, name, nil
 }
 
-// parsePackageVersionWithLatest parses <name>#<version>, optionally allowing "latest".
-func parsePackageVersionWithLatest(spec string, allowLatest bool) (string, string, error) {
-	name, ver, found := strings.Cut(spec, specSeparator)
-	if !found || name == "" || ver == "" || strings.Contains(ver, specSeparator) {
-		return "", "", apperrors.New("invalid_env_remove_format", spec)
+// ParseOptionalChannelSpec splits [<channel>#]<name>#<version> into its
+// parts under the given error code and latest policy. It is the shared
+// grammar for every installed-state spec (remove/freeze/files/why):
+// both the qualified and legacy spellings parse; the channel is ""
+// for the legacy form so callers can apply their mismatch policy.
+func ParseOptionalChannelSpec(spec, errCode string, allowLatest bool) (string, string, string, error) {
+	parts := strings.Split(spec, specSeparator)
+	var channel, name, ver string
+	switch len(parts) {
+	case 2:
+		name, ver = parts[0], parts[1]
+	case 3:
+		channel, name, ver = parts[0], parts[1], parts[2]
+		if !isValidChannelName(channel) {
+			return "", "", "", apperrors.New(errCode, spec)
+		}
+	default:
+		return "", "", "", apperrors.New(errCode, spec)
+	}
+	if name == "" || ver == "" {
+		return "", "", "", apperrors.New(errCode, spec)
 	}
 	if !IsValidPackageName(name) || (!(allowLatest && strings.EqualFold(ver, "latest")) && !IsValid(ver)) {
-		return "", "", apperrors.New("invalid_env_remove_format", spec)
+		return "", "", "", apperrors.New(errCode, spec)
 	}
-	return name, ver, nil
+	return channel, name, ver, nil
 }
 
 // parseStoredSpec parses a stored spec in either canonical form:
@@ -214,30 +245,40 @@ func CanonicalizeStoredSpec(spec string) (string, bool, error) {
 	return canonical, canonical != spec, nil
 }
 
-// ParseInstallSpec parses the strict <repo>#<name>#<version> form.
-// The version must be explicit; the literal "latest" is allowed.
+// ParseInstallSpec parses [<repo>#]<name>#<version>. The version
+// must be explicit; the literal "latest" is allowed. A qualified spec
+// pins the channel; a legacy spec returns repo="".
 func ParseInstallSpec(spec string) (string, string, string, error) {
 	return ParseRepoPackageSpec(spec)
 }
 
-// ParseRemoveSpec parses the explicit <name>#<version|latest> form.
+// ParseRemoveSpecWithChannel parses [<channel>#]<name>#<version|latest>
+// and returns the channel ("" for the legacy form).
+func ParseRemoveSpecWithChannel(spec string) (string, string, string, error) {
+	return ParseOptionalChannelSpec(spec, "invalid_env_remove_format", true)
+}
+
+// ParseRemoveSpec parses the explicit [<channel>#]<name>#<version|latest>
+// form, discarding any channel qualification.
 func ParseRemoveSpec(spec string) (string, string, error) {
-	return parsePackageVersionWithLatest(spec, true)
+	_, name, ver, err := ParseRemoveSpecWithChannel(spec)
+	return name, ver, err
 }
 
-// ParseFreezeSpec parses the explicit <name>#<version> form.
+// ParseFreezeSpecWithChannel parses [<channel>#]<name>#<version> (no
+// "latest", in either form) and returns the channel ("" for legacy).
+func ParseFreezeSpecWithChannel(spec string) (string, string, string, error) {
+	return ParseOptionalChannelSpec(spec, "invalid_package_spec", false)
+}
+
+// ParseFreezeSpec parses the explicit [<channel>#]<name>#<version>
+// form, discarding any channel qualification.
 func ParseFreezeSpec(spec string) (string, string, error) {
-	name, ver, found := strings.Cut(spec, specSeparator)
-	if !found || name == "" || ver == "" || strings.Contains(ver, specSeparator) {
-		return "", "", apperrors.New("invalid_package_spec", spec)
-	}
-	if !IsValidPackageName(name) || !IsValid(ver) {
-		return "", "", apperrors.New("invalid_package_spec", spec)
-	}
-	return name, ver, nil
+	_, name, ver, err := ParseFreezeSpecWithChannel(spec)
+	return name, ver, err
 }
 
-// ParseUpdateSpec parses <repo>#<package|all>#latest.
+// ParseUpdateSpec parses [<repo>#]<package|all>#latest.
 func ParseUpdateSpec(spec string) (string, string, error) {
 	return parseEnvUpdateSpec(spec)
 }

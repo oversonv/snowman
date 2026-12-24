@@ -14,27 +14,47 @@ import (
 	gversion "github.com/oversonv/snowman/internal/version"
 )
 
-// parseInspectSpec parses a files/why spec: the canonical
-// <name>#<version> form, plus a bare <name> (or <name>#latest) which
-// leaves the version empty to mean "highest store version". The CLI
-// validator still requires the canonical form, so this only widens
-// the app-level API.
-func parseInspectSpec(spec string) (string, string, error) {
-	name, version, err := gversion.ParseFreezeSpec(spec)
+// specChannelMismatch reports whether a qualified spec channel
+// positively contradicts the installed record's Source. Installed-state
+// commands (remove/freeze/files/why) accept both the qualified
+// <channel>#<name>#<version> and legacy <name>#<version> spellings;
+// when the user named a channel, it must match the installed record.
+// An empty/unverifiable Source ("" or "legacy" records) cannot prove a
+// mismatch, so it never triggers refusal — only a real, different
+// channel does. The error is package_not_installed (the exact qualified
+// spec is not installed, mirroring the existing exact-version-mismatch
+// behaviour) with a detail naming both channels.
+func specChannelMismatch(specChannel string, pkg domain.InstalledPackage) (string, bool) {
+	if specChannel == "" || pkg.Source == "" || pkg.Source == "legacy" {
+		return "", false
+	}
+	if strings.EqualFold(pkg.Source, specChannel) {
+		return "", false
+	}
+	return fmt.Sprintf("installed from channel %q, not %q", pkg.Source, specChannel), true
+}
+
+// parseInspectSpec parses a files/why spec: the unified
+// [<channel>#]<name>#<version> form, plus a bare <name> (or
+// <name>#latest) which leaves the version empty to mean "highest
+// store version". The CLI validator still requires a concrete
+// version, so the bare/latest widening only affects the app-level API.
+func parseInspectSpec(spec string) (string, string, string, error) {
+	channel, name, version, err := gversion.ParseFreezeSpecWithChannel(spec)
 	if err == nil {
-		return name, version, nil
+		return channel, name, version, nil
 	}
 	bare, ver, found := strings.Cut(spec, "#")
 	if !found {
 		if gversion.IsValidPackageName(spec) {
-			return spec, "", nil
+			return "", spec, "", nil
 		}
-		return "", "", err
+		return "", "", "", err
 	}
 	if gversion.IsValidPackageName(bare) && strings.EqualFold(ver, "latest") {
-		return bare, "", nil
+		return "", bare, "", nil
 	}
-	return "", "", err
+	return "", "", "", err
 }
 
 // findStoreWidePackage finds a physically installed package by
@@ -122,7 +142,7 @@ func referencingProfile(db domain.Database, dir string) string {
 }
 
 func InspectInstalledPackageFiles(paths platform.AppPaths, settings domain.Settings, db domain.Database, spec string) (domain.PackageFilesReport, error) {
-	name, version, err := parseInspectSpec(spec)
+	channel, name, version, err := parseInspectSpec(spec)
 	if err != nil {
 		return domain.PackageFilesReport{}, err
 	}
@@ -135,6 +155,9 @@ func InspectInstalledPackageFiles(paths platform.AppPaths, settings domain.Setti
 		if !ok {
 			return domain.PackageFilesReport{}, apperrors.New("package_not_installed", spec)
 		}
+	}
+	if detail, mismatch := specChannelMismatch(channel, pkg); mismatch {
+		return domain.PackageFilesReport{}, apperrors.New("package_not_installed", spec+": "+detail)
 	}
 	files := append([]string(nil), pkg.Files...)
 	sort.Strings(files)
@@ -253,7 +276,7 @@ func FindPackageOwningCommand(paths platform.AppPaths, settings domain.Settings,
 }
 
 func InspectPackageReverseDependencies(settings domain.Settings, db domain.Database, spec string) (domain.PackageWhyReport, error) {
-	name, version, err := parseInspectSpec(spec)
+	channel, name, version, err := parseInspectSpec(spec)
 	if err != nil {
 		return domain.PackageWhyReport{}, err
 	}
@@ -272,6 +295,9 @@ func InspectPackageReverseDependencies(settings domain.Settings, db domain.Datab
 		if !ok {
 			return domain.PackageWhyReport{}, apperrors.New("package_not_installed", spec)
 		}
+	}
+	if detail, mismatch := specChannelMismatch(channel, pkg); mismatch {
+		return domain.PackageWhyReport{}, apperrors.New("package_not_installed", spec+": "+detail)
 	}
 	// DeclaredBy is computed over the union of profile packages and
 	// store-only packages (deduplicated by name#version, profile wins).

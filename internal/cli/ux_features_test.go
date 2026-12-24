@@ -26,7 +26,15 @@ func TestSimplifiedSpecParsers(t *testing.T) {
 	if err != nil || repo != "main" || name != "neofetch" || ver != "latest" {
 		t.Fatalf("versionpkg.ParseInstallSpec(main#neofetch#latest) = (%q,%q,%q,%v)", repo, name, ver, err)
 	}
-	for _, spec := range []string{"neofetch", "main#neofetch", "neofetch#7.1.0", "main#latest", ""} {
+	// Unified grammar: the legacy <name>#<version> form parses with an
+	// empty repo (resolution searches configured channels).
+	for _, spec := range []string{"neofetch#7.1.0", "main#latest"} {
+		repo, _, _, err := versionpkg.ParseInstallSpec(spec)
+		if err != nil || repo != "" {
+			t.Errorf("versionpkg.ParseInstallSpec(%q) = repo %q err %v, want legacy repo=\"\"", spec, repo, err)
+		}
+	}
+	for _, spec := range []string{"neofetch", "main#neofetch", ""} {
 		if _, _, _, err := versionpkg.ParseInstallSpec(spec); err == nil {
 			t.Errorf("versionpkg.ParseInstallSpec(%q) unexpectedly succeeded", spec)
 		}

@@ -58,7 +58,7 @@ func PreviewFreezeForProfileLoaded(paths platform.AppPaths, spec string, frozen 
 }
 
 func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, dryRun bool, loadState func() (domain.Settings, domain.Database, error), loadActive func() (domain.Settings, error)) (string, bool, error) {
-	name, version, err := gversion.ParseFreezeSpec(spec)
+	channel, name, version, err := gversion.ParseFreezeSpecWithChannel(spec)
 	if err != nil {
 		return "", false, err
 	}
@@ -89,6 +89,9 @@ func setFreezeForProfile(paths platform.AppPaths, spec string, frozen bool, dryR
 	p, ok := findStoreWidePackage(db, key, version)
 	if !ok {
 		return "", false, apperrors.New("package_not_installed", spec)
+	}
+	if detail, mismatch := specChannelMismatch(channel, p); mismatch {
+		return "", false, apperrors.New("package_not_installed", spec+": "+detail)
 	}
 	version = p.Version
 	// PERF-10 (local reuse only): no db mutation intervenes before
@@ -375,6 +378,33 @@ func updateEnvironmentLoaded(paths platform.AppPaths, spec string, opts Executio
 
 	sharedIndexes := map[string]domain.RepositoryIndex{}
 	candidateKeys := []string{}
+	// Legacy update form (<package>#latest, repo==""): derive the
+	// channel from the installed record so an unqualified update never
+	// silently changes source. "all" has no installed record to derive
+	// from and stays channel-mandatory.
+	if repo == "" {
+		if isAll {
+			return apperrors.New("invalid_env_update_format", spec+"; update all requires a channel: <channel>#all#latest")
+		}
+		key := gversion.NormalizePackageName(selector)
+		for _, pkg := range byName[key] {
+			if pkg.Source != "" && pkg.Source != "legacy" {
+				if _, exists := repository.RepositoryChannel(settings, pkg.Source); exists {
+					repo = pkg.Source
+					break
+				}
+			}
+		}
+		if repo == "" {
+			// No usable installed Source: fall back to searching every
+			// configured channel for the package's latest version.
+			resolvedRepo, _, _, _, findErr := repositoryLoader.FindVersionCached(opts.context(), settings, selector, "latest", "", opts.cacheOptions(), sharedIndexes)
+			if findErr != nil {
+				return findErr
+			}
+			repo = resolvedRepo
+		}
+	}
 	if isAll {
 		channel, exists := repository.RepositoryChannel(settings, repo)
 		if !exists {

@@ -79,8 +79,10 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		// access. Configured-channel lookup is a separate semantic check.
 		for _, spec := range args {
 			repoName, _, _, _ := versionpkg.ParseInstallSpec(spec)
-			if _, exists := app.ChannelByName(settings, repoName); !exists {
-				return reportError(cliCtx, appError("channel_not_found", repoName))
+			if repoName != "" {
+				if _, exists := app.ChannelByName(settings, repoName); !exists {
+					return reportError(cliCtx, appError("channel_not_found", repoName))
+				}
 			}
 		}
 		packages := []PackageTransactionItem{}
@@ -196,10 +198,12 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		}
 		profilePkgs := app.PackagesForLoadedProfile(db, targetProfile.ProfileName)
 		for idx, spec := range resolvedArgs {
-			rName, rVer, rErr := versionpkg.ParseRemoveSpec(spec)
+			rChannel, rName, rVer, rErr := versionpkg.ParseRemoveSpecWithChannel(spec)
 			if rErr == nil && strings.EqualFold(rVer, "latest") {
 				if installed, exists := profilePkgs[versionpkg.NormalizePackageName(rName)]; exists {
-					resolvedArgs[idx] = versionpkg.FormatPackageVersion(rName, installed.Version)
+					// Preserve any channel qualification so the app-layer
+					// mismatch check still sees the user's named channel.
+					resolvedArgs[idx] = versionpkg.FormatStoredSpec(rChannel, rName, installed.Version)
 					if idx == 0 {
 						version = installed.Version
 					}
@@ -585,8 +589,10 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if parseErr != nil {
 			return reportError(cliCtx, parseErr)
 		}
-		if _, exists := app.ChannelByName(settings, repoName); !exists {
-			return reportError(cliCtx, appError("channel_not_found", repoName))
+		if repoName != "" {
+			if _, exists := app.ChannelByName(settings, repoName); !exists {
+				return reportError(cliCtx, appError("channel_not_found", repoName))
+			}
 		}
 		updatePlan := app.EnvUpdatePlan{}
 		operationStarted := time.Now()
@@ -720,8 +726,10 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 		if err != nil {
 			return reportError(cliCtx, err)
 		}
-		if _, exists := app.ChannelByName(targetProfile, repoName); !exists {
-			return reportError(cliCtx, appError("channel_not_found", repoName))
+		if repoName != "" {
+			if _, exists := app.ChannelByName(targetProfile, repoName); !exists {
+				return reportError(cliCtx, appError("channel_not_found", repoName))
+			}
 		}
 		var progress *operationProgress
 		if !options.jsonOutput {
