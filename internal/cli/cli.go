@@ -277,6 +277,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	// authoritative on the success path.
 	outputQuiet = false
 	outputNoColor = false
+	resetWarningDedupe()
 	console.SetNoColor(false)
 	for _, token := range argv {
 		if token == "--no-color" {
@@ -508,10 +509,12 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if options.dryRun && !definition.DryRun {
 		return reportError(ctx, appError("unsupported_option", "--dry-run is unavailable for this operation"))
 	}
-	if options.yes && !definition.Yes {
-		return reportError(ctx, appError("unsupported_option", "--yes is unavailable for this operation"))
-	}
-	if options.refresh && !definition.Refresh {
+	// Harmless-flag policy (warn emitted after every hard gate below):
+	// --yes on a command with no confirmation prompt has no effect, so
+	// it warns once and execution continues instead of refusing. The
+	// flag value still flows through ExecutionOptions, where only
+	// prompt commands consume it.
+	if options.refresh && !definition.Refresh && command != "channel fetch" {
 		return reportError(ctx, appError("unsupported_option", "--refresh is unavailable for this operation"))
 	}
 	if options.noDeps && !definition.NoDeps {
@@ -538,6 +541,15 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		if _, err := profilefiles.Filename(profile); err != nil {
 			return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 		}
+	}
+	// All hard gates passed: emit the harmless-flag warnings (each
+	// deduped once per invocation via reportWarningTree). channel
+	// fetch always fetches live, so --refresh is a no-op there too.
+	if options.yes && !definition.Yes {
+		reportWarningTree("Flag --yes is not supported for this command", "--yes has no effect here (no confirmation prompt)", "it will be ignored")
+	}
+	if options.refresh && !definition.Refresh && command == "channel fetch" {
+		reportWarningTree("Flag --refresh is not supported for this command", "--refresh has no effect here (fetch is always live)", "it will be ignored")
 	}
 	args := positional[2:]
 	if len(args) < definition.MinArgs {

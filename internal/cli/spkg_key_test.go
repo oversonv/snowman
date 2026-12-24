@@ -124,7 +124,6 @@ func TestSpkgKeyContractGating(t *testing.T) {
 	}{
 		{[]string{"--json", "spkg-key"}, "--json is unavailable"},
 		{[]string{"--dry-run", "system", "spkg-key"}, "--dry-run is unavailable"},
-		{[]string{"--yes", "spkg-key"}, "--yes is unavailable"},
 		{[]string{"--quiet", "spkg-key", "extra"}, "Too many CLI arguments"},
 	}
 	for _, tc := range rejected {
@@ -132,6 +131,12 @@ func TestSpkgKeyContractGating(t *testing.T) {
 		if code != 2 || !strings.Contains(stderr, tc.want) {
 			t.Errorf("%v exit=%d stderr=%q want containing %q", tc.argv, code, stderr, tc.want)
 		}
+	}
+	// --yes is harmless-flag warn-continue on spkg-key too: it warns,
+	// then the extra argument fails on arity (no network attempted).
+	code, _, stderr := runCaptureBoth(t, []string{"--yes", "spkg-key", "extra"})
+	if code != 2 || !strings.Contains(stderr, "Flag --yes is not supported for this command") || strings.Contains(stderr, "--yes is unavailable") {
+		t.Errorf("--yes spkg-key extra exit=%d stderr=%q want warning + arity refusal", code, stderr)
 	}
 	// Per-command help lists it with its real flag set.
 	code, stdout, _ := runCaptureBoth(t, []string{"help", "system", "spkg-key"})

@@ -459,6 +459,17 @@ func reportWarning(message string) {
 	renderWarningTree(os.Stderr, message, "", "", terminalColorsEnabled(os.Stderr))
 }
 
+// reportWarningTree is reportWarning for the full warning-tree form
+// (headline + cause + correction), deduped on the composite message.
+func reportWarningTree(headline, cause, correction string) {
+	key := headline + "\x00" + cause + "\x00" + correction
+	if warningSeen[key] {
+		return
+	}
+	warningSeen[key] = true
+	renderWarningTree(os.Stderr, headline, cause, correction, terminalColorsEnabled(os.Stderr))
+}
+
 // closestKnownFlag suggests a known flag for an unknown_flag error
 // (spec 02 §B.5) when the offending token, sans dashes, is a near
 // miss: within Levenshtein distance 2 of a known flag token of
