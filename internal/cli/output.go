@@ -578,15 +578,46 @@ func reportErrorWithCorrection(ctx context.Context, err error, correction string
 	}
 	colored := terminalColorsEnabled(os.Stderr)
 	headline, cause := appErr.Headline(), appErr.Detail
+	// The tree's cause slot carries a REASON, never a bare echo of
+	// the user's input. Several legacy detail payloads are pure
+	// echoes (the token, the raw spec, or a bare identifier);
+	// normalize the echo-shaped ones into a real cause sentence
+	// here, at the single rendering choke point, so every call
+	// site benefits without folding into a one-liner. Unknown-*
+	// tokens keep the headline-parenthesis form (they identify the
+	// offending input, and the correction line carries the fix).
 	switch appErr.Code {
 	case apperrors.CodeUnknownFlag, apperrors.CodeUnknownCommand, apperrors.CodeUnknownSubcommand:
-		// The detail of unknown_* errors is just the offending token
-		// (or "group: action") echoed back — it identifies the input,
-		// it is not a cause. Fold it into the headline in parentheses
-		// (the pre-tree UserMessage form) and omit the Cause line.
 		if cause != "" {
 			headline += " (" + cause + ")"
 			cause = ""
+		}
+	case apperrors.CodePackageNotFound:
+		if cause != "" {
+			cause = "package " + cause + " was not found in any configured channel"
+		}
+	case apperrors.CodeVersionNotFound:
+		if cause != "" && !strings.Contains(cause, ";") {
+			cause = "version " + cause + " was not found in any configured channel"
+		}
+	case apperrors.CodeChannelNotFound:
+		if cause != "" {
+			cause = "channel " + cause + " is not configured in channels.json"
+		}
+	case apperrors.CodeProfileNotFound:
+		if cause != "" {
+			cause = "profile " + cause + " does not exist"
+		}
+	case apperrors.CodePackageNotInstalled:
+		if cause != "" {
+			cause = "package " + cause + " is not installed in the active profile"
+		}
+	case "invalid_env_install_format", "invalid_env_update_format",
+		"invalid_env_remove_format", "invalid_package_spec":
+		// Detail is the raw user-typed spec, echoed verbatim. Name
+		// it as the offending input instead of repeating it bare.
+		if cause != "" {
+			cause = "invalid package specification: " + cause
 		}
 	}
 	if apperrors.IsUsageCode(appErr.Code) {

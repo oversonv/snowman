@@ -43,15 +43,15 @@ func TestInvalidPackageCLIInputIsRejectedBeforeIO(t *testing.T) {
 		argv       []string
 		wantStderr string
 	}{
-		{"single letter action argument", []string{"env", "install", "f"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ f\n╰─▶ expected format: [repo#]package#version\n"},
-		{"repo only", []string{"env", "install", "termux"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ termux\n╰─▶ expected format: [repo#]package#version\n"},
-		{"four part install spec", []string{"env", "install", "a#b#c#d"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ a#b#c#d\n╰─▶ expected format: [repo#]package#version\n"},
+		{"single letter action argument", []string{"env", "install", "f"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ invalid package specification: f\n╰─▶ expected format: [repo#]package#version\n"},
+		{"repo only", []string{"env", "install", "termux"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ invalid package specification: termux\n╰─▶ expected format: [repo#]package#version\n"},
+		{"four part install spec", []string{"env", "install", "a#b#c#d"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ invalid package specification: a#b#c#d\n╰─▶ expected format: [repo#]package#version\n"},
 		{"empty install spec", []string{"env", "install", ""}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n╰─▶ expected format: [repo#]package#version\n"},
 		{"empty update spec", []string{"env", "update", ""}, "× Error – Updates must be specified as [<repo>#]<package|all>#latest.\n╰─▶ expected format: [repo#]package#latest\n"},
-		{"too many info arguments", []string{"env", "info", "main#package#latest", "extra"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ extra\n╰─▶ expected format: [repo#]package#version\n"},
+		{"too many info arguments", []string{"env", "info", "main#package#latest", "extra"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n├─▶ invalid package specification: extra\n╰─▶ expected format: [repo#]package#version\n"},
 		{"missing install argument", []string{"env", "install"}, "× Error – Package must be specified as [<repo>#]<package>#<version>.\n╰─▶ expected format: [repo#]package#version\n"},
 		{"empty remove spec", []string{"env", "remove", ""}, "× Error – Package must be specified as [<repo>#]<package>#<version|latest>.\n╰─▶ expected format: [repo#]package#version or [repo#]package#latest\n"},
-		{"invalid freeze version", []string{"env", "freeze", "package#latest"}, "× Error – Package must be specified as [<repo>#]<package>#<concrete-version>.\n├─▶ package#latest\n╰─▶ expected format: [repo#]package#version\n"},
+		{"invalid freeze version", []string{"env", "freeze", "package#latest"}, "× Error – Package must be specified as [<repo>#]<package>#<concrete-version>.\n├─▶ invalid package specification: package#latest\n╰─▶ expected format: [repo#]package#version\n"},
 		{"empty files spec", []string{"env", "files", ""}, "× Error – Package must be specified as [<repo>#]<package>#<concrete-version>.\n╰─▶ expected format: [repo#]package#version\n"},
 		{"bad profile", []string{"--profile", "bad/name", "env", "list"}, "× Error – Invalid CLI argument.\n├─▶ profile name must contain only letters, numbers, underscores, and hyphens\n╰─▶ run 'snowman help' for usage\n"},
 		{"bad channel remove name", []string{"channel", "remove", "bad/name"}, "× Error – Invalid CLI argument.\n├─▶ invalid channel name\n╰─▶ run 'snowman help' for usage\n"},
@@ -99,7 +99,7 @@ func TestChannelNotFoundIsSeparatedFromRepositoryLookup(t *testing.T) {
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"env", "install", "missing#pkg#latest"})
 	})
-	if code != 1 || stderr != "× Error – Channel was not found in channels.json.\n╰─▶ missing\n" {
+	if code != 1 || stderr != "× Error – Channel was not found in channels.json.\n╰─▶ channel missing is not configured in channels.json\n" {
 		t.Fatalf("channel_not_found response mismatch: code=%d stderr=%q", code, stderr)
 	}
 	if got := requests.Load(); got != 0 {
