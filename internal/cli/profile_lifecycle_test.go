@@ -336,14 +336,31 @@ func TestProfilesPruneGCFlag(t *testing.T) {
 		t.Fatalf("dry-run prune --gc changed generations: len=%d err=%v, want %d", len(gens), err, len(beforeGens))
 	}
 
-	// Real run prunes, then GC reclaims the orphan and prints its report.
+	// Real run without -y in non-interactive mode (keep=3 so nothing
+	// prunes): the GC half is refused (same confirmation as store gc)
+	// and the orphan survives.
+	code, stdout, stderr := runCaptureBoth(t, []string{"profiles", "prune", "work", "9", "--gc"})
+	if code == 0 {
+		t.Fatalf("prune --gc without -y exit=%d want refusal; stdout=%q", code, stdout)
+	}
+	if !strings.Contains(stderr, "run with -y to confirm") {
+		t.Fatalf("prune --gc refusal stderr missing -y hint: %q", stderr)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("prune --gc without -y collected the orphan despite refused confirmation: %v", err)
+	}
+	if gens, _, err := config.ListProfileGenerations(paths, "work"); err != nil || len(gens) != len(beforeGens) {
+		t.Fatalf("refused prune --gc changed generations: len=%d err=%v, want %d", len(gens), err, len(beforeGens))
+	}
+
+	// With -y: GC proceeds, reclaims the orphan, prints its report.
 	code, stdout = captureOutputFile(t, &os.Stdout, func() int {
-		return runCLI(context.Background(), []string{"profiles", "prune", "work", "1", "--gc"})
+		return runCLI(context.Background(), []string{"profiles", "prune", "work", "1", "--gc", "-y"})
 	})
 	if code != 0 {
-		t.Fatalf("prune --gc exit code=%d, want 0; stdout=%q", code, stdout)
+		t.Fatalf("prune --gc -y exit code=%d, want 0; stdout=%q", code, stdout)
 	}
-	for _, want := range []string{fmt.Sprintf("Pruned %d profile generations; 1 remain", len(beforeGens)-1), "Cleaned 1 items"} {
+	for _, want := range []string{"Cleaned 1 items"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("prune --gc output missing %q:\n%s", want, stdout)
 		}

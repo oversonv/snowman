@@ -791,12 +791,30 @@ func confirmProfileRemovalIO(opts app.ExecutionOptions, in io.Reader, out io.Wri
 }
 
 func confirmStoreGC(report app.StoreGCReport, opts app.ExecutionOptions) error {
-	if opts.DryRun || opts.Yes || report.RemovedItems == 0 || !isInteractiveFile(os.Stdin) || !isInteractiveFile(os.Stdout) {
+	return confirmStoreGCIO(report, opts, os.Stdin, os.Stdout, isInteractiveFile(os.Stdin) && isInteractiveFile(os.Stdout), false)
+}
+
+// confirmStoreGCRequired is confirmStoreGC for profiles prune --gc:
+// the same preview prompt, but a non-interactive invocation without
+// --yes is refused instead of proceeding silently (the audit W2
+// asymmetry: prune --gc deleted where store gc asked).
+func confirmStoreGCRequired(report app.StoreGCReport, opts app.ExecutionOptions) error {
+	return confirmStoreGCIO(report, opts, os.Stdin, os.Stdout, isInteractiveFile(os.Stdin) && isInteractiveFile(os.Stdout), true)
+}
+
+func confirmStoreGCIO(report app.StoreGCReport, opts app.ExecutionOptions, in io.Reader, out io.Writer, interactive bool, requireConfirmation bool) error {
+	if opts.DryRun || opts.Yes || report.RemovedItems == 0 {
 		return nil
 	}
-	fmt.Printf("%s %d items (%s)\n", uvDim("Would clean"), report.RemovedItems, uvBright(formatHumanBytes(report.ReclaimedBytes)))
-	fmt.Printf("%s ", uvHeading("Proceed? [Y/n]"))
-	reader := bufio.NewReader(os.Stdin)
+	if !interactive {
+		if requireConfirmation {
+			return appError("operation_cancelled", "confirmation required in non-interactive mode")
+		}
+		return nil
+	}
+	fmt.Fprintf(out, "%s %d items (%s)\n", uvDim("Would clean"), report.RemovedItems, uvBright(formatHumanBytes(report.ReclaimedBytes)))
+	fmt.Fprintf(out, "%s ", uvHeading("Proceed? [Y/n]"))
+	reader := bufio.NewReader(in)
 	line, _ := reader.ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))
 	if answer != "" && answer != "y" && answer != "yes" {

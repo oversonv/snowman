@@ -307,6 +307,20 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 		}
 		if gc {
 			fmt.Printf("%s %d profile generations; %d remain with current retained.\n", uvSummaryLabel("Pruned"), removed, len(remaining))
+			// Same confirmation as store gc (audit W2): preview the
+			// reclaimable set, then confirm before collecting. -y
+			// skips; non-interactive without -y refuses the GC half
+			// (the prune itself has already been applied above).
+			preview, previewErr := app.CollectStoreGC(paths, db, true)
+			if previewErr != nil {
+				return reportError(ctx, previewErr)
+			}
+			if confirmErr := confirmStoreGCRequired(preview, execOpts); confirmErr != nil {
+				if strings.Contains(confirmErr.Error(), "non-interactive") {
+					return reportErrorWithCorrection(ctx, confirmErr, "run with -y to confirm")
+				}
+				return reportError(ctx, confirmErr)
+			}
 			gcReport, err := app.CollectStoreGC(paths, db, execOpts.DryRun)
 			if err != nil {
 				return reportError(ctx, err)
