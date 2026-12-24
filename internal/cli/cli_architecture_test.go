@@ -99,7 +99,7 @@ func TestChannelNotFoundIsSeparatedFromRepositoryLookup(t *testing.T) {
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"env", "install", "missing#pkg#latest"})
 	})
-	if code != 1 || stderr != "× Error – Channel was not found in channels.json. (missing)\n" {
+	if code != 1 || stderr != "× Error – Channel was not found in channels.json.\n╰─▶ missing\n" {
 		t.Fatalf("channel_not_found response mismatch: code=%d stderr=%q", code, stderr)
 	}
 	if got := requests.Load(); got != 0 {
