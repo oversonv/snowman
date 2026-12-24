@@ -112,11 +112,11 @@ func TestNewFlagGatingMatrix(t *testing.T) {
 		argv []string
 		want string // expected hint/content proving the gate did not fire
 	}{
-		{[]string{"--no-deps", "env", "install"}, "Correction: expected format: repo#package#version"},
-		{[]string{"--reinstall", "env", "install"}, "Correction: expected format: repo#package#version"},
-		{[]string{"--force", "env", "install"}, "Correction: expected format: repo#package#version"},
-		{[]string{"--no-deps", "env", "remove"}, "Correction: expected format: package#version or package#latest"},
-		{[]string{"--quiet", "env", "why"}, "Correction: expected format: package#version"},
+		{[]string{"--no-deps", "env", "install"}, "Correction: expected format: [repo#]package#version"},
+		{[]string{"--reinstall", "env", "install"}, "Correction: expected format: [repo#]package#version"},
+		{[]string{"--force", "env", "install"}, "Correction: expected format: [repo#]package#version"},
+		{[]string{"--no-deps", "env", "remove"}, "Correction: expected format: [repo#]package#version or [repo#]package#latest"},
+		{[]string{"--quiet", "env", "why"}, "Correction: expected format: [repo#]package#version"},
 		{[]string{"--force", "channel", "install"}, "Missing required CLI arguments"},
 	}
 	for _, tc := range accepted {
@@ -153,19 +153,19 @@ func TestContractFlagPlacement(t *testing.T) {
 	wantQuiet := map[string]bool{}
 	for _, name := range []string{
 		"env install", "env remove", "env update", "env freeze", "env unfreeze",
-		"env list", "env list-store", "env search", "env info", "env show", "env files", "env owns",
-		"env why", "env rdepends", "env frozen", "env autoremove",
+		"env list", "env list-store", "env search", "env info", "env files", "env owns",
+		"env why", "env frozen", "env autoremove",
 		"channel install", "channel remove", "channel list", "channel fetch",
 		"profiles list", "profiles install", "profiles default", "profiles remove",
-		"profiles use", "profiles switch", "profiles generations", "profiles show",
+		"profiles use", "profiles generations", "profiles show",
 		"profiles rollback", "profiles prune", "profiles update", "profiles diff",
 		"profiles clone", "profiles edit",
-		"store gc", "system clean", "system self-update", "system spkg-key",
+		"store gc", "system self-update", "system spkg-key",
 	} {
 		wantQuiet[name] = true
 	}
-	if len(cliCommandDefinitions) != 41 {
-		t.Fatalf("command catalog = %d definitions, want 41", len(cliCommandDefinitions))
+	if len(cliCommandDefinitions) != 37 {
+		t.Fatalf("command catalog = %d definitions, want 37", len(cliCommandDefinitions))
 	}
 	for _, definition := range cliCommandDefinitions {
 		name := definition.Name
@@ -200,13 +200,13 @@ func TestContractFlagPlacement(t *testing.T) {
 	}
 }
 
-// TestPerCommandHelp covers spec §D: every one of the 41 definitions
+// TestPerCommandHelp covers spec §D: every one of the 37 definitions
 // renders command help, and the help entry points route to it.
 func TestPerCommandHelp(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 
-	if len(cliCommandDefinitions) != 41 {
-		t.Fatalf("command catalog = %d definitions, want 41", len(cliCommandDefinitions))
+	if len(cliCommandDefinitions) != 37 {
+		t.Fatalf("command catalog = %d definitions, want 37", len(cliCommandDefinitions))
 	}
 	for _, definition := range cliCommandDefinitions {
 		help := formatCommandHelp(definition, false)
@@ -253,19 +253,19 @@ func TestPerCommandHelp(t *testing.T) {
 		wants []string
 	}{
 		{"help group command", []string{"help", "env", "install"}, []string{
-			"Usage: snowman env install <repo>#<package>#<version>...", "--no-deps", "--reinstall", "--force", "-q, --quiet", "Example:",
+			"Usage: snowman env install [<repo>#]<package>#<version>...", "--no-deps", "--reinstall", "--force", "-q, --quiet", "Example:",
 		}},
 		{"command --help", []string{"env", "install", "--help"}, []string{
-			"Usage: snowman env install <repo>#<package>#<version>...", "--no-deps", "Example:",
+			"Usage: snowman env install [<repo>#]<package>#<version>...", "--no-deps", "Example:",
 		}},
 		{"command -h", []string{"env", "install", "-h"}, []string{
-			"Usage: snowman env install <repo>#<package>#<version>...", "--reinstall",
+			"Usage: snowman env install [<repo>#]<package>#<version>...", "--reinstall",
 		}},
 		{"shortcut help topic", []string{"help", "install"}, []string{
-			"Usage: snowman env install <repo>#<package>#<version>...", "--force",
+			"Usage: snowman env install [<repo>#]<package>#<version>...", "--force",
 		}},
 		{"shortcut --help", []string{"install", "--help"}, []string{
-			"Usage: snowman env install <repo>#<package>#<version>...", "-q, --quiet",
+			"Usage: snowman env install [<repo>#]<package>#<version>...", "-q, --quiet",
 		}},
 		{"help self-update", []string{"help", "system", "self-update"}, []string{
 			"Usage: snowman system self-update [--check]", "--check", "--json",
@@ -283,10 +283,10 @@ func TestPerCommandHelp(t *testing.T) {
 			"Usage: snowman system doctor",
 		}},
 		{"top-level clean --help", []string{"clean", "--help"}, []string{
-			"Usage: snowman system clean", "-n, --dry-run",
+			"Usage: snowman store gc", "-n, --dry-run",
 		}},
 		{"help clean", []string{"help", "clean"}, []string{
-			"Usage: snowman system clean",
+			"Usage: snowman store gc",
 		}},
 		{"top-level shellenv --help", []string{"shellenv", "--help"}, []string{
 			"Usage: snowman env shellenv <bash|zsh|fish>",

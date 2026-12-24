@@ -159,7 +159,7 @@ func formatUsageMode(colored bool, full bool) string {
 			{name: "channel", args: "<command>", desc: "install, remove, list, fetch"},
 			{name: "profiles", args: "<command>", desc: "list, install, use, show, generations, rollback, update, diff"},
 			{name: "store", args: "<command>", desc: "gc"},
-			{name: "system", args: "<command>", desc: "doctor, clean, self-update, spkg-key"},
+			{name: "system", args: "<command>", desc: "doctor, self-update, spkg-key"},
 			{name: "help", args: "[topic]", desc: "show help for a group or command ('help all' lists every command)"},
 			{name: "version", desc: "show version"},
 			{name: "shellenv", args: "<bash|zsh|fish>", desc: "print shell environment setup"},
@@ -247,8 +247,12 @@ func formatGroupUsage(topic string, colored bool) string {
 	if _, ok := topLevelEnvShortcuts[group]; ok {
 		group = "env"
 	}
-	if group == "doctor" || group == "clean" {
+	if group == "doctor" {
 		group = "system"
+	}
+	if group == "clean" {
+		// Bare clean rewrites to store gc.
+		group = "store"
 	}
 	if group != "env" && group != "channel" && group != "profiles" && group != "store" && group != "system" {
 		return formatUsageFull(colored)
@@ -273,7 +277,6 @@ func formatGroupUsage(topic string, colored bool) string {
 	}
 	if group == "system" {
 		b.WriteString(formatUsageLine("doctor", "", "", colored))
-		b.WriteString(formatUsageLine("clean", "", "", colored))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }

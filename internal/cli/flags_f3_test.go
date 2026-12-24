@@ -414,7 +414,6 @@ func TestF3ProfilesDryRun(t *testing.T) {
 		{"install existing errors", []string{"--dry-run", "profiles", "install", "work"}, ""},
 		{"default", []string{"--dry-run", "profiles", "default", "work"}, "[dry-run] Would set default profile"},
 		{"use", []string{"--dry-run", "profiles", "use", "work"}, "[dry-run] Would load profile"},
-		{"switch", []string{"--dry-run", "profiles", "switch", "work"}, "[dry-run] Would load profile"},
 		{"remove", []string{"--dry-run", "profiles", "remove", "work"}, "[dry-run] Would remove profile"},
 		{"remove missing errors", []string{"--dry-run", "profiles", "remove", "nosuch"}, ""},
 		{"rollback", []string{"--dry-run", "profiles", "rollback", "work"}, "[dry-run] Would restore profile"},

@@ -474,7 +474,11 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if len(positional) >= 1 && positional[0] == "doctor" {
 		positional = append([]string{"system"}, positional...)
 	} else if len(positional) >= 1 && positional[0] == "clean" {
-		positional = append([]string{"system"}, positional...)
+		// Bare clean is an entry-route rewrite to the canonical
+		// store gc definition (the former system clean duplicate
+		// definition is gone); dispatch reaches the same GC
+		// fallthrough (store/system group in dispatchGroupCommand).
+		positional = append([]string{"store", "gc"}, positional[1:]...)
 	} else if len(positional) >= 1 && positional[0] == "self-update" {
 		positional = append([]string{"system"}, positional...)
 	} else if len(positional) >= 1 && positional[0] == "shellenv" {
@@ -483,7 +487,8 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 		positional = append([]string{"system"}, positional...)
 	} else if action, isShortcut := topLevelEnvShortcuts[positional[0]]; isShortcut {
 		// Top-level show/rdepends map to the canonical env info/env why
-		// actions (never the env show/rdepends duplicates below).
+		// actions (canonical env info/env why; the former duplicate
+		// env show/env rdepends definitions are gone).
 		expanded := make([]string, 0, len(positional)+1)
 		expanded = append(expanded, "env", action)
 		expanded = append(expanded, positional[1:]...)
@@ -693,7 +698,10 @@ func resolveHelpCommand(tokens []string) (cliCommandDefinition, bool) {
 	switch len(tokens) {
 	case 1:
 		switch tokens[0] {
-		case "doctor", "clean", "self-update", "spkg-key":
+		case "clean":
+			// Bare clean rewrites to store gc (see runCLI).
+			return cliDefinition("store gc")
+		case "doctor", "self-update", "spkg-key":
 			return cliDefinition("system " + tokens[0])
 		case "shellenv":
 			return cliDefinition("env shellenv")

@@ -425,7 +425,7 @@ func dispatchProfileCommand(ctx context.Context, command string, args []string, 
 			renderRollbackPackageChanges(changes, time.Since(operationStarted))
 			renderActionSuccess("Restored profile", arg, targetLabel)
 		}
-	case "profiles use", "profiles switch":
+	case "profiles use":
 		if execOpts.DryRun {
 			if _, loadErr := config.LoadNamedSettingsWithOptions(paths, arg, true); loadErr != nil {
 				return reportError(ctx, loadErr)

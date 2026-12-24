@@ -35,7 +35,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 				return reportError(ctx, err)
 			}
 		}
-	case "env freeze", "env unfreeze", "env files", "env why", "env rdepends":
+	case "env freeze", "env unfreeze", "env files", "env why":
 		if _, _, err := versionpkg.ParseFreezeSpec(arg); err != nil {
 			return reportError(ctx, err)
 		}
@@ -56,7 +56,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 		if !app.ValidShellName(arg) {
 			return reportError(ctx, appError("invalid_args", "shell must be bash, zsh, or fish"))
 		}
-	case "env info", "env show":
+	case "env info":
 		if _, _, _, err := versionpkg.ParseInstallSpec(arg); err != nil {
 			return reportError(ctx, err)
 		}
@@ -107,7 +107,7 @@ func validateCommandSyntax(ctx context.Context, command string, args []string, a
 		if arg != "" && !strings.EqualFold(arg, "all") && !settingsformat.ValidChannelName(arg) {
 			return reportError(ctx, appError("invalid_args", "invalid channel name"))
 		}
-	case "profiles install", "profiles remove", "profiles update", "profiles use", "profiles switch", "profiles default", "profiles prune", "profiles generations", "profiles show", "profiles rollback", "profiles diff", "profiles clone", "profiles edit":
+	case "profiles install", "profiles remove", "profiles update", "profiles use", "profiles default", "profiles prune", "profiles generations", "profiles show", "profiles rollback", "profiles diff", "profiles clone", "profiles edit":
 		if len(args) > 0 && strings.TrimSpace(arg) == "" {
 			return reportError(ctx, appError("invalid_args", "profile name must contain only letters, numbers, underscores, and hyphens"))
 		}

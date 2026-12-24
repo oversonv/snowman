@@ -79,7 +79,7 @@ func TestBareSystemGroupUsage(t *testing.T) {
 }
 
 func TestChannelDisambiguationParsers(t *testing.T) {
-	for _, invalid := range []string{"termux", "termux#latest", "termux#fastfetch", "fastfetch#2.72.x"} {
+	for _, invalid := range []string{"termux", "termux#fastfetch", "a#b#c#d"} {
 		if _, _, _, err := version.ParseInstallSpec(invalid); err == nil {
 			t.Errorf("expected strict repository specification error for %q", invalid)
 		} else if appErr, ok := apperrors.As(err); !ok || appErr.Code != "invalid_env_install_format" {
@@ -148,9 +148,13 @@ func TestCrossComponentConsistencyFixes(t *testing.T) {
 		t.Fatalf("env list --installed should exit 2: code=%d stderr=%s", code, stderr)
 	}
 
-	// X-07: formatGroupUsage includes profiles switch and doctor->system
-	if !strings.Contains(formatGroupUsage("profiles", false), "profiles switch <name>") {
-		t.Fatalf("profiles group usage missing profiles switch")
+	// X-07: formatGroupUsage includes profiles use (the former
+	// profiles switch duplicate definition is gone) and doctor->system.
+	if !strings.Contains(formatGroupUsage("profiles", false), "profiles use <name>") {
+		t.Fatalf("profiles group usage missing profiles use")
+	}
+	if strings.Contains(formatGroupUsage("profiles", false), "profiles switch") {
+		t.Fatalf("profiles group usage still lists removed profiles switch")
 	}
 	if !strings.Contains(formatGroupUsage("doctor", false), "Usage: snowman system <action> [argument]") {
 		t.Fatalf("doctor group usage should map to system")

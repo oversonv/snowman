@@ -157,11 +157,11 @@ func TestFormatUsagePlainAndColored(t *testing.T) {
 		"self-update [--check]",
 		"shellenv <bash|zsh|fish>",
 		"env search [--installed] [channel#]query...",
-		"env info <repo>#<package>#<version>",
+		"env info [<repo>#]<package>#<version>",
 		"profiles use <name>",
 		"profiles show <name> [generation-number|id]",
 		"store gc",
-		"install <repo>#<package>#<version>...",
+		"install [<repo>#]<package>#<version>...",
 		"search [--installed] [channel#]query...",
 	} {
 		if !strings.Contains(full, want) {

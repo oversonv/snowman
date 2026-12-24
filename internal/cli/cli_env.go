@@ -717,7 +717,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			break
 		}
 		renderSearchResults(results)
-	case "env info", "env show":
+	case "env info":
 		repoName, _, _, specErr := versionpkg.ParseInstallSpec(arg)
 		if specErr != nil {
 			return reportError(cliCtx, specErr)
@@ -785,7 +785,7 @@ func dispatchEnvCommand(command, arg, action string, args []string, paths AppPat
 			break
 		}
 		renderPackageOwnerMatches(matches)
-	case "env why", "env rdepends":
+	case "env why":
 		targetProfile, err := environmentSettings(paths, profile, settings, true)
 		if err != nil {
 			return reportError(cliCtx, err)

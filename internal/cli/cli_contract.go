@@ -66,16 +66,16 @@ type cliCommandDefinition struct {
 var quietCommandNames = map[string]bool{
 	"env install": true, "env remove": true, "env update": true,
 	"env freeze": true, "env unfreeze": true,
-	"env list": true, "env list-store": true, "env search": true, "env info": true, "env show": true,
-	"env files": true, "env owns": true, "env why": true, "env rdepends": true,
+	"env list": true, "env list-store": true, "env search": true, "env info": true,
+	"env files": true, "env owns": true, "env why": true,
 	"env frozen":      true,
 	"channel install": true, "channel remove": true, "channel list": true, "channel fetch": true,
 	"profiles list": true, "profiles install": true, "profiles default": true,
-	"profiles remove": true, "profiles use": true, "profiles switch": true,
+	"profiles remove": true, "profiles use": true,
 	"profiles generations": true, "profiles show": true, "profiles rollback": true,
 	"profiles prune": true, "profiles update": true, "profiles diff": true,
 	"profiles clone": true, "profiles edit": true, "env autoremove": true,
-	"store gc": true, "system clean": true, "system self-update": true,
+	"store gc": true, "system self-update": true,
 }
 
 var cliCommandDefinitions = []cliCommandDefinition{
@@ -86,11 +86,9 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "env search", Group: "env", Action: "search", Args: "[--installed] [channel#]query...", MinArgs: 0, MaxArgs: -1, JSON: true, Installed: true, Refresh: true, Profile: true, Example: "snowman env search spkg#python"},
 	{Name: "env shellenv", Group: "env", Action: "shellenv", Args: "<bash|zsh|fish>", MinArgs: 1, MaxArgs: 1, Profile: true},
 	{Name: "env info", Group: "env", Action: "info", Args: "[<repo>#]<package>#<version>", MinArgs: 1, MaxArgs: 1, JSON: true, Refresh: true, Profile: true},
-	{Name: "env show", Group: "env", Action: "show", Args: "[<repo>#]<package>#<version>", MinArgs: 1, MaxArgs: 1, JSON: true, Refresh: true, Profile: true},
 	{Name: "env files", Group: "env", Action: "files", Args: "[<repo>#]<package>#<version>", MinArgs: 1, MaxArgs: 1, JSON: true, Profile: true},
 	{Name: "env owns", Group: "env", Action: "owns", Args: "<command|path>", MinArgs: 1, MaxArgs: 1, JSON: true, Profile: true},
 	{Name: "env why", Group: "env", Action: "why", Args: "[<repo>#]<package>#<version>", MinArgs: 1, MaxArgs: 1, JSON: true, Profile: true},
-	{Name: "env rdepends", Group: "env", Action: "rdepends", Args: "[<repo>#]<package>#<version>", MinArgs: 1, MaxArgs: 1, JSON: true, Profile: true},
 	{Name: "env freeze", Group: "env", Action: "freeze", Args: "[<repo>#]<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Profile: true},
 	{Name: "env unfreeze", Group: "env", Action: "unfreeze", Args: "[<repo>#]<package>#<version>", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Profile: true},
 	{Name: "env frozen", Group: "env", Action: "frozen", MinArgs: 0, MaxArgs: 0, JSON: true, Profile: true},
@@ -108,7 +106,6 @@ var cliCommandDefinitions = []cliCommandDefinition{
 	{Name: "profiles default", Group: "profiles", Action: "default", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true},
 	{Name: "profiles remove", Group: "profiles", Action: "remove", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, Example: "snowman profiles remove work"},
 	{Name: "profiles use", Group: "profiles", Action: "use", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true},
-	{Name: "profiles switch", Group: "profiles", Action: "switch", Args: "<name>", MinArgs: 1, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true},
 	{Name: "profiles generations", Group: "profiles", Action: "generations", Args: "<name>", MinArgs: 1, MaxArgs: 1, JSON: true},
 	{Name: "profiles show", Group: "profiles", Action: "show", Args: "<name> [generation-number|id]", MinArgs: 1, MaxArgs: 2, JSON: true},
 	{Name: "profiles rollback", Group: "profiles", Action: "rollback", Args: "<name> [generation-number|id]", MinArgs: 1, MaxArgs: 2, Mutating: true, DryRun: true, Yes: true},
@@ -120,7 +117,6 @@ var cliCommandDefinitions = []cliCommandDefinition{
 
 	{Name: "store gc", Group: "store", Action: "gc", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true},
 	{Name: "system doctor", Group: "system", Action: "doctor", MinArgs: 0, MaxArgs: 0, JSON: true},
-	{Name: "system clean", Group: "system", Action: "clean", MinArgs: 0, MaxArgs: 0, Mutating: true, DryRun: true, Yes: true},
 	{Name: "system self-update", Group: "system", Action: "self-update", Args: "[--check]", MinArgs: 0, MaxArgs: 1, Mutating: true, DryRun: true, Yes: true, JSON: true, Check: true},
 	{Name: "system spkg-key", Group: "system", Action: "spkg-key", MinArgs: 0, MaxArgs: 0, Mutating: true, Quiet: true, Example: "snowman spkg-key"},
 }
@@ -232,13 +228,13 @@ func cliTopLevelCompletionWords() []string {
 // package specifications and guarantees a command-specific usage hint.
 func commandSpecUsageCode(command string) string {
 	switch command {
-	case "env install", "env info", "env show":
+	case "env install", "env info":
 		return "invalid_env_install_format"
 	case "env update":
 		return "invalid_env_update_format"
 	case "env remove":
 		return "invalid_env_remove_format"
-	case "env freeze", "env unfreeze", "env files", "env why", "env rdepends":
+	case "env freeze", "env unfreeze", "env files", "env why":
 		return "invalid_package_spec"
 	default:
 		return ""
