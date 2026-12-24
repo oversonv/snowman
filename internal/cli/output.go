@@ -578,21 +578,12 @@ func reportErrorWithCorrection(ctx context.Context, err error, correction string
 	}
 	colored := terminalColorsEnabled(os.Stderr)
 	headline, cause := appErr.Headline(), appErr.Detail
-	// Cause must carry a REASON, not an echo of the user's input.
-	// A detail that merely restates the requested name, version,
-	// channel, profile or token identifies WHAT was asked for, not
-	// why it failed: fold it into the headline in parentheses (the
-	// pre-tree UserMessage form) and omit the Cause chain element.
-	// This list is the contract: extend it only with codes whose
-	// Detail is a pure identifier echo (pinned by
-	// TestCauseNeverEchoesInput).
 	switch appErr.Code {
-	case apperrors.CodeUnknownFlag, apperrors.CodeUnknownCommand, apperrors.CodeUnknownSubcommand,
-		apperrors.CodePackageNotFound, apperrors.CodeVersionNotFound,
-		apperrors.CodeChannelNotFound, apperrors.CodeProfileNotFound,
-		apperrors.CodeGenerationNotFound, apperrors.CodePackageNotInstalled,
-		apperrors.CodePackageNotFrozen, apperrors.CodeProfileExists,
-		apperrors.CodeChannelAlreadyExists:
+	case apperrors.CodeUnknownFlag, apperrors.CodeUnknownCommand, apperrors.CodeUnknownSubcommand:
+		// The detail of unknown_* errors is just the offending token
+		// (or "group: action") echoed back — it identifies the input,
+		// it is not a cause. Fold it into the headline in parentheses
+		// (the pre-tree UserMessage form) and omit the Cause line.
 		if cause != "" {
 			headline += " (" + cause + ")"
 			cause = ""
