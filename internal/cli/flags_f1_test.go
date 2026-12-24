@@ -189,10 +189,12 @@ func TestContractFlagPlacement(t *testing.T) {
 			t.Errorf("%s Check = %v, want %v", name, definition.Check, want)
 		}
 	}
-	// B.3: -y on env freeze/unfreeze; B.4: --refresh on profiles update.
-	for _, name := range []string{"env freeze", "env unfreeze"} {
-		if definition, _ := cliDefinition(name); !definition.Yes {
-			t.Errorf("%s Yes = false, want true (spec B.3)", name)
+	// --yes is gated only where a real confirmation prompt exists:
+	// store gc, profiles remove, profiles prune (--gc half).
+	for _, definition := range cliCommandDefinitions {
+		wantYes := definition.Name == "store gc" || definition.Name == "profiles remove" || definition.Name == "profiles prune"
+		if definition.Yes != wantYes {
+			t.Errorf("%s Yes = %v, want %v", definition.Name, definition.Yes, wantYes)
 		}
 	}
 	if definition, _ := cliDefinition("profiles update"); !definition.Refresh {

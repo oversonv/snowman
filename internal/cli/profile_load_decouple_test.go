@@ -24,7 +24,7 @@ func TestBrokenProfileDeclarationDoesNotBlockPhysicalCommands(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "main#hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#hello#latest"}); code != 0 {
 		t.Fatalf("setup install exit = %d", code)
 	}
 	profilePath, err := config.ProfilePath(paths, "default.toml")
@@ -90,7 +90,7 @@ func TestBrokenProfileDeclarationDoesNotBlockPhysicalCommands(t *testing.T) {
 	if code == 0 || !strings.Contains(stderr, "TOML line 2") {
 		t.Fatalf("profiles update = (%d, %q), want a TOML parse refusal", code, stderr)
 	}
-	code, _, stderr = runCaptureBoth(t, []string{"-y", "env", "install", "main#extra#latest"})
+	code, _, stderr = runCaptureBoth(t, []string{"env", "install", "main#extra#latest"})
 	if code != 0 {
 		t.Fatalf("env install on installed state exit = %d (stderr=%q)", code, stderr)
 	}
@@ -100,7 +100,7 @@ func TestBrokenProfileDeclarationDoesNotBlockPhysicalCommands(t *testing.T) {
 	if got, err := os.ReadFile(profilePath); err != nil || string(got) != string(broken) {
 		t.Fatalf("env install rewrote broken declaration: bytes=%q err=%v", got, err)
 	}
-	code, _, stderr = runCaptureBoth(t, []string{"-y", "env", "remove", "extra#latest"})
+	code, _, stderr = runCaptureBoth(t, []string{"env", "remove", "extra#latest"})
 	if code != 0 {
 		t.Fatalf("env remove on installed state exit = %d (stderr=%q)", code, stderr)
 	}
@@ -150,7 +150,7 @@ func TestRollbackAndUseOnBrokenDeclaration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "main#hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#hello#latest"}); code != 0 {
 		t.Fatalf("setup install hello exit = %d", code)
 	}
 	settings, err := config.LoadSettings(paths)
@@ -162,7 +162,7 @@ func TestRollbackAndUseOnBrokenDeclaration(t *testing.T) {
 	if helloGen == "" || len(sealedEnabled) == 0 {
 		t.Fatalf("setup: hello generation = %q enabled=%v", helloGen, sealedEnabled)
 	}
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "main#extra#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#extra#latest"}); code != 0 {
 		t.Fatalf("setup install extra exit = %d", code)
 	}
 	if code := runCLI(context.Background(), []string{"profiles", "install", "work"}); code != 0 {
@@ -179,7 +179,7 @@ func TestRollbackAndUseOnBrokenDeclaration(t *testing.T) {
 
 	// Rollback to the previous (hello) generation succeeds on the
 	// broken file and heals it to exactly the sealed Enabled.
-	code, _, stderr := runCaptureBoth(t, []string{"-y", "profiles", "rollback", "default"})
+	code, _, stderr := runCaptureBoth(t, []string{"profiles", "rollback", "default"})
 	if code != 0 {
 		t.Fatalf("rollback on broken declaration exit = %d (stderr=%q)", code, stderr)
 	}

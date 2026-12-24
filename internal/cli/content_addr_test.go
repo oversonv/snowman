@@ -61,7 +61,7 @@ func TestContentAddressedDirDedupesRebuiltSPKG(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "main#hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#hello#latest"}); code != 0 {
 		t.Fatalf("install from A exit = %d", code)
 	}
 	first := helloArtifactRecord(t, paths)
@@ -78,10 +78,10 @@ func TestContentAddressedDirDedupesRebuiltSPKG(t *testing.T) {
 		t.Fatal("first Dir still source-hash addressed")
 	}
 
-	if code := runCLI(context.Background(), []string{"-y", "env", "remove", "hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "remove", "hello#latest"}); code != 0 {
 		t.Fatalf("remove hello exit = %d", code)
 	}
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "second#hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "second#hello#latest"}); code != 0 {
 		t.Fatalf("install from B exit = %d", code)
 	}
 	second := helloArtifactRecord(t, paths)
@@ -141,11 +141,11 @@ func TestGenerationABASequenceAndRollback(t *testing.T) {
 		return settings.GenerationID
 	}
 
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "main#hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#hello#latest"}); code != 0 {
 		t.Fatalf("install hello exit = %d", code)
 	}
 	genA := currentID()
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "main#extra#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#extra#latest"}); code != 0 {
 		t.Fatalf("install extra exit = %d", code)
 	}
 	genB := currentID()
@@ -154,13 +154,13 @@ func TestGenerationABASequenceAndRollback(t *testing.T) {
 	}
 	// Rollback to A (pointer switch, no new seal), then reinstall extra:
 	// B's content seals again at seq 3 with the identical digest ID.
-	if code := runCLI(context.Background(), []string{"-y", "profiles", "rollback", "default", genA}); code != 0 {
+	if code := runCLI(context.Background(), []string{"profiles", "rollback", "default", genA}); code != 0 {
 		t.Fatalf("rollback to A exit = %d", code)
 	}
 	if got := currentID(); got != genA {
 		t.Fatalf("after rollback current = %q, want A %q", got, genA)
 	}
-	if code := runCLI(context.Background(), []string{"-y", "env", "install", "main#extra#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"env", "install", "main#extra#latest"}); code != 0 {
 		t.Fatalf("reinstall extra exit = %d", code)
 	}
 	if got := currentID(); got != genB {
@@ -188,7 +188,7 @@ func TestGenerationABASequenceAndRollback(t *testing.T) {
 	}
 
 	// Rollback "previous" from B(seq3) follows sequence to A(seq1).
-	if code := runCLI(context.Background(), []string{"-y", "profiles", "rollback", "default"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"profiles", "rollback", "default"}); code != 0 {
 		t.Fatalf("rollback previous exit = %d", code)
 	}
 	if got := currentID(); got != genA {
@@ -196,7 +196,7 @@ func TestGenerationABASequenceAndRollback(t *testing.T) {
 	}
 
 	// Selector by sequence number rolls forward to B(seq3) again.
-	if code := runCLI(context.Background(), []string{"-y", "profiles", "rollback", "default", "3"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"profiles", "rollback", "default", "3"}); code != 0 {
 		t.Fatalf("rollback to seq 3 exit = %d", code)
 	}
 	if got := currentID(); got != genB {

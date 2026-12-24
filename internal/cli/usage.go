@@ -220,7 +220,7 @@ var flagHelpEntries = map[string]usageEntry{
 	"--json":      {name: "--json", desc: "emit JSON for supported queries"},
 	"--no-deps":   {name: "--no-deps", desc: "skip the dependency closure (install/remove exactly the named packages)"},
 	"--reinstall": {name: "--reinstall", desc: "reinstall even if the same version is already installed"},
-	"--force":     {name: "--force", desc: "allow downgrade and overwrite past conflict guards"},
+	"--force":     {name: "--force", desc: "override safety guards (downgrade, channel overwrite, missing channel)"},
 	"--quiet":     {name: "-q, --quiet", desc: "suppress progress output; errors and final result only"},
 	"--no-color":  {name: "--no-color", desc: "disable ANSI colors for this run"},
 	"--version":   {name: "--version", desc: "show version and exit"},

@@ -254,7 +254,7 @@ func TestFilesOwnsWhyAndJSONCLI(t *testing.T) {
 	if err := config.SaveSettings(paths.Settings, Settings{Channels: []Channel{{Name: "main", URL: server.URL}}, Enabled: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCLI(context.Background(), []string{"-y", "install", "main#hello#latest"}); code != 0 {
+	if code := runCLI(context.Background(), []string{"install", "main#hello#latest"}); code != 0 {
 		t.Fatalf("install hello failed with code %d", code)
 	}
 

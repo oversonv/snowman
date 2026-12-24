@@ -591,6 +591,12 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 	if err != nil {
 		return reportError(ctx, appError("io_error", err.Error()))
 	}
+	// channel fetch is deliberately NOT read-only (audit W7, kept):
+	// it runs the writable bootstrap so a legacy-layout install gets
+	// migrated/sunset-warned like any mutating command instead of
+	// silently reading a stale layout. Fetch always loads live
+	// indexes (ForceRefresh below); --refresh is therefore not a
+	// gated option on it (audit D3).
 	readOnly := !isMutatingCommand(command) && command != "channel fetch" || options.dryRun
 	paths := platform.PathsForHome(home)
 	if !readOnly {
