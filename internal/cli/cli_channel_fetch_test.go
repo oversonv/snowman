@@ -18,7 +18,7 @@ func captureChannelFetch(t *testing.T, settings Settings, selector string, jsonO
 	var stderr string
 	_, stdout := captureOutputFile(t, &os.Stdout, func() int {
 		code, stderr = captureOutputFile(t, &os.Stderr, func() int {
-			return dispatchChannelCommand(context.Background(), "channel fetch", []string{selector}, settings, AppPaths{}, "", "", jsonOutput)
+			return dispatchChannelCommandWithFlags(context.Background(), "channel fetch", []string{selector}, settings, AppPaths{}, "", "", jsonOutput, false, false)
 		})
 		return code
 	})

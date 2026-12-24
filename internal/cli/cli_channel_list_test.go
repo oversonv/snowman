@@ -19,7 +19,7 @@ func TestChannelListHumanOutput(t *testing.T) {
 		{Name: "spkg", URL: "https://oversonv.github.io/snowpkg", Keyring: "/data/data/com.termux/files/usr/share/snowman/snowpkg.gpg"},
 	}}
 	code, out := captureOutputFile(t, &os.Stdout, func() int {
-		return dispatchChannelCommand(context.Background(), "channel list", nil, settings, AppPaths{}, "", "", false)
+		return dispatchChannelCommandWithFlags(context.Background(), "channel list", nil, settings, AppPaths{}, "", "", false, false, false)
 	})
 	if code != 0 {
 		t.Fatalf("channel list exit = %d", code)
@@ -36,7 +36,7 @@ func TestChannelListHumanOutput(t *testing.T) {
 		{Name: "mine", URL: "https://example.org/repo"},
 	}
 	_, out = captureOutputFile(t, &os.Stdout, func() int {
-		return dispatchChannelCommand(context.Background(), "channel list", nil, settings, AppPaths{}, "", "", false)
+		return dispatchChannelCommandWithFlags(context.Background(), "channel list", nil, settings, AppPaths{}, "", "", false, false, false)
 	})
 	want = "Name: mine\nRepo: https://example.org/repo\n"
 	if out != want {

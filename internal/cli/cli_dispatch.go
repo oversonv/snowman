@@ -16,10 +16,6 @@ import (
 	repository "github.com/oversonv/snowman/internal/repository/spkg"
 )
 
-func dispatchChannelCommand(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool) int {
-	return dispatchChannelCommandWithFlags(ctx, command, args, settings, paths, keyring, channelName, jsonOutput, false, false)
-}
-
 func dispatchChannelCommandWithFlags(ctx context.Context, command string, args []string, settings Settings, paths AppPaths, keyring, channelName string, jsonOutput bool, dryRun bool, force bool) int {
 	arg := ""
 	if len(args) > 0 {
