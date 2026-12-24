@@ -95,7 +95,7 @@ func TestSettingsUnknownKeysWarnAndIgnore(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unknown keys must not be fatal: %v", err)
 			}
-			if !strings.Contains(warning, "Warning: unknown TOML field") || !strings.Contains(warning, "ignored") {
+			if !strings.Contains(warning, "× Warning – unknown TOML field") || !strings.Contains(warning, "ignored") {
 				t.Fatalf("missing unknown-key warning: %q", warning)
 			}
 			_ = settings
@@ -118,7 +118,7 @@ func TestProfileUnknownKeysWarnAndIgnore(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unknown keys must not be fatal: %v", err)
 			}
-			if !strings.Contains(warning, "Warning: unknown TOML field") || !strings.Contains(warning, "future") {
+			if !strings.Contains(warning, "× Warning – unknown TOML field") || !strings.Contains(warning, "future") {
 				t.Fatalf("missing unknown-key warning naming key: %q", warning)
 			}
 		})
@@ -206,7 +206,7 @@ func TestPlainHTTPChannelWarnsOnceNonLoopback(t *testing.T) {
 	if len(settings.Channels) != 1 {
 		t.Fatalf("plain-HTTP channel dropped: %#v", settings.Channels)
 	}
-	if !strings.Contains(warning, "Warning:") || !strings.Contains(warning, "plain HTTP") || !strings.Contains(warning, "http://192.168.1.10/repository") {
+	if !strings.Contains(warning, "× Warning –") || !strings.Contains(warning, "plain HTTP") || !strings.Contains(warning, "http://192.168.1.10/repository") {
 		t.Fatalf("missing plain-HTTP warning naming the URL: %q", warning)
 	}
 	// Once per URL per process: a second load in the same invocation is silent.

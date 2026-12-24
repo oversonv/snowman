@@ -171,7 +171,7 @@ func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	}
 	// Read-only loads suppress the derivation warning (they never
 	// rewrite the cache, so it would repeat on every command).
-	if strings.Contains(stderr, "Warning: store database") || strings.Contains(stderr, " is corrupt (") {
+	if strings.Contains(stderr, "× Warning – store database") || strings.Contains(stderr, " is corrupt (") {
 		t.Fatalf("read-only env list repeated corrupt-cache derivation warning: %q", stderr)
 	}
 	// Cache file must be left as the corrupt bytes we wrote:
@@ -189,7 +189,7 @@ func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	if !strings.Contains(doctorOut, "store cache") || !strings.Contains(doctorOut, "is corrupt") {
 		t.Fatalf("doctor missing corrupt-cache item:\nstdout %q\nstderr %q", doctorOut, doctorStderr)
 	}
-	if strings.Contains(doctorStderr, "Warning: store database") {
+	if strings.Contains(doctorStderr, "× Warning – store database") {
 		t.Fatalf("doctor duplicated derivation warning on stderr: %q", doctorStderr)
 	}
 
@@ -199,7 +199,7 @@ func TestDerivedDBDeleteCorruptAndReadOnlyFlows(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("unfreeze on rebuilt view exit %d (stderr %q)", code, unfreezeStderr)
 	}
-	if !strings.Contains(unfreezeStderr, "Warning: store database ") || !strings.Contains(unfreezeStderr, " is corrupt (") {
+	if !strings.Contains(unfreezeStderr, "× Warning – store database ") || !strings.Contains(unfreezeStderr, " is corrupt (") {
 		t.Fatalf("mutating load missing corrupt-cache warning: %q", unfreezeStderr)
 	}
 	dbAfter, err := store.LoadDatabase(paths.Database)

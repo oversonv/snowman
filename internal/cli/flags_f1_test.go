@@ -101,7 +101,7 @@ func TestNewFlagGatingMatrix(t *testing.T) {
 		if want := tc.flag + " is unavailable for this operation"; !strings.Contains(stderr, want) {
 			t.Errorf("%v stderr missing %q: %s", tc.argv, want, stderr)
 		}
-		if !strings.Contains(stderr, "Correction:") {
+		if !strings.Contains(stderr, "╰─▶") {
 			t.Errorf("%v stderr missing usage hint: %s", tc.argv, stderr)
 		}
 	}
@@ -112,11 +112,11 @@ func TestNewFlagGatingMatrix(t *testing.T) {
 		argv []string
 		want string // expected hint/content proving the gate did not fire
 	}{
-		{[]string{"--no-deps", "env", "install"}, "Correction: expected format: [repo#]package#version"},
-		{[]string{"--reinstall", "env", "install"}, "Correction: expected format: [repo#]package#version"},
-		{[]string{"--force", "env", "install"}, "Correction: expected format: [repo#]package#version"},
-		{[]string{"--no-deps", "env", "remove"}, "Correction: expected format: [repo#]package#version or [repo#]package#latest"},
-		{[]string{"--quiet", "env", "why"}, "Correction: expected format: [repo#]package#version"},
+		{[]string{"--no-deps", "env", "install"}, "╰─▶ expected format: [repo#]package#version"},
+		{[]string{"--reinstall", "env", "install"}, "╰─▶ expected format: [repo#]package#version"},
+		{[]string{"--force", "env", "install"}, "╰─▶ expected format: [repo#]package#version"},
+		{[]string{"--no-deps", "env", "remove"}, "╰─▶ expected format: [repo#]package#version or [repo#]package#latest"},
+		{[]string{"--quiet", "env", "why"}, "╰─▶ expected format: [repo#]package#version"},
 		{[]string{"--force", "channel", "install"}, "Missing required CLI arguments"},
 	}
 	for _, tc := range accepted {
@@ -393,8 +393,8 @@ func TestUnknownFlagDidYouMean(t *testing.T) {
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"env", "list", "--no-dependency"})
 	})
-	want := "Error: Unknown flag. (--no-dependency)\n" +
-		"    Correction: did you mean --no-deps? (run 'snowman help' for usage)\n"
+	want := "× Error – Unknown flag. (--no-dependency)\n" +
+		"╰─▶ did you mean --no-deps? (run 'snowman help' for usage)\n"
 	if code != 2 || stderr != want {
 		t.Fatalf("--no-dependency = (%d, %q), want %q", code, stderr, want)
 	}
@@ -407,7 +407,7 @@ func TestUnknownFlagDidYouMean(t *testing.T) {
 		code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 			return runCLI(context.Background(), argv)
 		})
-		want := "Error: Unknown flag. (" + token + ")\n    Correction: run 'snowman help' for usage\n"
+		want := "× Error – Unknown flag. (" + token + ")\n╰─▶ run 'snowman help' for usage\n"
 		if code != 2 || stderr != want {
 			t.Errorf("%v = (%d, %q), want byte-identical %q", argv, code, stderr, want)
 		}
@@ -462,13 +462,13 @@ func TestCheckRejectedOnMetaPaths(t *testing.T) {
 			if stdout != "" {
 				t.Fatalf("%v stdout = %q, want empty (no help/version/completion output)", tc.argv, stdout)
 			}
-			if want := "Error: Requested option is not supported for this command."; !strings.Contains(stderr, want) {
+			if want := "× Error – Requested option is not supported for this command."; !strings.Contains(stderr, want) {
 				t.Errorf("%v stderr missing headline %q: %s", tc.argv, want, stderr)
 			}
 			if want := "--check is unavailable for this operation"; !strings.Contains(stderr, want) {
 				t.Errorf("%v stderr missing detail %q: %s", tc.argv, want, stderr)
 			}
-			if !strings.Contains(stderr, "Correction: run 'snowman help' for usage") {
+			if !strings.Contains(stderr, "╰─▶ run 'snowman help' for usage") {
 				t.Errorf("%v stderr missing usage hint: %s", tc.argv, stderr)
 			}
 		})

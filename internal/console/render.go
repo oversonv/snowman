@@ -7,11 +7,14 @@ import (
 	"strings"
 )
 
+// Color codes ported verbatim from the user's errors.go reference
+// design (bold codes intentionally retained as written there).
 const (
-	colorHeading = "38;2;138;178;204"
-	colorCyan    = "96"
-	colorBright  = "97"
-	reset        = "\033[0m"
+	colorCyan  = "\033[1;96m"
+	colorBlue  = "\033[1;34m"
+	colorSteel = "\033[1;38;5;67m"
+	colorWhite = "\033[0;37m"
+	reset      = "\033[0m"
 )
 
 var noColor bool
@@ -28,34 +31,53 @@ func ColorsEnabled(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func styled(value, color string, colored bool) string {
-	if !colored {
-		return value
-	}
-	return fmt.Sprintf("\033[%sm%s%s", color, value, reset)
-}
-
-func renderTree(w io.Writer, kind, headline, cause, correction, labelColor string, colored bool) {
+// renderTree ports the reference render() architecture: a header line
+// "× {label} – {msg}" followed by a chain whose elements are the
+// non-empty cause (if any) then the correction (if any). All but the
+// last chain element are prefixed "├─▶ ", the last "╰─▶ ". Deviation
+// from the reference: when the chain is empty no chain line is printed
+// (the reference would print an empty "╰─▶ " line).
+func renderTree(w io.Writer, label, headline, cause, correction string, colored bool) {
 	if strings.TrimSpace(headline) == "" {
-		if kind == "Error" {
+		if label == "Error" {
 			headline = "Missing error"
 		} else {
 			headline = "Missing warning"
 		}
 	}
-	fmt.Fprintf(w, "%s %s\n", styled(kind+":", labelColor, colored), styled(headline, colorBright, colored))
+	labelColor := colorBlue
+	if label == "Warning" {
+		labelColor = colorSteel
+	}
+	if colored {
+		fmt.Fprintf(w, colorCyan+"× "+labelColor+label+" – "+colorWhite+headline+reset+"\n")
+	} else {
+		fmt.Fprintf(w, "× %s – %s\n", label, headline)
+	}
+	chain := make([]string, 0, 2)
 	if strings.TrimSpace(cause) != "" {
-		fmt.Fprintf(w, "  %s %s\n", styled("Cause:", labelColor, colored), styled(cause, colorBright, colored))
+		chain = append(chain, cause)
 	}
 	if strings.TrimSpace(correction) != "" {
-		fmt.Fprintf(w, "    %s %s\n", styled("Correction:", labelColor, colored), styled(correction, colorBright, colored))
+		chain = append(chain, correction)
+	}
+	for i, elem := range chain {
+		prefix := "╰─▶ "
+		if i < len(chain)-1 {
+			prefix = "├─▶ "
+		}
+		if colored {
+			fmt.Fprintf(w, colorCyan+prefix+colorWhite+elem+reset+"\n")
+		} else {
+			fmt.Fprintf(w, "%s%s\n", prefix, elem)
+		}
 	}
 }
 
 func RenderErrorTree(w io.Writer, headline, cause, correction string, colored bool) {
-	renderTree(w, "Error", headline, cause, correction, colorHeading, colored)
+	renderTree(w, "Error", headline, cause, correction, colored)
 }
 
 func RenderWarningTree(w io.Writer, headline, cause, correction string, colored bool) {
-	renderTree(w, "Warning", headline, cause, correction, colorCyan, colored)
+	renderTree(w, "Warning", headline, cause, correction, colored)
 }

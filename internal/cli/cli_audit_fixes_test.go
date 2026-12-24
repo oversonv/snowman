@@ -30,7 +30,7 @@ func TestCLIUsageExitCodesForInvalidArgs(t *testing.T) {
 		if code != 2 {
 			t.Errorf("%v: exit code = %d, want 2; stderr=%s", argv, code, stderr)
 		}
-		if !strings.Contains(stderr, "Correction:") {
+		if !strings.Contains(stderr, "╰─▶") {
 			t.Errorf("%v: missing usage hint in stderr: %s", argv, stderr)
 		}
 	}
@@ -108,7 +108,7 @@ func TestCrossComponentConsistencyFixes(t *testing.T) {
 	code, stderr := captureOutputFile(t, &os.Stderr, func() int {
 		return runCLI(context.Background(), []string{"completion", "pwsh"})
 	})
-	if code != 2 || !strings.Contains(stderr, "Correction: run 'snowman help' for usage") {
+	if code != 2 || !strings.Contains(stderr, "╰─▶ run 'snowman help' for usage") {
 		t.Fatalf("completion pwsh should exit 2 with hint: code=%d stderr=%s", code, stderr)
 	}
 

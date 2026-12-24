@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oversonv/snowman/internal/console"
 	"github.com/oversonv/snowman/internal/domain"
 	apperrors "github.com/oversonv/snowman/internal/errors"
 	"github.com/oversonv/snowman/internal/platform"
@@ -460,7 +461,7 @@ func List(profilesDir, name string) ([]domain.ProfileGeneration, string, error) 
 			if appErr, ok := apperrors.As(err); ok && appErr.Code == "io_error" {
 				return nil, "", err
 			}
-			fmt.Fprintf(os.Stderr, "Warning: skipping corrupt profile generation %s/%s: %v\n", strings.TrimSuffix(filename, ".toml"), id, err)
+			console.RenderWarningTree(os.Stderr, fmt.Sprintf("skipping corrupt profile generation %s/%s: %v", strings.TrimSuffix(filename, ".toml"), id, err), "", "", console.ColorsEnabled(os.Stderr))
 			continue
 		}
 		generations = append(generations, generation)

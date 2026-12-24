@@ -86,7 +86,7 @@ func TestEnvCatalogsFailureIsHonestError(t *testing.T) {
 	// Bootstrap (paths lock under the file-home) or catalog creation
 	// itself must fail honestly with a named io error — never success.
 	combined := stdout + stderr
-	if !strings.Contains(combined, "Error:") || !(strings.Contains(combined, "create catalog") || strings.Contains(combined, "not a directory")) {
+	if !strings.Contains(combined, "× Error –") || !(strings.Contains(combined, "create catalog") || strings.Contains(combined, "not a directory")) {
 		t.Fatalf("failure is not a named io error:\nstdout=%q\nstderr=%q", stdout, stderr)
 	}
 }

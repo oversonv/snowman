@@ -104,7 +104,7 @@ func TestEnvListUsesClosureMarksDepsAndWarnsOnUnappliedChanges(t *testing.T) {
 	if strings.Contains(stdout, "extra") || strings.Contains(stdout, appDir) || strings.Contains(stdout, libDir) {
 		t.Errorf("unexpected extra or hash in:\n%s", stdout)
 	}
-	wantWarn := "Warning: Profile file has unapplied changes\n  Cause: profile enabled entries differ from current generation\n    Correction: run 'snowman profiles update'\n"
+	wantWarn := "× Warning – Profile file has unapplied changes\n├─▶ profile enabled entries differ from current generation\n╰─▶ run 'snowman profiles update'\n"
 	if stderr != wantWarn {
 		t.Errorf("stderr = %q, want %q", stderr, wantWarn)
 	}

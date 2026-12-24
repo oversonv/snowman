@@ -66,32 +66,32 @@ func TestUnknownCommandSubcommandAndFlagErrorsAreDistinct(t *testing.T) {
 		{
 			name: "unknown command without arguments",
 			argv: []string{"invalidcommandlol67"},
-			want: "Error: Unknown command. (invalidcommandlol67)\n    Correction: run 'snowman help' for usage\n",
+			want: "× Error – Unknown command. (invalidcommandlol67)\n╰─▶ run 'snowman help' for usage\n",
 		},
 		{
 			name: "unknown command with trailing token",
 			argv: []string{"invalidcommandlol67", "extra"},
-			want: "Error: Unknown command. (invalidcommandlol67)\n    Correction: run 'snowman help' for usage\n",
+			want: "× Error – Unknown command. (invalidcommandlol67)\n╰─▶ run 'snowman help' for usage\n",
 		},
 		{
 			name: "unknown subcommand",
 			argv: []string{"env", "invalidcommandlol67"},
-			want: "Error: Unknown subcommand. (env: invalidcommandlol67)\n    Correction: run 'snowman help' for usage\n",
+			want: "× Error – Unknown subcommand. (env: invalidcommandlol67)\n╰─▶ run 'snowman help' for usage\n",
 		},
 		{
 			name: "unknown subcommand in another group",
 			argv: []string{"channel", "invalidcommandlol67"},
-			want: "Error: Unknown subcommand. (channel: invalidcommandlol67)\n    Correction: run 'snowman help' for usage\n",
+			want: "× Error – Unknown subcommand. (channel: invalidcommandlol67)\n╰─▶ run 'snowman help' for usage\n",
 		},
 		{
 			name: "unknown long flag",
 			argv: []string{"env", "list", "--invalidflag"},
-			want: "Error: Unknown flag. (--invalidflag)\n    Correction: run 'snowman help' for usage\n",
+			want: "× Error – Unknown flag. (--invalidflag)\n╰─▶ run 'snowman help' for usage\n",
 		},
 		{
 			name: "unknown short flag",
 			argv: []string{"-z", "env", "list"},
-			want: "Error: Unknown flag. (-z)\n    Correction: run 'snowman help' for usage\n",
+			want: "× Error – Unknown flag. (-z)\n╰─▶ run 'snowman help' for usage\n",
 		},
 	}
 	for _, tc := range cases {

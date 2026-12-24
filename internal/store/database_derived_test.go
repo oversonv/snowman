@@ -203,7 +203,7 @@ func TestDerivedDatabaseCorruptCacheRebuilds(t *testing.T) {
 				t.Fatalf("load of corrupt cache %q: %v", corrupt, err)
 			}
 		})
-		if !strings.Contains(stderr, "Warning: store database ") || !strings.Contains(stderr, " is corrupt (") {
+		if !strings.Contains(stderr, "× Warning – store database ") || !strings.Contains(stderr, " is corrupt (") {
 			t.Fatalf("corrupt cache warning missing or inaccurate: %q", stderr)
 		}
 		assertDerivedEquality(t, db, rebuilt)
@@ -254,7 +254,7 @@ func TestDerivedDatabaseCorruptCacheReadOnlySilentButFlagged(t *testing.T) {
 	if !corrupt || reason == "" {
 		t.Fatalf("read-only corrupt load = corrupt=%v reason=%q, want true + reason", corrupt, reason)
 	}
-	if strings.Contains(stderr, "Warning: store database") || strings.Contains(stderr, "is corrupt") {
+	if strings.Contains(stderr, "× Warning – store database") || strings.Contains(stderr, "is corrupt") {
 		t.Fatalf("read-only load repeated derivation warning: %q", stderr)
 	}
 	assertDerivedEquality(t, db, rebuilt)

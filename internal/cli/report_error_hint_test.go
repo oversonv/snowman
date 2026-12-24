@@ -38,7 +38,7 @@ func TestReportErrorHints(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.code, func(t *testing.T) {
 			code, stderr := captureReportError(t, appError(tc.code, "detail"))
-			want := "Error: " + tc.headline + "\n  Cause: detail\n    Correction: " + tc.hint + "\n"
+			want := "× Error – " + tc.headline + "\n├─▶ detail\n╰─▶ " + tc.hint + "\n"
 			if stderr != want {
 				t.Fatalf("stderr = %q, want %q", stderr, want)
 			}
@@ -54,14 +54,14 @@ func TestReportErrorHints(t *testing.T) {
 // remove/fix hint; bare-name foreign-file conflicts keep no hint.
 func TestReportErrorBinaryConflictHint(t *testing.T) {
 	code, stderr := captureReportError(t, appError("binary_conflict", "bin/tool owned by bar#1.0.0, foo#1.0.0"))
-	want := "Error: A binary with this name is already owned by another file or package.\n" +
-		"  Cause: bin/tool owned by bar#1.0.0, foo#1.0.0\n" +
-		"    Correction: remove one of the conflicting packages from the profile, or fix the package that ships the same file\n"
+	want := "× Error – A binary with this name is already owned by another file or package.\n" +
+		"├─▶ bin/tool owned by bar#1.0.0, foo#1.0.0\n" +
+		"╰─▶ remove one of the conflicting packages from the profile, or fix the package that ships the same file\n"
 	if stderr != want || code != 1 {
 		t.Fatalf("collision stderr = %q code=%d, want %q code=1", stderr, code, want)
 	}
 	code, stderr = captureReportError(t, appError("binary_conflict", "tool"))
-	want = "Error: A binary with this name is already owned by another file or package.\n  Cause: tool\n"
+	want = "× Error – A binary with this name is already owned by another file or package.\n╰─▶ tool\n"
 	if stderr != want || code != 1 {
 		t.Fatalf("foreign-file stderr = %q code=%d, want %q code=1", stderr, code, want)
 	}
@@ -77,7 +77,7 @@ func TestReportErrorNoHint(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.code, func(t *testing.T) {
 			code, stderr := captureReportError(t, appError(tc.code, "detail"))
-			want := "Error: " + tc.headline + "\n  Cause: detail\n"
+			want := "× Error – " + tc.headline + "\n╰─▶ detail\n"
 			if stderr != want {
 				t.Fatalf("stderr = %q, want %q", stderr, want)
 			}
@@ -91,14 +91,14 @@ func TestReportErrorNoHint(t *testing.T) {
 // TestReportErrorUsageUnchanged (A30/A32): usage branch precedence, exit 2.
 func TestReportErrorUsageUnchanged(t *testing.T) {
 	code, stderr := captureReportError(t, appError("missing_args", "detail"))
-	if want := "Error: Missing required CLI arguments.\n  Cause: detail\n    Correction: run 'snowman help' for usage\n"; stderr != want {
+	if want := "× Error – Missing required CLI arguments.\n├─▶ detail\n╰─▶ run 'snowman help' for usage\n"; stderr != want {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
 	}
 	if code != 2 {
 		t.Fatalf("exit = %d, want 2", code)
 	}
 	code, stderr = captureReportError(t, appError("invalid_package_spec", "detail"))
-	if want := "Error: Package must be specified as [<repo>#]<package>#<concrete-version>.\n  Cause: detail\n    Correction: expected format: [repo#]package#version\n"; stderr != want {
+	if want := "× Error – Package must be specified as [<repo>#]<package>#<concrete-version>.\n├─▶ detail\n╰─▶ expected format: [repo#]package#version\n"; stderr != want {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
 	}
 	if code != 2 {
@@ -109,7 +109,7 @@ func TestReportErrorUsageUnchanged(t *testing.T) {
 // TestReportErrorCancelled (A32): context.Canceled -> Interrupted + 130.
 func TestReportErrorCancelled(t *testing.T) {
 	code, stderr := captureReportError(t, context.Canceled)
-	if stderr != "Error: Interrupted.\n" {
+	if stderr != "× Error – Interrupted.\n" {
 		t.Fatalf("stderr = %q, want Interrupted.", stderr)
 	}
 	if code != 130 {
@@ -117,7 +117,7 @@ func TestReportErrorCancelled(t *testing.T) {
 	}
 	// Wrapped cancel also passes through.
 	code, stderr = captureReportError(t, fmt.Errorf("download: %w", context.Canceled))
-	if code != 130 || stderr != "Error: Interrupted.\n" {
+	if code != 130 || stderr != "× Error – Interrupted.\n" {
 		t.Fatalf("wrapped cancel = (%d, %q)", code, stderr)
 	}
 }
@@ -140,10 +140,10 @@ func TestJSONSelfUpdateErrorPurity(t *testing.T) {
 	if stdout != "" {
 		t.Fatalf("stdout = %q, want empty on --json error", stdout)
 	}
-	if !strings.Contains(stderr, "Error: Could not reach GitHub.") {
+	if !strings.Contains(stderr, "× Error – Could not reach GitHub.") {
 		t.Fatalf("stderr = %q, want network error line", stderr)
 	}
-	if !strings.Contains(stderr, "Correction: check your internet connection, then try again\n") {
+	if !strings.Contains(stderr, "╰─▶ check your internet connection, then try again\n") {
 		t.Fatalf("stderr = %q, want hint line", stderr)
 	}
 	if strings.Contains(stdout+stderr, "\"error\"") {
@@ -183,9 +183,9 @@ func TestOriginalPasteRegression(t *testing.T) {
 		t.Fatalf("raw cause not preserved for debug log")
 	}
 	code, stderr := captureReportError(t, classified)
-	want := "Error: Could not reach GitHub.\n" +
-		"  Cause: DNS lookup for api.github.com failed\n" +
-		"    Correction: check your internet connection, then try again\n"
+	want := "× Error – Could not reach GitHub.\n" +
+		"├─▶ DNS lookup for api.github.com failed\n" +
+		"╰─▶ check your internet connection, then try again\n"
 	if stderr != want {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
 	}
@@ -220,10 +220,10 @@ func TestOriginalPasteRegression(t *testing.T) {
 		t.Fatalf("fetch error = %#v, want network_error (category coherence)", fapp)
 	}
 	code, stderr = captureReportError(t, ferr)
-	if !strings.HasPrefix(stderr, "Error: Could not reach GitHub.\n") {
+	if !strings.HasPrefix(stderr, "× Error – Could not reach GitHub.\n") {
 		t.Fatalf("fetch stderr headline is not the network headline: %q", stderr)
 	}
-	if !strings.Contains(stderr, "Correction: check your internet connection, then try again\n") {
+	if !strings.Contains(stderr, "╰─▶ check your internet connection, then try again\n") {
 		t.Fatalf("fetch stderr missing network correction: %q", stderr)
 	}
 	for _, bad := range []string{"files or directories", "dial tcp", "lookup", "Get \"http"} {

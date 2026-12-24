@@ -65,9 +65,9 @@ func TestChannelFetchContinuesAndReportsPerChannel(t *testing.T) {
 			t.Errorf("fetch stdout missing %q:\n%s", want, stdout)
 		}
 	}
-	if !strings.Contains(stderr, "Error: Repository signature verification failed.\n") ||
-		!strings.Contains(stderr, "Cause: channel \"broken\": repository keyring \""+missingKeyring+"\" is unavailable: stat ") ||
-		!strings.Contains(stderr, "Correction: install the channel keyring") {
+	if !strings.Contains(stderr, "× Error – Repository signature verification failed.\n") ||
+		!strings.Contains(stderr, "├─▶ channel \"broken\": repository keyring \""+missingKeyring+"\" is unavailable: stat ") ||
+		!strings.Contains(stderr, "╰─▶ install the channel keyring") {
 		t.Fatalf("missing-keyring error tree not channel-specific: %q", stderr)
 	}
 }
