@@ -37,6 +37,14 @@ fi
 # README shield badge, e.g. badge/Snowman-1.3.12-7c3aed... (fixed-string, so
 # historical "What's new in vX" mentions elsewhere are not enforced).
 grep -qF "Snowman-$json_version-" "$readme" || fail "README.md badge does not mention version $json_version (expected 'Snowman-$json_version-' in the shields.io badge URL); update the badge in README.md"
+grep -qF "releases/tag/v$json_version" "$readme" || fail "README.md release link does not mention v$json_version (expected 'releases/tag/v$json_version'); update the release link in README.md"
+
+# Version metadata wire key must be "date" (text label is "date:"; a
+# stray "data" key reintroduces the data/date split C1 fixed).
+grep -q '"date"[[:space:]]*:' "$meta" || fail "internal/cli/snowman.json missing \"date\" key; version JSON must use \"date\" (matching the date: text label)"
+if grep -q '"data"[[:space:]]*:' "$meta"; then
+	fail "internal/cli/snowman.json still contains the stale \"data\" key; rename it to \"date\""
+fi
 
 if [ -n "$tag_version" ]; then
 	notes="$root/releases/$tag_version.md"

@@ -35,8 +35,8 @@ There is no DEB importer, APT `Release`/`Packages` client, Debian archive parser
 
 | Area | Files / Packages | Responsibility |
 |---|---|---|
-| CLI and output | `internal/cli/cli.go`, `cli_env.go`, `cli_dispatch.go`, `cli_validate.go`, `cli_contract.go`, `output.go`, `progress.go`, `usage.go`, `debug.go`, `errors.go`, `aliases.go`, `inspect.go`, `metadata.go`, terminal-size files | Argument validation, command catalog/help/completion, command dispatch, user-facing output, progress, debug logging and embedded build metadata |
-| Application operations | `internal/app/plan.go`, `install.go`, `remove.go`, `update.go`, `bootstrap.go`, `profiles.go`, `queries.go`, `repository.go`, `repository_loader.go`, `launchers.go`, `maintenance.go`, `inspect.go`, `legacy.go` | Install/remove/update/freeze workflows, dependency resolution, profile lifecycle, Store orchestration, repository download, launchers, inspection and maintenance |
+| CLI and output | `internal/cli/cli.go`, `cli_env.go`, `cli_dispatch.go`, `cli_validate.go`, `cli_contract.go`, `output.go`, `progress.go`, `usage.go`, `debug.go`, `errors.go`, `aliases.go`, `inspect.go`, `metadata.go`, `network_error.go`, `spkg_key.go`, `installer_ui.go`, `selfupdate.go`, peer files (terminal-size files) | Argument validation, command catalog/help/completion, command dispatch, user-facing output, progress, debug logging and embedded build metadata |
+| Application operations | `internal/app/plan.go`, `install.go`, `remove.go`, `update.go`, `autoremove.go`, `bootstrap.go`, `profiles.go`, `profiles_new.go`, `profile_gate.go`, `channel_snapshot.go`, `collisions.go`, `queries.go`, `repository.go`, `repository_loader.go`, `launchers.go`, `maintenance.go`, `inspect.go`, `legacy.go`, peer files | Install/remove/update/freeze workflows, dependency resolution, profile lifecycle, Store orchestration, repository download, launchers, inspection and maintenance |
 | Configuration and profiles | `internal/config`, `internal/profilefiles`, `internal/settingsformat` | Channels and settings, profile definitions, generation manifests, settings/profile codecs, transaction journal builders and legacy configuration migration |
 | SPKG repository client | `internal/repository/spkg` | HTTP retrieval, DNS fallback, signed SPKG `index.json` verification, index parsing/cache, version selection and package metadata |
 | SPKG archive | `internal/archive/spkg/spkg.go` | Streaming SPKG/2 zstd-tar conversion into the internal ZIP staging representation; maintainer scripts are retained as data and never executed |
@@ -75,25 +75,30 @@ Internal imports per package at this revision (only module-internal dependencies
 
 - `cmd/snowman` imports the root facade package.
 - The root facade imports `internal/app` and `internal/cli`.
-- `internal/cli` depends on `internal/app`, `internal/config`, `internal/domain`, `internal/errors`, `internal/platform`, `internal/profilefiles`, `internal/repository/spkg`, `internal/settingsformat` and `internal/version`.
-- `internal/app` depends on `internal/archive/spkg`, `internal/config`, `internal/domain`, `internal/errors`, `internal/platform`, `internal/profilefiles`, `internal/repository/spkg`, `internal/settingsformat`, `internal/store`, `internal/transaction` and `internal/version`.
-- `internal/config` owns settings/profile loading and transaction-journal construction.
-- `internal/repository/spkg` depends on `internal/domain`, `internal/errors`, `internal/platform` and `internal/version`.
-- `internal/archive/spkg` converts the package container; `internal/store` validates and materializes the converted archive.
-- `internal/transaction` depends only on `internal/domain`, `internal/errors` and `internal/platform`.
-- `internal/domain` depends on `internal/platform` for host architecture information.
+- `internal/cli` depends on `internal/app`, `internal/config`, `internal/console`, `internal/debuglog`, `internal/domain`, `internal/errors`, `internal/platform`, `internal/profilefiles`, `internal/repository/spkg`, `internal/settingsformat` and `internal/version`.
+- `internal/app` depends on `internal/archive/spkg`, `internal/config`, `internal/debuglog`, `internal/domain`, `internal/errors`, `internal/platform`, `internal/profilefiles`, `internal/repository/spkg`, `internal/settingsformat`, `internal/store`, `internal/transaction` and `internal/version`.
+- `internal/config` depends on `internal/console`, `internal/domain`, `internal/errors`, `internal/platform`, `internal/profilefiles`, `internal/settingsformat`, `internal/store`, `internal/transaction` and `internal/version`; it owns settings/profile loading and transaction-journal construction.
+- `internal/repository/spkg` depends on `internal/console`, `internal/debuglog`, `internal/domain`, `internal/errors`, `internal/platform` and `internal/version`.
+- `internal/archive/spkg` converts the package container (no internal dependencies); `internal/store` depends on `internal/archive/spkg`, `internal/console`, `internal/domain`, `internal/errors`, `internal/platform`, `internal/profilefiles`, `internal/toml` and `internal/version`, and validates and materializes the converted archive.
+- `internal/profilefiles` depends on `internal/console`, `internal/domain`, `internal/errors`, `internal/platform` and `internal/version`.
+- `internal/settingsformat` depends on `internal/console`, `internal/domain`, `internal/errors`, `internal/platform`, `internal/toml` and `internal/version`.
+- `internal/transaction` depends only on `internal/debuglog`, `internal/domain`, `internal/errors` and `internal/platform`.
+- `internal/domain` has no internal dependencies (it does not depend on `internal/platform`).
 - `internal/version` depends on `internal/errors`.
-- `internal/errors`, `internal/platform` and `internal/toml` are leaf packages with no internal dependencies.
+- `internal/console` (error-tree rendering), `internal/debuglog`, `internal/domain`, `internal/errors`, `internal/platform` and `internal/toml` are leaf packages with no internal dependencies.
 
 The dependency graph is summarized below:
 
 ```text
 cmd/snowman -> snowman facade -> internal/cli
-internal/cli -> internal/app -> internal/config / internal/repository/spkg / internal/archive/spkg / internal/store / internal/transaction / ...
-internal/config -> internal/store / internal/transaction / internal/profilefiles / internal/settingsformat / ...
-internal/repository/spkg -> internal/domain / internal/errors / internal/platform / internal/version
+internal/cli -> internal/app / internal/config / internal/console / internal/debuglog / internal/domain / internal/errors / internal/platform / internal/profilefiles / internal/repository/spkg / internal/settingsformat / internal/version
+internal/app -> internal/archive/spkg / internal/config / internal/debuglog / internal/domain / internal/errors / internal/platform / internal/profilefiles / internal/repository/spkg / internal/settingsformat / internal/store / internal/transaction / internal/version
+internal/config -> internal/console / internal/domain / internal/errors / internal/platform / internal/profilefiles / internal/settingsformat / internal/store / internal/transaction / internal/version
+internal/repository/spkg -> internal/console / internal/debuglog / internal/domain / internal/errors / internal/platform / internal/version
 internal/archive/spkg -> standard library + github.com/klauspost/compress/zstd
-internal/transaction -> internal/domain / internal/errors / internal/platform
+internal/store -> internal/archive/spkg / internal/console / internal/domain / internal/errors / internal/platform / internal/profilefiles / internal/toml / internal/version
+internal/transaction -> internal/debuglog / internal/domain / internal/errors / internal/platform
+internal/domain, internal/console, internal/debuglog, internal/errors, internal/platform, internal/toml -> leaf (no internal deps)
 ```
 
 `internal/cli/architecture_rules_test.go` enforces the layer boundaries: internal packages may not import the root facade or `internal/cli`, and upward edges are checked against the architecture allowlist.
@@ -107,6 +112,7 @@ internal/
   archive/spkg/     # SPKG/2 zstd-tar reader and internal ZIP conversion
   cli/              # command parsing, dispatch, output, completion, self-update
   config/           # settings, channels, profiles, transaction journal hooks
+  console/          # error/warning tree rendering (leaf)
   debuglog/         # shared debug logger context
   domain/           # package, channel, repository, Store and report models
   errors/           # typed application errors
