@@ -1,6 +1,6 @@
 # Release assets
 
-`v1.6.1` publishes these binaries:
+The current release (v2.2.2 at this revision — re-point this label on each release) publishes these binaries:
 
 | Asset | Target |
 |---|---|

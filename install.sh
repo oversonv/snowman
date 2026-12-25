@@ -25,6 +25,12 @@ COLOR=false
 if [ -t 1 ] && [ -z "${NO_COLOR+x}" ]; then
 	COLOR=true
 fi
+# Error trees go to stderr: color only when stderr is a terminal (and
+# NO_COLOR is unset), matching the Go console renderer's rule.
+ERR_COLOR=false
+if [ -t 2 ] && [ -z "${NO_COLOR+x}" ]; then
+	ERR_COLOR=true
+fi
 ANIM_PID=""
 ANIM_STOP=""
 TMP_DIR=""
@@ -155,12 +161,50 @@ shimmer_end() {
 	CURRENT_WORD=""
 }
 
+# render_error_tree prints a Go-CLI-style error tree (internal/console):
+#   × Error – HEADLINE
+#   ├─▶ CAUSE        (all but last chain element)
+#   ╰─▶ CORRECTION   (last chain element)
+# Colored on terminals: cyan bold (1;96) glyphs, blue bold (1;34)
+# "Error" label, white (0;37) text — the Go renderer's exact codes.
+# Plain glyphs without codes when stderr is not a tty or NO_COLOR set.
+render_error_tree() { # HEADLINE CAUSE CORRECTION
+	_headline=$1
+	_cause=$2
+	_correction=$3
+	if [ "$ERR_COLOR" = true ]; then
+		printf '\033[1;96m× \033[1;34mError – \033[0;37m%s\033[0m\n' "$_headline" >&2
+	else
+		printf '× Error – %s\n' "$_headline" >&2
+	fi
+	# Chain: cause (if any) then correction (if any); last gets ╰─▶.
+	_chain_last=""
+	[ -n "$_correction" ] && _chain_last="correction"
+	[ -z "$_chain_last" ] && [ -n "$_cause" ] && _chain_last="cause"
+	if [ -n "$_cause" ]; then
+		if [ "$_chain_last" = "cause" ]; then _prefix='╰─▶ '; else _prefix='├─▶ '; fi
+		if [ "$ERR_COLOR" = true ]; then
+			printf '\033[1;96m%s\033[0;37m%s\033[0m\n' "$_prefix" "$_cause" >&2
+		else
+			printf '%s%s\n' "$_prefix" "$_cause" >&2
+		fi
+	fi
+	if [ -n "$_correction" ]; then
+		if [ "$ERR_COLOR" = true ]; then
+			printf '\033[1;96m╰─▶ \033[0;37m%s\033[0m\n' "$_correction" >&2
+		else
+			printf '╰─▶ %s\n' "$_correction" >&2
+		fi
+	fi
+}
+
 # emit_failure prints the in-flight step's ✗ finish line (once, then
 # clears CURRENT_STEP/CURRENT_WORD so the EXIT-trap cleanup cannot
-# reprint it) followed by the error line. It does not exit; fail and
-# fail_hint wrap it so a hint can be printed after the error line but
-# before exit (ordering matters on a merged terminal).
-emit_failure() { # MESSAGE
+# reprint it) followed by the error tree. A trailing "(cause)" in the
+# message becomes the tree's cause element; the optional second
+# argument becomes the correction element. It does not exit; fail and
+# fail_hint wrap it (ordering matters on a merged terminal).
+emit_failure() { # MESSAGE [CORRECTION]
 	ui_abort
 	if [ -n "$CURRENT_STEP" ]; then
 		if [ "$COLOR" = true ]; then
@@ -171,13 +215,16 @@ emit_failure() { # MESSAGE
 		CURRENT_STEP=""
 		CURRENT_WORD=""
 	fi
-	# Dim-gray "error:" prefix on terminals (same gray as the Go
-	# CLI's error:/Resolved dim), plain otherwise.
-	if [ "$COLOR" = true ]; then
-		printf '\033[2merror:\033[0m %s\n' "$1" >&2
-	else
-		printf 'error: %s\n' "$1" >&2
-	fi
+	_headline=$1
+	_cause=""
+	case "$_headline" in
+		*" ("*")")
+			_cause=${_headline##* (}
+			_cause=${_cause%)}
+			_headline=${_headline% (*}
+			;;
+	esac
+	render_error_tree "$_headline" "$_cause" "${2:-}"
 }
 
 fail() {
@@ -185,14 +232,8 @@ fail() {
 	exit 1
 }
 
-hint() {
-	printf '%s\n' "$(paint "hint: $*" "$UI_GRAY")" >&2
-}
-
 fail_hint() { # MESSAGE HINT
-	_fail_hint=$2
-	emit_failure "$1"
-	hint "$_fail_hint"
+	emit_failure "$1" "$2"
 	exit 1
 }
 

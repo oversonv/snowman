@@ -57,7 +57,7 @@ snowman system self-update
 Add another repository (name comes from the URL's last path segment):
 
 ```sh
-snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
+snowman channel install --keyring "$PWD/snowpkg.gpg" https://example.org/snowpkg/
 ```
 
 ### Commands
@@ -79,6 +79,8 @@ snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
 | `freeze` / `unfreeze <pkg>#<ver>` | Pin / unpin a version globally (never removes from profiles) |
 | `frozen` | List frozen packages |
 | `shellenv <bash\|zsh\|fish>` | Print activation env: `eval "$(snowman shellenv bash)"` |
+| `autoremove` | Remove installed packages no longer referenced by the active profile (frozen packages are kept) |
+| `catalogs` | Create the Snowman catalog directories |
 
 `channel` — repositories:
 
@@ -97,26 +99,29 @@ snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
 | `install <name>` | Create a profile |
 | `default <name>` | Set the fallback profile |
 | `remove <name>` | Delete a profile |
-| `use`, `switch <name>` | Switch the active profile (no upgrade) |
+| `use <name>` | Switch the active profile (no upgrade) |
 | `generations <name>` | List profile generations |
 | `show <name> [generation]` | Show a profile or generation |
 | `rollback <name> [generation]` | Restore a generation |
 | `prune <name> <keep> [--gc]` | Drop old generations (optionally garbage-collect) |
 | `update [name]` | Reconcile a profile with its pinned versions (`--no-deps` skips dependency pull-in) |
+| `diff <name> [genA] [genB]` | Show differences between two profile generations (defaults: current vs previous) |
+| `clone <src> <dst>` | Clone a profile |
+| `edit <name>` | Edit a profile in `$EDITOR` |
 
 `system` / `store` / top level:
 
 | Command | Description |
 |---|---|
 | `system doctor` / `doctor` | Health check |
-| `system clean` / `clean` | Garbage-collect store, caches, staging |
+| `clean` (= `store gc`) | Garbage-collect store, caches, staging |
 | `system self-update [--check]` / `self-update` | Install the latest release |
 | `spkg-key` | Check and restore the Snowpkg repository keyring |
 | `store gc` | Remove unreferenced store artifacts and caches |
 | `help [group]`, `version` | Help and version |
 | `completion <bash\|zsh\|fish>` | Shell completions |
 
-Common flags: `--json` (machine-readable output), `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`, `-q/--quiet` (suppress progress; errors and final result only), `--no-color` (disable ANSI colors for the run). Command-scoped flags: `--no-deps`, `--reinstall`, `--force` (see `snowman help <group> <command>` for the accepted set per command).
+Common flags: `--json` (machine-readable output), `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`, `-q/--quiet` (suppress progress; errors and final result only), `--no-color` (disable ANSI colors for the run), `-h/--help`, `--version`. Command-scoped flags: `--no-deps`, `--reinstall`, `--force`, `--installed`, `--gc`, `--check`, `--keyring PATH`, `--name NAME` (see `snowman help <group> <command>` for the accepted set per command; `snowman help all` lists every flag).
 
 ### Profiles & store
 
@@ -187,7 +192,7 @@ snowman system self-update
 Добавление репозитория (имя — из последнего сегмента URL):
 
 ```sh
-snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
+snowman channel install --keyring "$PWD/snowpkg.gpg" https://example.org/snowpkg/
 ```
 
 ### Команды
@@ -209,6 +214,8 @@ snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
 | `freeze` / `unfreeze <pkg>#<ver>` | Глобально запнуть / снять пин версии (из профилей не удаляет) |
 | `frozen` | Список замороженных пакетов |
 | `shellenv <bash\|zsh\|fish>` | Env активации: `eval "$(snowman shellenv bash)"` |
+| `autoremove` | Удалить установленные пакеты, больше не используемые активным профилем (замороженные сохраняются) |
+| `catalogs` | Создать каталоги Snowman |
 
 `channel` — репозитории:
 
@@ -227,26 +234,29 @@ snowman channel install --keyring ./snowpkg.gpg https://example.org/snowpkg/
 | `install <name>` | Создать профиль |
 | `default <name>` | Профиль по умолчанию |
 | `remove <name>` | Удалить профиль |
-| `use`, `switch <name>` | Переключить активный профиль (без обновления) |
+| `use <name>` | Переключить активный профиль (без обновления) |
 | `generations <name>` | Список поколений профиля |
 | `show <name> [generation]` | Показать профиль или поколение |
 | `rollback <name> [generation]` | Откатить на поколение |
 | `prune <name> <keep> [--gc]` | Удалить старые поколения (опционально с чисткой) |
 | `update [name]` | Привести профиль к закреплённым версиям (`--no-deps` — без подтягивания зависимостей) |
+| `diff <name> [genA] [genB]` | Показать различия между двумя поколениями профиля (по умолчанию: текущее vs предыдущее) |
+| `clone <src> <dst>` | Клонировать профиль |
+| `edit <name>` | Редактировать профиль в `$EDITOR` |
 
 `system` / `store` / верхний уровень:
 
 | Команда | Описание |
 |---|---|
 | `system doctor` / `doctor` | Проверка здоровья |
-| `system clean` / `clean` | Чистка store, кэшей и staging |
+| `clean` (= `store gc`) | Чистка store, кэшей и staging |
 | `system self-update [--check]` / `self-update` | Поставить последнюю версию |
 | `spkg-key` | Проверить и восстановить ключ канала Snowpkg |
 | `store gc` | Удалить неиспользуемые артефакты и кэши |
 | `help [group]`, `version` | Справка и версия |
 | `completion <bash\|zsh\|fish>` | Автодополнение shell |
 
-Общие флаги: `--json`, `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`, `-q/--quiet` (без прогресса; только ошибки и итоговый результат), `--no-color` (отключить ANSI-цвета). Флаги отдельных команд: `--no-deps`, `--reinstall`, `--force` (принятый набор — в `snowman help <group> <command>`).
+Общие флаги: `--json`, `-n/--dry-run`, `-y/--yes`, `--refresh`, `--profile NAME`, `--debug`, `-q/--quiet` (без прогресса; только ошибки и итоговый результат), `--no-color` (отключить ANSI-цвета), `-h/--help`, `--version`. Флаги отдельных команд: `--no-deps`, `--reinstall`, `--force`, `--installed`, `--gc`, `--check`, `--keyring PATH`, `--name NAME` (принятый набор — в `snowman help <group> <command>`; полный список — в `snowman help all`).
 
 ### Профили и store
 

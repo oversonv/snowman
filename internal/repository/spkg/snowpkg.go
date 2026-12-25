@@ -54,8 +54,8 @@ var maxSnowpkgCacheFileBytes = repositoryCacheBase64Len(maxSnowpkgIndexBytes) +
 	repositoryCacheBase64Len(maxSnowpkgSigBytes) + (1 << 20)
 
 // cachedSnowpkgIndex is the on-disk snowpkg cache form (Lane A / P1-4):
-// the raw signed material exactly as fetched, re-verified with gpgv on
-// every hit before parsing — never trusted as parsed state.
+// the raw signed material exactly as fetched, re-verified (in-process
+// OpenPGP) on every hit before parsing — never trusted as parsed state.
 type cachedSnowpkgIndex struct {
 	ChannelURL    string `json:"channel_url"`
 	Keyring       string `json:"keyring,omitempty"`
@@ -80,7 +80,7 @@ func LoadSnowpkgIndex(ctx context.Context, channel domain.Channel) (domain.Repos
 
 // LoadSnowpkgIndexWithOptions loads a snowpkg index honoring opts like
 // the SPKG loader: within RepositoryCacheTTL a disk-cache hit is used
-// (after gpgv re-verification of the cached bytes and the format==2
+// (after in-process OpenPGP re-verification of the cached bytes and the format==2
 // check, before any parsing into results); ForceRefresh bypasses the
 // cache and fetches; an expired entry refetches. A tampered cached
 // signature is an error, not a silent refetch, so cache poisoning is

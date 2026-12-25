@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"strings"
@@ -195,7 +196,7 @@ func TestRootHelpUsesAlignedIndentedColumns(t *testing.T) {
 	t.Setenv("COLUMNS", "80")
 	plain := formatUsage(false)
 	for _, want := range []string{
-		"  env <command>               install, remove, update, list, list-store, search,",
+		"  env <command>               install, remove, list, list-store, search,",
 		"  completion <bash|zsh|fish>  generate shell completion",
 		"  --profile NAME  target an environment profile",
 		"  install, remove, update, search, info, show, files, owns, why, rdepends,",
@@ -246,7 +247,7 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Name != "snowman" || metadata.Version != "2.2.2" || metadata.Status != "release" || metadata.Data != "2026-12-23" {
+	if metadata.Name != "snowman" || metadata.Version != "2.2.2" || metadata.Status != "release" || metadata.Date != "2026-12-23" {
 		t.Fatalf("unexpected embedded metadata: %#v", metadata)
 	}
 	// QUAL-06 defense in depth: scripts/check-release-version.sh is the
@@ -264,5 +265,20 @@ func TestEmbeddedMetadataVersionOutput(t *testing.T) {
 	want := "name: snowman\nversion: 2.2.2\nstatus: release\ndate: 2026-12-23\n"
 	if output.String() != want {
 		t.Fatalf("unexpected version output: %s", output.String())
+	}
+	// Text label and JSON wire key must agree (no data/date split).
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"date":"2026-12-23"`) || strings.Contains(string(raw), `"data":`) {
+		t.Fatalf("version JSON key mismatch: %s", raw)
+	}
+	// --version flag and `version` subcommand print the same text.
+	code, stdout := captureOutputFile(t, &os.Stdout, func() int {
+		return runCLI(context.Background(), []string{"--version"})
+	})
+	if code != 0 || stdout != want {
+		t.Fatalf("--version = (%d, %q), want %q", code, stdout, want)
 	}
 }

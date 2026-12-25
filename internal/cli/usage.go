@@ -155,11 +155,11 @@ func formatUsageMode(colored bool, full bool) string {
 		b.WriteString(formatUsageTable(commands, colored))
 	} else {
 		groups := []usageEntry{
-			{name: "env", args: "<command>", desc: "install, remove, update, list, list-store, search, info, files, freeze"},
-			{name: "channel", args: "<command>", desc: "install, remove, list, fetch"},
-			{name: "profiles", args: "<command>", desc: "list, install, use, show, generations, rollback, update, diff"},
-			{name: "store", args: "<command>", desc: "gc"},
-			{name: "system", args: "<command>", desc: "doctor, self-update, spkg-key"},
+			{name: "env", args: "<command>", desc: groupActionSummary("env")},
+			{name: "channel", args: "<command>", desc: groupActionSummary("channel")},
+			{name: "profiles", args: "<command>", desc: groupActionSummary("profiles")},
+			{name: "store", args: "<command>", desc: groupActionSummary("store")},
+			{name: "system", args: "<command>", desc: groupActionSummary("system")},
 			{name: "help", args: "[topic]", desc: "show help for a group or command ('help all' lists every command)"},
 			{name: "version", desc: "show version"},
 			{name: "shellenv", args: "<bash|zsh|fish>", desc: "print shell environment setup"},
@@ -205,6 +205,17 @@ func formatUsageMode(colored bool, full bool) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+// groupActionSummary derives a root-help group summary from the
+// contract definitions so it cannot drift from the command set.
+func groupActionSummary(group string) string {
+	definitions := cliGroupDefinitions(group)
+	actions := make([]string, 0, len(definitions))
+	for _, definition := range definitions {
+		actions = append(actions, definition.Action)
+	}
+	return strings.Join(actions, ", ")
+}
+
 // flagHelpEntries maps each flag token to the help entry shared by the
 // global Flags block and per-command help (single source of truth for
 // flag descriptions; the gated-per-command set lives in the contract).
@@ -239,7 +250,7 @@ var groupDescriptions = map[string]string{
 	"channel":  "Manage channel sources",
 	"profiles": "Manage environment profiles",
 	"store":    "Inspect and maintain the local package store",
-	"system":   "System diagnostics, cleanup, and keyring repair",
+	"system":   "System diagnostics, self-update, and keyring repair",
 }
 
 func formatGroupUsage(topic string, colored bool) string {
@@ -274,9 +285,6 @@ func formatGroupUsage(topic string, colored bool) string {
 	b.WriteByte('\n')
 	for _, definition := range cliGroupDefinitions(group) {
 		b.WriteString(formatUsageLine(definition.Name, definition.Args, "", colored))
-	}
-	if group == "system" {
-		b.WriteString(formatUsageLine("doctor", "", "", colored))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
