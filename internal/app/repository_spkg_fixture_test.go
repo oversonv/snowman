@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os/exec"
+	"github.com/klauspost/compress/zstd"
 	"testing"
 	"time"
 )
@@ -16,10 +16,6 @@ import (
 // checksums, and one executable payload file.
 func rawPathTestSPKG(t *testing.T, name, version string) []byte {
 	t.Helper()
-	zstd, err := exec.LookPath("zstd")
-	if err != nil {
-		t.Skip("zstd is unavailable; SPKG repository fixture skipped")
-	}
 	payload := []byte("#!/bin/sh\nexit 0\n")
 	sum := sha256.Sum256(payload)
 	manifest := fmt.Sprintf("[package]\nname = %q\nversion = %q\nplatform = \"all\"\narchitecture = \"all\"\ndependencies = []\nentrypoints = [%q]\n", name, version, "payload/bin/"+name)
@@ -47,11 +43,23 @@ func rawPathTestSPKG(t *testing.T, name, version string) []byte {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(zstd, "-q", "-c", "-T1")
-	cmd.Stdin = bytes.NewReader(tarBytes.Bytes())
-	compressed, err := cmd.Output()
+	return compressTestZstd(t, tarBytes.Bytes())
+}
+
+// compressTestZstd compresses a fixture in-process (klauspost/compress),
+// so SPKG tests do not depend on an external zstd binary.
+func compressTestZstd(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf)
 	if err != nil {
-		t.Fatalf("compress SPKG fixture: %v", err)
+		t.Fatalf("create test compressor: %v", err)
 	}
-	return compressed
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatalf("compress test fixture: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress test fixture: %v", err)
+	}
+	return buf.Bytes()
 }

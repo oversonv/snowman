@@ -1,53 +1,51 @@
 package spkg
 
 import (
-	"fmt"
+	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
 )
 
 var (
 	spkgTestKeyOnce sync.Once
-	spkgTestKeyGPG  string
-	spkgTestKeyHome string
+	spkgTestEntity  *openpgp.Entity
 	spkgTestKeyring string
 	spkgTestKeyErr  error
 	spkgTestSignMu  sync.Mutex
 	spkgTestSignSeq int
 )
 
+// signSPKGTestIndex signs a fixture index in-process with an ephemeral
+// go-crypto OpenPGP key (no external gpg binary), and points
+// SNOWMAN_KEYRING_SPKG at the exported public keyring.
 func signSPKGTestIndex(t *testing.T, index []byte) []byte {
 	t.Helper()
-	gpg, err := exec.LookPath("gpg")
-	if err != nil {
-		t.Skip("gpg is unavailable; signed SPKG fixture tests skipped")
-	}
 	spkgTestKeyOnce.Do(func() {
-		spkgTestKeyGPG = gpg
+		entity, err := openpgp.NewEntity("Snowman SPKG Test", "", "snowman-spkg@example.invalid", nil)
+		if err != nil {
+			spkgTestKeyErr = err
+			return
+		}
+		var publicKey bytes.Buffer
+		if err := entity.Serialize(&publicKey); err != nil {
+			spkgTestKeyErr = err
+			return
+		}
 		home, err := os.MkdirTemp("", "snowman-spkg-test-key-")
 		if err != nil {
 			spkgTestKeyErr = err
 			return
 		}
-		spkgTestKeyHome = home
-		generate := exec.Command(gpg, "--batch", "--homedir", home, "--passphrase", "", "--quick-generate-key", "Snowman SPKG Test <snowman-spkg@example.invalid>", "ed25519", "sign", "0")
-		if output, err := generate.CombinedOutput(); err != nil {
-			spkgTestKeyErr = fmt.Errorf("generate ephemeral SPKG signing key: %v: %s", err, output)
-			return
-		}
-		publicKey, err := exec.Command(gpg, "--batch", "--homedir", home, "--export").Output()
-		if err != nil {
-			spkgTestKeyErr = fmt.Errorf("export ephemeral SPKG test key: %w", err)
-			return
-		}
 		keyring := filepath.Join(home, "test-keyring.gpg")
-		if err := os.WriteFile(keyring, publicKey, 0o600); err != nil {
+		if err := os.WriteFile(keyring, publicKey.Bytes(), 0o600); err != nil {
 			spkgTestKeyErr = err
 			return
 		}
+		spkgTestEntity = entity
 		spkgTestKeyring = keyring
 	})
 	if spkgTestKeyErr != nil {
@@ -57,18 +55,9 @@ func signSPKGTestIndex(t *testing.T, index []byte) []byte {
 	spkgTestSignMu.Lock()
 	defer spkgTestSignMu.Unlock()
 	spkgTestSignSeq++
-	indexPath := filepath.Join(spkgTestKeyHome, fmt.Sprintf("index-%d.json", spkgTestSignSeq))
-	signaturePath := indexPath + ".sig"
-	if err := os.WriteFile(indexPath, index, 0o600); err != nil {
-		t.Fatal(err)
+	var signature bytes.Buffer
+	if err := openpgp.DetachSign(&signature, spkgTestEntity, bytes.NewReader(index), nil); err != nil {
+		t.Fatalf("sign SPKG index fixture: %v", err)
 	}
-	sign := exec.Command(spkgTestKeyGPG, "--batch", "--yes", "--homedir", spkgTestKeyHome, "--detach-sign", "--output", signaturePath, indexPath)
-	if output, err := sign.CombinedOutput(); err != nil {
-		t.Fatalf("sign SPKG index fixture: %v: %s", err, output)
-	}
-	signature, err := os.ReadFile(signaturePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return signature
+	return signature.Bytes()
 }

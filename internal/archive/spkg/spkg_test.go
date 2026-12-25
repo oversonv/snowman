@@ -5,8 +5,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"github.com/klauspost/compress/zstd"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -21,10 +21,6 @@ type spkgTestEntry struct {
 
 func buildSpkg(t *testing.T, entries []spkgTestEntry) []byte {
 	t.Helper()
-	zstdPath, err := exec.LookPath("zstd")
-	if err != nil {
-		t.Skip("zstd is unavailable; spkg fixture tests skipped")
-	}
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
 	for _, e := range entries {
@@ -51,13 +47,18 @@ func buildSpkg(t *testing.T, entries []spkgTestEntry) []byte {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(zstdPath, "-c", "-q")
-	cmd.Stdin = bytes.NewReader(tarBuf.Bytes())
-	out, err := cmd.Output()
+	var compressed bytes.Buffer
+	zw, err := zstd.NewWriter(&compressed)
 	if err != nil {
+		t.Fatalf("create fixture compressor: %v", err)
+	}
+	if _, err := zw.Write(tarBuf.Bytes()); err != nil {
 		t.Fatalf("zstd compress fixture: %v", err)
 	}
-	return out
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zstd compress fixture: %v", err)
+	}
+	return compressed.Bytes()
 }
 
 func validEntries() []spkgTestEntry {
@@ -129,9 +130,6 @@ func TestSpkgConversionPreservesMembersAndStripsFormatVersion(t *testing.T) {
 }
 
 func TestSpkgRejectsInvalidArchives(t *testing.T) {
-	if _, err := exec.LookPath("zstd"); err != nil {
-		t.Skip("zstd is unavailable; spkg fixture tests skipped")
-	}
 	cases := []struct {
 		name    string
 		entries []spkgTestEntry

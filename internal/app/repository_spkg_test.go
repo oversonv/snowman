@@ -9,20 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"testing"
 
 	"github.com/oversonv/snowman/internal/domain"
 )
 
-// buildTestSpkg builds a valid SPKG/2 fixture (tar + external zstd),
+// buildTestSpkg builds a valid SPKG/2 fixture (tar + in-process zstd),
 // mirroring rawPathTestZip's internal layout plus format-version.
 func buildTestSpkg(t *testing.T, name string) []byte {
 	t.Helper()
-	zstdPath, err := exec.LookPath("zstd")
-	if err != nil {
-		t.Skip("zstd is unavailable; spkg app tests skipped")
-	}
 	payload := []byte("#!/bin/sh\nexit 0\n")
 	digest := sha256.Sum256(payload)
 	entries := []struct {
@@ -49,13 +44,7 @@ func buildTestSpkg(t *testing.T, name string) []byte {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(zstdPath, "-c", "-q")
-	cmd.Stdin = bytes.NewReader(tarBuf.Bytes())
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("zstd compress spkg fixture: %v", err)
-	}
-	return out
+	return compressTestZstd(t, tarBuf.Bytes())
 }
 
 func TestDownloadRepositoryPackageSpkg(t *testing.T) {

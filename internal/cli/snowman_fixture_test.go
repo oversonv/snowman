@@ -8,9 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/klauspost/compress/zstd"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"runtime"
 	"sort"
 	"strconv"
@@ -37,10 +37,6 @@ func makeTestPackage(t *testing.T, name, version string, dependencies []string, 
 
 func makeTestPackageWithDetails(t *testing.T, name, version string, dependencies []string, command string, payload []byte, maintainer map[string][]byte, license string) []byte {
 	t.Helper()
-	zstd, err := exec.LookPath("zstd")
-	if err != nil {
-		t.Skip("zstd is unavailable; SPKG integration fixtures skipped")
-	}
 	digest := sha256.Sum256(payload)
 	entrypoint := "payload/bin/" + command
 	var manifest strings.Builder
@@ -99,13 +95,18 @@ func makeTestPackageWithDetails(t *testing.T, name, version string, dependencies
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(zstd, "-q", "-c", "-T1")
-	cmd.Stdin = bytes.NewReader(archive.Bytes())
-	compressed, err := cmd.Output()
+	var compressed bytes.Buffer
+	zw, err := zstd.NewWriter(&compressed)
 	if err != nil {
+		t.Fatalf("create SPKG compressor: %v", err)
+	}
+	if _, err := zw.Write(archive.Bytes()); err != nil {
 		t.Fatalf("compress SPKG fixture: %v", err)
 	}
-	return compressed
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress SPKG fixture: %v", err)
+	}
+	return compressed.Bytes()
 }
 
 type spkgFixtureEntry struct {
