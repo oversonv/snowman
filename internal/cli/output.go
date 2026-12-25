@@ -25,9 +25,10 @@ const resetColor = "\033[0m"
 const (
 	colorProgressWhite  = "37"
 	colorUsageLightGray = "2"
-	// colorErrorPrefix is the dim gray (ANSI 2) used for the "error:"
-	// prefix and summary labels — same gray as the "Resolved" verb in
-	// operation summaries (single canonical gray for status text).
+	// colorErrorPrefix is the dim gray (ANSI 2) used for summary
+	// labels — same gray as the "Resolved" verb in operation
+	// summaries (single canonical gray for status text; error trees
+	// are rendered by internal/console, not this constant).
 	colorErrorPrefix  = "2"
 	colorUsageHeading = "38;2;138;178;204"
 	colorUsageCyan    = "96"
@@ -118,7 +119,7 @@ func uvPackageRef(name, version string) string {
 }
 
 // uvSummaryLabel is the dim-gray label style for install/remove/
-// update summary lines — same gray as `error:` and "Resolved".
+// update summary lines — same gray as "Resolved".
 func uvSummaryLabel(value string) string {
 	return styleUsage(value, colorErrorPrefix, uvColorsEnabled())
 }
@@ -998,7 +999,7 @@ func renderProfiles(paths AppPaths, readOnly ...bool) error {
 }
 
 // doctorTag renders one doctor status tag on the B/W ladder:
-// ok bright (97), warn gray (37), fail dim (2, same as `error:`).
+// ok bright (97), warn gray (37), fail dim (2).
 func doctorTag(status app.DoctorCheckStatus, colored bool) string {
 	switch status {
 	case app.DoctorWarn:
@@ -1014,7 +1015,7 @@ func renderDoctorReport(report app.DoctorReport) int {
 	colored := uvColorsEnabled()
 	// B/W ladder, tags at column zero with a single-space separator
 	// (no fake padding column): ok bright (97), warn gray (37),
-	// fail dim (2) — the same dim as `error:`. No red/green/yellow.
+	// fail dim (2). No red/green/yellow.
 	for _, item := range report.Items {
 		tag := doctorTag(item.Status, colored)
 		label := styleUsage(item.Label, colorUsageBright, colored)

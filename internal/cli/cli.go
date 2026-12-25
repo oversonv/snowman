@@ -344,7 +344,7 @@ func runCLI(ctx context.Context, argv []string) (exitCode int) {
 			if metaErr != nil {
 				return reportError(ctx, appError("io_error", metaErr.Error()))
 			}
-		} else if verErr := renderLegacyVersion(os.Stdout); verErr != nil {
+		} else if verErr := renderVersion(os.Stdout); verErr != nil {
 			return reportError(ctx, appError("io_error", verErr.Error()))
 		}
 		return 0

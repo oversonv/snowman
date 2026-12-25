@@ -16,7 +16,7 @@ type applicationMetadata struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Status  string `json:"status"`
-	Data    string `json:"data"`
+	Date    string `json:"date"`
 }
 
 func loadMetadata() (applicationMetadata, error) {
@@ -47,7 +47,7 @@ func renderVersion(writer io.Writer) error {
 			metadata.Name,
 			metadata.Version,
 			metadata.Status,
-			metadata.Data,
+			metadata.Date,
 		)
 		return err
 	}
@@ -57,19 +57,7 @@ func renderVersion(writer io.Writer) error {
 		styleUsage("name:", colorUsageHeading, colored), styleUsage(metadata.Name, colorUsageBright, colored),
 		styleUsage("version:", colorUsageHeading, colored), styleUsage(metadata.Version, colorUsageBright, colored),
 		styleUsage("status:", colorUsageHeading, colored), styleUsage(metadata.Status, colorUsageBright, colored),
-		styleUsage("date:", colorUsageHeading, colored), styleUsage(metadata.Data, colorUsageBright, colored),
+		styleUsage("date:", colorUsageHeading, colored), styleUsage(metadata.Date, colorUsageBright, colored),
 	)
-	return err
-}
-
-func renderLegacyVersion(writer io.Writer) error {
-	metadata, err := loadMetadata()
-	if err != nil {
-		return err
-	}
-	colored := versionColored(writer)
-	_, err = fmt.Fprintf(writer, "%s %s\n",
-		styleUsage(metadata.Name, colorUsageBright, colored),
-		styleUsage(metadata.Version, colorUsageGray, colored))
 	return err
 }
