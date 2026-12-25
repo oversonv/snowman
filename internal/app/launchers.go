@@ -61,11 +61,12 @@ func androidSystemLibraryDirFor(goarch string) string {
 
 // packagePythonHome returns the payload root to export as PYTHONHOME
 // for python entrypoints of pkg, or "" if pkg does not ship a CPython
-// stdlib landmark (payload/lib/python<ver>/os.py). Termux-built
-// CPython binaries carry a compiled-in PREFIX and do not relocate
-// relative to the executable, so an unpacked payload resolves its
-// stdlib against the build machine's prefix unless PYTHONHOME points
-// at the payload root.
+// stdlib landmark (payload/lib/python<ver>/os.py). CPython's getpath
+// prioritizes an ambient PYTHONHOME over landmark search relative to
+// the executable, so a stray PYTHONHOME from the invoking environment
+// (e.g. the Termux prefix) hijacks stdlib resolution away from the
+// payload. Exporting the payload root unconditionally makes the
+// launcher immune to ambient PYTHONHOME whatever binary built it.
 func packagePythonHome(paths platform.AppPaths, pkg domain.InstalledPackage) string {
 	for _, file := range pkg.Files {
 		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(file)))
