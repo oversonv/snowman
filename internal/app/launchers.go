@@ -59,11 +59,46 @@ func androidSystemLibraryDirFor(goarch string) string {
 	}
 }
 
-func launcherContent(executable string, libraryDirs []string) []byte {
-	return launcherContentForPlatform(platform.GOOS, platform.GOARCH, executable, libraryDirs)
+// packagePythonHome returns the payload root to export as PYTHONHOME
+// for python entrypoints of pkg, or "" if pkg does not ship a CPython
+// stdlib landmark (payload/lib/python<ver>/os.py). Termux-built
+// CPython binaries carry a compiled-in PREFIX and do not relocate
+// relative to the executable, so an unpacked payload resolves its
+// stdlib against the build machine's prefix unless PYTHONHOME points
+// at the payload root.
+func packagePythonHome(paths platform.AppPaths, pkg domain.InstalledPackage) string {
+	for _, file := range pkg.Files {
+		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(file)))
+		parts := strings.Split(clean, "/")
+		if len(parts) != 4 || parts[0] != "payload" || (parts[1] != "lib" && parts[1] != "lib64") || parts[3] != "os.py" {
+			continue
+		}
+		if !isPythonVersionDir(parts[2]) {
+			continue
+		}
+		return filepath.Join(paths.Store, pkg.Dir, "payload")
+	}
+	return ""
 }
 
-func launcherContentForPlatform(goos, goarch, executable string, libraryDirs []string) []byte {
+func isPythonVersionDir(name string) bool {
+	if !strings.HasPrefix(name, "python") || len(name) == len("python") {
+		return false
+	}
+	rest := name[len("python"):]
+	for _, r := range rest {
+		if (r < '0' || r > '9') && r != '.' {
+			return false
+		}
+	}
+	return strings.Contains(rest, ".")
+}
+
+func launcherContent(executable string, libraryDirs []string) []byte {
+	return launcherContentForPlatform(platform.GOOS, platform.GOARCH, executable, libraryDirs, "")
+}
+
+func launcherContentForPlatform(goos, goarch, executable string, libraryDirs []string, pythonHome string) []byte {
 	loader := "/bin/sh"
 	if goos == "android" {
 		loader = "/system/bin/sh"
@@ -80,6 +115,10 @@ func launcherContentForPlatform(goos, goarch, executable string, libraryDirs []s
 	} else if len(libraryDirs) > 0 {
 		content += "SNOWMAN_LIBRARY_PATH=" + shellQuote(strings.Join(libraryDirs, ":")) + "\n"
 		content += "if [ -n \"${LD_LIBRARY_PATH:-}\" ]; then\n  LD_LIBRARY_PATH=\"$SNOWMAN_LIBRARY_PATH:$LD_LIBRARY_PATH\"\nelse\n  LD_LIBRARY_PATH=$SNOWMAN_LIBRARY_PATH\nfi\nexport LD_LIBRARY_PATH\n"
+	}
+	if pythonHome != "" {
+		content += "PYTHONHOME=" + shellQuote(pythonHome) + "\n"
+		content += "export PYTHONHOME\n"
 	}
 	content += "exec " + shellQuote(executable) + " \"$@\"\n"
 	return []byte(content)
@@ -142,7 +181,11 @@ func profileLauncherChangesMode(paths platform.AppPaths, db domain.Database, set
 				return nil, apperrors.Wrap("invalid_config", "unsafe profile launcher path", err)
 			}
 			executable := filepath.Join(paths.Store, pkg.Dir, filepath.FromSlash(clean))
-			content := launcherContent(executable, libraries)
+			pythonHome := ""
+			if strings.HasPrefix(command, "python") {
+				pythonHome = packagePythonHome(paths, pkg)
+			}
+			content := launcherContentForPlatform(platform.GOOS, platform.GOARCH, executable, libraries, pythonHome)
 			// PERF-07: skip launchers whose existing content and mode
 			// already match the desired ones (the repair path in
 			// EnsureProfileLaunchers applied this check only at write
